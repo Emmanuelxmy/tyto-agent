@@ -1,20 +1,62 @@
+import React, { useState, useCallback } from 'react';
+import { View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View } from 'react-native';
+import {
+  useFonts,
+  Outfit_400Regular,
+  Outfit_600SemiBold,
+} from '@expo-google-fonts/outfit';
+import * as Haptics from 'expo-haptics';
+import ParticleField from './src/ui/ParticleField';
+import StatusLayer from './src/ui/StatusLayer';
+import { AppState, COLORS } from './src/design/tokens';
+
+const STATE_CYCLE: AppState[] = ['idle', 'listening', 'processing', 'speaking', 'settings'];
+
+const DEMO_RESPONSES: Partial<Record<AppState, { transcript?: string; response?: string }>> = {
+  listening: { transcript: 'read my unread emails' },
+  processing: {},
+  speaking: { response: 'You have 3 unread emails. The latest is from Sarah, sent 2 minutes ago.' },
+  settings: { response: 'Say slower, faster, change voice, or done.' },
+};
+
+const HAPTIC_STYLES: Partial<Record<AppState, () => Promise<void>>> = {
+  idle: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
+  listening: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
+  processing: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
+  speaking: () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
+  settings: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid),
+};
 
 export default function App() {
+  const { width, height } = useWindowDimensions();
+  const [state, setState] = useState<AppState>('idle');
+  const [fontsLoaded] = useFonts({ Outfit_400Regular, Outfit_600SemiBold });
+
+  const handlePress = useCallback(() => {
+    setState(prev => {
+      const next = STATE_CYCLE[(STATE_CYCLE.indexOf(prev) + 1) % STATE_CYCLE.length];
+      (HAPTIC_STYLES[next] ?? HAPTIC_STYLES.idle)?.();
+      return next;
+    });
+  }, []);
+
+  if (!fontsLoaded) return <View style={[styles.root, { backgroundColor: COLORS.canvas }]} />;
+
+  const demo = DEMO_RESPONSES[state] ?? {};
+
   return (
-    <View style={styles.container}>
-      <Text>Open up App.tsx to start working on your app!</Text>
-      <StatusBar style="auto" />
-    </View>
+    <Pressable style={styles.root} onPress={handlePress} accessibilityLabel="Tap to interact with Iris">
+      <ParticleField state={state} width={width} height={height} />
+      <StatusLayer state={state} transcript={demo.transcript} response={demo.response} />
+      <StatusBar style="light" hidden />
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  root: {
     flex: 1,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
+    backgroundColor: COLORS.canvas,
   },
 });
