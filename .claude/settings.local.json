@@ -6,7 +6,12 @@
       "Bash(git add *)",
       "Bash(git commit *)",
       "Bash(git remote *)",
-      "Bash(git branch *)"
+      "Bash(git branch *)",
+      "Bash(node node_modules/expo/bin/cli install react-native-svg)",
+      "Bash(npx tsc *)",
+      "Bash(git push *)",
+      "Bash(node node_modules/expo/bin/cli install @supabase/supabase-js)",
+      "Bash(node node_modules/expo/bin/cli install expo-secure-store)"
     ]
   }
 }

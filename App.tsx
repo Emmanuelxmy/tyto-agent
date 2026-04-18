@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import {
@@ -7,8 +7,11 @@ import {
   Outfit_600SemiBold,
 } from '@expo-google-fonts/outfit';
 import * as Haptics from 'expo-haptics';
+import { Session } from '@supabase/supabase-js';
+import { supabase } from './src/lib/supabase';
 import ParticleField from './src/ui/ParticleField';
 import StatusLayer from './src/ui/StatusLayer';
+import AuthScreen from './src/ui/AuthScreen';
 import { AppState, COLORS } from './src/design/tokens';
 
 const STATE_CYCLE: AppState[] = ['idle', 'listening', 'processing', 'speaking', 'settings'];
@@ -30,25 +33,39 @@ const HAPTIC_STYLES: Partial<Record<AppState, () => Promise<void>>> = {
 
 export default function App() {
   const { width, height } = useWindowDimensions();
-  const [state, setState] = useState<AppState>('idle');
+  const [appState, setAppState] = useState<AppState>('idle');
+  const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [fontsLoaded] = useFonts({ Outfit_400Regular, Outfit_600SemiBold });
 
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, s) => setSession(s));
+    return () => subscription.unsubscribe();
+  }, []);
+
   const handlePress = useCallback(() => {
-    setState(prev => {
+    setAppState(prev => {
       const next = STATE_CYCLE[(STATE_CYCLE.indexOf(prev) + 1) % STATE_CYCLE.length];
       (HAPTIC_STYLES[next] ?? HAPTIC_STYLES.idle)?.();
       return next;
     });
   }, []);
 
-  if (!fontsLoaded) return <View style={[styles.root, { backgroundColor: COLORS.canvas }]} />;
+  // Dark canvas while fonts or session load
+  if (!fontsLoaded || session === undefined) {
+    return <View style={styles.root} />;
+  }
 
-  const demo = DEMO_RESPONSES[state] ?? {};
+  if (!session) {
+    return <AuthScreen />;
+  }
+
+  const demo = DEMO_RESPONSES[appState] ?? {};
 
   return (
     <Pressable style={styles.root} onPress={handlePress} accessibilityLabel="Tap to interact with Iris">
-      <ParticleField state={state} width={width} height={height} />
-      <StatusLayer state={state} transcript={demo.transcript} response={demo.response} />
+      <ParticleField state={appState} width={width} height={height} />
+      <StatusLayer state={appState} transcript={demo.transcript} response={demo.response} />
       <StatusBar style="light" hidden />
     </Pressable>
   );
