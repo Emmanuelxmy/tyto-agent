@@ -1,69 +1,3 @@
-# Iris Vision
-
-Voice-first AI assistant for blind and visually impaired users.
-Core loop: voice in → AI parses intent → action executes → Iris speaks back.
-Primary use case: controlling Gmail by voice — read, compose, and send emails hands-free.
-Users speak in casual natural language. Intent parsing deciphers what they mean and maps it to an action.
-
-## Tech Stack
-
-- **Framework:** Expo SDK 54 (managed) + React Native 0.81.5 + TypeScript
-- **Font:** Outfit (400 + 600) via `@expo-google-fonts/outfit`
-- **Voice STT:** `expo-speech-recognition` (iOS SFSpeechRecognizer, on-device, offline)
-- **Voice TTS:** `expo-speech` (iOS AVSpeechSynthesizer, multiple neural voices, speed + voice selection)
-- **AI:** Claude API direct from app (`@anthropic-ai/sdk`) — Haiku for intent, Sonnet for composition
-- **Gmail:** Google OAuth via `expo-auth-session` + Gmail REST API
-- **Auth & accounts:** Supabase (`@supabase/supabase-js`) — every user must have an account
-- **Database:** Supabase Postgres (user profiles, preferences, Gmail tokens) + `expo-sqlite` for offline cache
-- **Particle UI:** `react-native-svg` (Expo Go dev) → swap to `@shopify/react-native-skia` for production
-- **Animations:** `react-native-reanimated`
-- **Haptics:** `expo-haptics`
-- **Secrets:** `expo-secure-store` (API keys, OAuth tokens, Supabase session)
-- **Repo:** https://github.com/Emmanuelxmy/Iris-agent.git
-
-## Design System
-
-- **Canvas:** `#0A0A0F` (near-black, deep navy undertone)
-- **Cyan** `#00F5FF` — listening state, primary accent
-- **Violet** `#7B2FFF` — processing/AI state
-- **Emerald** `#00FF88` — speaking/success state
-- **Amber** `#F59E0B` — settings state
-- **Error** `#FF3B6B` — error state
-- **Text primary:** `#F0F0FF` | **Text secondary:** `#6B6B8A`
-- **Font:** Outfit 400 (status/body) + 600 (spoken responses)
-- No borders, no cards, no shadows — everything communicates through light, motion, and voice
-- Design tokens: `src/design/tokens.ts`
-
-## App States (particle system)
-
-| State | Color | Particle behavior |
-|---|---|---|
-| idle | cyan/violet/emerald mix | slow drift |
-| listening | cyan | radiate from center |
-| processing | violet | concentric orbital rings |
-| speaking | emerald | expanding ripple rings |
-| settings | amber | slow drift + double halo |
-| error | red | fast scatter |
-
-## Project Structure
-
-```
-iris-agent/
-├── App.tsx                  ← single screen, font loading, auth gate, state cycling
-├── app.json                 ← bundle ID: com.emmanuelxmy.irisagent
-├── .env                     ← EXPO_PUBLIC_SUPABASE_URL, EXPO_PUBLIC_SUPABASE_ANON_KEY (not committed)
-├── src/
-│   ├── design/
-│   │   └── tokens.ts        ← all colors, typography, spacing, AppState type
-│   ├── lib/
-│   │   └── supabase.ts      ← Supabase client (to be created)
-│   └── ui/
-│       ├── ParticleField.tsx ← SVG particle system (Expo Go version)
-│       ├── StatusLayer.tsx  ← text overlay (state label, transcript, response)
-│       └── AuthScreen.tsx   ← sign in / sign up (to be created)
-└── assets/
-```
-
 ## What's Built
 
 - [x] Expo project scaffolded + TypeScript
@@ -76,11 +10,16 @@ iris-agent/
 
 ## What's Next (in order)
 
-1. **Supabase auth** — sign up / sign in / session persistence (`src/ui/AuthScreen.tsx` + `src/lib/supabase.ts`)
-2. **Voice loop** — real STT + Claude intent parsing + TTS response
+1. **Supabase auth** — sign up / sign in / session persistence
+2. **Voice loop** — STT + intent parsing (Gemini Flash for now) + TTS response
 3. **Gmail** — Google OAuth + read/send emails by voice
 4. **Settings** — voice speed, voice selection (all voice-controlled)
 5. **Production build** — swap SVG particles → Skia, Apple Developer account, EAS build
+
+## TODO — Switch intent parser to Claude
+- Currently using Gemini Flash (free tier, aistudio.google.com) for intent parsing
+- Switch to `@anthropic-ai/sdk` + Claude Haiku when Anthropic credits are available
+- Change is isolated to `src/ai/intentParser.ts` — one file swap
 
 ## Auth Plan
 
@@ -103,6 +42,13 @@ iris-agent/
 
 User designs screens in Claude.ai/design → exports bundle → shares URL here → I implement pixel-perfect in React Native. Each screen is an isolated component file — easy to update independently.
 
+## Standards
+
+- Write tests for every feature before committing
+- No workarounds — implement the real fix
+- Complete each task fully before moving to the next
+- Search for existing solutions before building from scratch
+
 ## Rules
 
 - Ask before adding dependencies
@@ -116,4 +62,4 @@ User designs screens in Claude.ai/design → exports bundle → shares URL here 
 - Before committing, verify the change works
 - Only commit if verification passes
 - Write clear commit messages describing what changed
-- Commit after each completed phase
+- Commit after each completed phaseeted phase

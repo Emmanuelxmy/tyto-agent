@@ -1,5 +1,14 @@
-import React, { useState, useCallback, useEffect } from 'react';
-import { View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  View,
+  Pressable,
+  TextInput,
+  StyleSheet,
+  useWindowDimensions,
+  KeyboardAvoidingView,
+  Platform,
+  Text,
+} from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import {
   useFonts,
@@ -12,28 +21,89 @@ import { supabase } from './src/lib/supabase';
 import ParticleField from './src/ui/ParticleField';
 import StatusLayer from './src/ui/StatusLayer';
 import AuthScreen from './src/ui/AuthScreen';
-import { AppState, COLORS } from './src/design/tokens';
+import { COLORS, TYPOGRAPHY } from './src/design/tokens';
+import { useIrisLoop } from './src/voice/useIrisLoop';
 
-const STATE_CYCLE: AppState[] = ['idle', 'listening', 'processing', 'speaking', 'settings'];
-
-const DEMO_RESPONSES: Partial<Record<AppState, { transcript?: string; response?: string }>> = {
-  listening: { transcript: 'read my unread emails' },
-  processing: {},
-  speaking: { response: 'You have 3 unread emails. The latest is from Sarah, sent 2 minutes ago.' },
-  settings: { response: 'Say slower, faster, change voice, or done.' },
-};
-
-const HAPTIC_STYLES: Partial<Record<AppState, () => Promise<void>>> = {
+const HAPTIC_MAP = {
   idle: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
   listening: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
   processing: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
   speaking: () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
   settings: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid),
+  error: () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
 };
 
-export default function App() {
+function MainApp() {
   const { width, height } = useWindowDimensions();
-  const [appState, setAppState] = useState<AppState>('idle');
+  const [fallbackText, setFallbackText] = useState('');
+  const prevStateRef = useRef('idle');
+
+  const {
+    appState,
+    transcript,
+    response,
+    isSTTAvailable,
+    handleTap,
+    handleLongPress,
+    handleTextFallback,
+  } = useIrisLoop();
+
+  // Haptics on state change
+  useEffect(() => {
+    if (appState !== prevStateRef.current) {
+      prevStateRef.current = appState;
+      HAPTIC_MAP[appState]?.();
+    }
+  }, [appState]);
+
+  const onTap = () => {
+    HAPTIC_MAP[appState]?.();
+    handleTap();
+  };
+
+  const submitFallback = () => {
+    if (!fallbackText.trim()) return;
+    handleTextFallback(fallbackText.trim());
+    setFallbackText('');
+  };
+
+  return (
+    <KeyboardAvoidingView
+      style={styles.root}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <Pressable
+        style={styles.root}
+        onPress={onTap}
+        onLongPress={handleLongPress}
+        delayLongPress={600}
+        accessibilityLabel="Tap to speak with Iris. Long press for settings."
+      >
+        <ParticleField state={appState} width={width} height={height} />
+        <StatusLayer state={appState} transcript={transcript} response={response} />
+        <StatusBar style="light" hidden />
+      </Pressable>
+
+      {!isSTTAvailable && (
+        <View style={styles.fallbackBar} pointerEvents="box-none">
+          <TextInput
+            style={styles.fallbackInput}
+            placeholder="Type a command…"
+            placeholderTextColor={COLORS.textSecondary}
+            value={fallbackText}
+            onChangeText={setFallbackText}
+            onSubmitEditing={submitFallback}
+            returnKeyType="send"
+            accessibilityLabel="Type your command here"
+          />
+          <Text style={styles.fallbackHint}>Voice unavailable — type to test</Text>
+        </View>
+      )}
+    </KeyboardAvoidingView>
+  );
+}
+
+export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [fontsLoaded] = useFonts({ Outfit_400Regular, Outfit_600SemiBold });
 
@@ -43,15 +113,6 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, []);
 
-  const handlePress = useCallback(() => {
-    setAppState(prev => {
-      const next = STATE_CYCLE[(STATE_CYCLE.indexOf(prev) + 1) % STATE_CYCLE.length];
-      (HAPTIC_STYLES[next] ?? HAPTIC_STYLES.idle)?.();
-      return next;
-    });
-  }, []);
-
-  // Dark canvas while fonts or session load
   if (!fontsLoaded || session === undefined) {
     return <View style={styles.root} />;
   }
@@ -60,20 +121,35 @@ export default function App() {
     return <AuthScreen />;
   }
 
-  const demo = DEMO_RESPONSES[appState] ?? {};
-
-  return (
-    <Pressable style={styles.root} onPress={handlePress} accessibilityLabel="Tap to interact with Iris">
-      <ParticleField state={appState} width={width} height={height} />
-      <StatusLayer state={appState} transcript={demo.transcript} response={demo.response} />
-      <StatusBar style="light" hidden />
-    </Pressable>
-  );
+  return <MainApp />;
 }
 
 const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: COLORS.canvas,
+  },
+  fallbackBar: {
+    position: 'absolute',
+    bottom: 40,
+    left: 24,
+    right: 24,
+    alignItems: 'center',
+  },
+  fallbackInput: {
+    width: '100%',
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    color: COLORS.textPrimary,
+    fontFamily: TYPOGRAPHY.regular,
+    fontSize: 16,
+  },
+  fallbackHint: {
+    marginTop: 6,
+    color: COLORS.textSecondary,
+    fontFamily: TYPOGRAPHY.regular,
+    fontSize: 12,
   },
 });
