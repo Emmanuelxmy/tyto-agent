@@ -23,6 +23,7 @@ import StatusLayer from './src/ui/StatusLayer';
 import AuthScreen from './src/ui/AuthScreen';
 import { COLORS, TYPOGRAPHY } from './src/design/tokens';
 import { useIrisLoop } from './src/voice/useIrisLoop';
+import { useGoogleAuth } from './src/auth/useGoogleAuth';
 
 const HAPTIC_MAP = {
   idle: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
@@ -47,6 +48,8 @@ function MainApp() {
     handleLongPress,
     handleTextFallback,
   } = useIrisLoop();
+
+  const { status: gmailStatus, connect: connectGmail } = useGoogleAuth();
 
   // Haptics on state change
   useEffect(() => {
@@ -98,6 +101,16 @@ function MainApp() {
           />
           <Text style={styles.fallbackHint}>Voice unavailable — type to test</Text>
         </View>
+      )}
+
+      {gmailStatus === 'disconnected' && (
+        <Pressable
+          style={styles.gmailBanner}
+          onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); connectGmail(); }}
+          accessibilityLabel="Connect your Gmail account"
+        >
+          <Text style={styles.gmailBannerText}>Tap to connect Gmail</Text>
+        </Pressable>
       )}
     </KeyboardAvoidingView>
   );
@@ -151,5 +164,19 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontFamily: TYPOGRAPHY.regular,
     fontSize: 12,
+  },
+  gmailBanner: {
+    position: 'absolute',
+    top: 56,
+    alignSelf: 'center',
+    backgroundColor: 'rgba(0, 245, 255, 0.1)',
+    borderRadius: 20,
+    paddingHorizontal: 20,
+    paddingVertical: 8,
+  },
+  gmailBannerText: {
+    color: COLORS.cyan,
+    fontFamily: TYPOGRAPHY.regular,
+    fontSize: 13,
   },
 });

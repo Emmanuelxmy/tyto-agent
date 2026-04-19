@@ -3,6 +3,8 @@ import { AppState } from '../design/tokens';
 import { useSpeech } from './useSpeech';
 import { useSpeechRecognition } from './useSpeechRecognition';
 import { useVoiceSettings } from './useVoiceSettings';
+import { useComposeFlow } from './useComposeFlow';
+import { useGmail } from '../gmail/useGmail';
 import { parseIntent, Intent } from '../ai/intentParser';
 
 export interface IrisLoopState {
@@ -27,71 +29,156 @@ export function useIrisLoop(): IrisLoopState & IrisLoopActions {
 
   const { speak, stop: stopSpeech } = useSpeech();
   const { speed, voiceId, slower, faster } = useVoiceSettings();
+  const { readEmails, sendNewEmail, replyToLatest } = useGmail();
+  const { isComposing, startCompose, advanceCompose, cancelCompose } = useComposeFlow();
 
-  const handleIntent = useCallback(async (text: string) => {
-    if (processingRef.current) return;
-    processingRef.current = true;
-
-    setTranscript(text);
-    setAppState('processing');
-    setResponse('');
-
-    let intent: Intent;
-    try {
-      intent = await parseIntent(text);
-    } catch {
-      intent = {
-        action: 'unknown',
-        params: {},
-        spoken_message: 'Something went wrong. Please try again.',
-      };
-    }
-
-    if (intent.action === 'settings') {
-      const cmd = intent.params.command;
-      let message = intent.spoken_message;
-
-      if (cmd === 'slower') {
-        const result = await slower();
-        message = result.message;
-      } else if (cmd === 'faster') {
-        const result = await faster();
-        message = result.message;
-      } else if (cmd === 'done') {
-        setAppState('idle');
-        setResponse('');
-        processingRef.current = false;
-        speak('Settings closed.', { speed, voice: voiceId });
-        return;
-      }
-
-      setResponse(message);
-      setAppState('settings');
-      speak(message, {
+  // ─── Core speak helper ────────────────────────────────────────────────────
+  const iris = useCallback(
+    (text: string, nextState: AppState = 'idle', onDone?: () => void) => {
+      setResponse(text);
+      setAppState('speaking');
+      speak(text, {
         speed,
         voice: voiceId,
         onDone: () => {
+          setAppState(nextState);
           processingRef.current = false;
+          onDone?.();
         },
       });
-      return;
-    }
+    },
+    [speak, speed, voiceId],
+  );
 
-    setResponse(intent.spoken_message);
-    setAppState('speaking');
-    speak(intent.spoken_message, {
-      speed,
-      voice: voiceId,
-      onDone: () => {
-        setAppState('idle');
-        processingRef.current = false;
-      },
-    });
-  }, [speak, speed, voiceId, slower, faster]);
+  // ─── Intent handler ───────────────────────────────────────────────────────
+  const handleIntent = useCallback(
+    async (text: string) => {
+      if (processingRef.current) return;
+      processingRef.current = true;
 
+      setTranscript(text);
+      setAppState('processing');
+      setResponse('');
+
+      // If mid-compose, route input to the compose flow
+      if (isComposing) {
+        const result = advanceCompose(text);
+
+        if ('cancelled' in result) {
+          cancelCompose();
+          iris(result.prompt);
+          return;
+        }
+
+        if (result.done) {
+          iris('Sending…');
+          const { message } = await sendNewEmail(result.to, result.subject, result.body);
+          iris(message);
+          return;
+        }
+
+        iris(result.prompt, 'idle');
+        return;
+      }
+
+      // Normal intent parsing
+      let intent: Intent;
+      try {
+        intent = await parseIntent(text);
+      } catch {
+        intent = {
+          action: 'unknown',
+          params: {},
+          spoken_message: 'Something went wrong. Please try again.',
+        };
+      }
+
+      switch (intent.action) {
+        case 'read_emails': {
+          const filter = intent.params.filter ?? 'unread';
+          const { message } = await readEmails(filter);
+          iris(message);
+          break;
+        }
+
+        case 'compose_email': {
+          const prefill = {
+            to: intent.params.to,
+            subject: intent.params.subject,
+            body: intent.params.body,
+          };
+          const prompt = startCompose(prefill);
+          iris(prompt, 'idle');
+          break;
+        }
+
+        case 'reply_email': {
+          const from = intent.params.from ?? '';
+          const body = intent.params.body ?? '';
+
+          if (!from) {
+            iris('Who do you want to reply to?', 'idle');
+            break;
+          }
+          if (!body) {
+            // Start a compose flow pre-filled with sender and "Re:" subject
+            const prompt = startCompose({ to: from });
+            iris(prompt, 'idle');
+            break;
+          }
+
+          iris('Sending your reply…');
+          const { message } = await replyToLatest(from, body);
+          iris(message);
+          break;
+        }
+
+        case 'settings': {
+          const cmd = intent.params.command;
+
+          if (cmd === 'slower') {
+            const result = await slower();
+            iris(result.message, 'idle');
+          } else if (cmd === 'faster') {
+            const result = await faster();
+            iris(result.message, 'idle');
+          } else if (cmd === 'done') {
+            iris('Settings closed.', 'idle');
+          } else if (cmd === 'change_voice') {
+            iris('Voice changing is coming soon.', 'idle');
+          } else {
+            iris(intent.spoken_message, 'settings');
+          }
+          break;
+        }
+
+        case 'greeting':
+          iris(intent.spoken_message);
+          break;
+
+        default:
+          iris(intent.spoken_message);
+      }
+    },
+    [
+      isComposing,
+      advanceCompose,
+      cancelCompose,
+      startCompose,
+      readEmails,
+      sendNewEmail,
+      replyToLatest,
+      slower,
+      faster,
+      iris,
+    ],
+  );
+
+  // ─── STT ─────────────────────────────────────────────────────────────────
   const { listening, start: startSTT, stop: stopSTT, isAvailable: isSTTAvailable } =
     useSpeechRecognition(handleIntent);
 
+  // ─── Tap / long-press ─────────────────────────────────────────────────────
   const handleTap = useCallback(() => {
     if (appState === 'speaking') {
       stopSpeech();
@@ -106,7 +193,7 @@ export function useIrisLoop(): IrisLoopState & IrisLoopActions {
     }
 
     if (appState === 'idle' || appState === 'settings') {
-      if (!isSTTAvailable) return; // text fallback used instead
+      if (!isSTTAvailable) return;
       setAppState('listening');
       setTranscript('');
       setResponse('');
@@ -118,17 +205,17 @@ export function useIrisLoop(): IrisLoopState & IrisLoopActions {
     if (appState === 'idle') {
       setAppState('settings');
       setResponse('');
-      speak(
-        'Settings. Say slower, faster, change voice, or done.',
-        { speed, voice: voiceId },
-      );
+      speak('Settings. Say slower, faster, change voice, or done.', { speed, voice: voiceId });
     }
   }, [appState, speak, speed, voiceId]);
 
-  const handleTextFallback = useCallback((text: string) => {
-    if (!text.trim()) return;
-    handleIntent(text.trim());
-  }, [handleIntent]);
+  const handleTextFallback = useCallback(
+    (text: string) => {
+      if (!text.trim()) return;
+      handleIntent(text.trim());
+    },
+    [handleIntent],
+  );
 
   return {
     appState,
