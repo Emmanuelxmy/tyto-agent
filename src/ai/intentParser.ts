@@ -34,14 +34,22 @@ For unknown: spoken_message = "I didn't catch that. Try saying: read my emails, 
 function localMatch(t: string): Intent | null {
   const s = t.toLowerCase().trim();
 
-  // Read emails
-  if (/read (my )?(emails?|inbox|messages?)|check (my )?(emails?|inbox)|any (new )?emails?|unread emails?/.test(s))
+  // Read emails — many natural phrasings
+  if (/read (my )?(emails?|inbox|messages?)|check (my )?(emails?|inbox|email)|any (new )?emails?|unread emails?|do i have (any )?emails?|show (my )?emails?|get (my )?emails?|new emails?|my emails?/.test(s))
     return { action: 'read_emails', params: { filter: 'unread' }, spoken_message: '' };
 
+  // Compose email — basic trigger (Gemini fills in details if quota available, else Iris asks)
+  if (/^(compose|write|send|create|new) (an? )?(email|message|mail)/.test(s) || /email (to|someone)/.test(s))
+    return { action: 'compose_email', params: {}, spoken_message: '' };
+
+  // Reply
+  if (/^reply/.test(s) || /reply to/.test(s))
+    return { action: 'reply_email', params: {}, spoken_message: '' };
+
   // Settings — speed
-  if (/\bslower\b/.test(s) || /slow(er)? (down|speed|voice)/.test(s))
+  if (/\bslower\b/.test(s) || /slow(er)? (down|speed|voice)/.test(s) || /speak(ing)? slow/.test(s))
     return { action: 'settings', params: { command: 'slower' }, spoken_message: '' };
-  if (/\bfaster\b/.test(s) || /speed up/.test(s) || /chang(e|ing) speak(ing)? speed/.test(s))
+  if (/\bfaster\b/.test(s) || /speed up/.test(s) || /speak(ing)? fast/.test(s) || /chang(e|ing) speak(ing)? speed/.test(s))
     return { action: 'settings', params: { command: 'faster' }, spoken_message: '' };
 
   // Settings — voice / done
@@ -51,7 +59,7 @@ function localMatch(t: string): Intent | null {
     return { action: 'settings', params: { command: 'done' }, spoken_message: '' };
 
   // Greetings
-  if (/^(hi|hello|hey|hey iris|hi iris|hello iris|good morning|good afternoon|good evening)/.test(s))
+  if (/^(hi|hello|hey|hey iris|hi iris|hello iris|good morning|good afternoon|good evening|howdy|what'?s up|sup)/.test(s))
     return { action: 'greeting', params: {}, spoken_message: "Hey! I'm ready when you are." };
 
   return null;
