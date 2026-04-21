@@ -1,4 +1,4 @@
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-lite:generateContent?key=${process.env.EXPO_PUBLIC_GEMINI_API_KEY}`;
+const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${process.env.EXPO_PUBLIC_GEMINI_API_KEY}`;
 
 export type IntentAction =
   | 'read_emails'
@@ -30,7 +30,37 @@ Parse the user's voice command and return ONLY valid JSON with no markdown or co
 
 For unknown: spoken_message = "I didn't catch that. Try saying: read my emails, or compose an email to someone."`;
 
+// Catches common commands instantly — no network needed.
+function localMatch(t: string): Intent | null {
+  const s = t.toLowerCase().trim();
+
+  // Read emails
+  if (/read (my )?(emails?|inbox|messages?)|check (my )?(emails?|inbox)|any (new )?emails?|unread emails?/.test(s))
+    return { action: 'read_emails', params: { filter: 'unread' }, spoken_message: '' };
+
+  // Settings — speed
+  if (/\bslower\b/.test(s) || /slow(er)? (down|speed|voice)/.test(s))
+    return { action: 'settings', params: { command: 'slower' }, spoken_message: '' };
+  if (/\bfaster\b/.test(s) || /speed up/.test(s) || /chang(e|ing) speak(ing)? speed/.test(s))
+    return { action: 'settings', params: { command: 'faster' }, spoken_message: '' };
+
+  // Settings — voice / done
+  if (/change (voice|the voice)|new voice|different voice/.test(s))
+    return { action: 'settings', params: { command: 'change_voice' }, spoken_message: '' };
+  if (/^done$|^close settings$|^exit settings$|^back$/.test(s))
+    return { action: 'settings', params: { command: 'done' }, spoken_message: '' };
+
+  // Greetings
+  if (/^(hi|hello|hey|hey iris|hi iris|hello iris|good morning|good afternoon|good evening)/.test(s))
+    return { action: 'greeting', params: {}, spoken_message: "Hey! I'm ready when you are." };
+
+  return null;
+}
+
 export async function parseIntent(transcript: string): Promise<Intent> {
+  const local = localMatch(transcript);
+  if (local) return local;
+
   try {
     const res = await fetch(GEMINI_URL, {
       method: 'POST',
