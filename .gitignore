@@ -11,3 +11,7 @@ web-build/
 .env
 .env.local
 .env*.local
+.gitnexus
+SECRETS.md
+.claude/worktrees/
+.claude/skills/

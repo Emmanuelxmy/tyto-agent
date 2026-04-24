@@ -84,6 +84,32 @@ function extractBody(payload: any): string {
   return '';
 }
 
+function cleanEmailBody(raw: string): string {
+  const lines = raw.split('\n');
+  const cleaned: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trimEnd();
+
+    // RFC 3676 signature delimiter "-- " or bare "--"
+    if (trimmed === '-- ' || trimmed === '--') break;
+
+    // Quoted reply lines ("> text" or ">> text")
+    if (/^>+\s?/.test(trimmed)) break;
+
+    // "On [date/time], [name] wrote:" — start of quoted reply header
+    if (/^On .{5,100}wrote:$/i.test(trimmed)) break;
+
+    // Gmail-style "From: ... Sent: ... To: ... Subject:" forwarded block
+    if (/^-{3,}\s*(Forwarded message|Original Message)\s*-{3,}/i.test(trimmed)) break;
+
+    cleaned.push(trimmed);
+  }
+
+  // Collapse 3+ blank lines to 2, then trim
+  return cleaned.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 function formatRelativeTime(dateStr: string): string {
   const date = new Date(dateStr);
   const now = new Date();
@@ -167,7 +193,7 @@ export async function getThread(
       from: getHeader(headers, 'From'),
       to: getHeader(headers, 'To'),
       subject: getHeader(headers, 'Subject'),
-      body: extractBody(msg.payload),
+      body: cleanEmailBody(extractBody(msg.payload)),
       date: formatRelativeTime(getHeader(headers, 'Date')),
     };
   });

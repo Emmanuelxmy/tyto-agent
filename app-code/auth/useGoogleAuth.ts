@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import * as Speech from 'expo-speech';
 import * as AuthSession from 'expo-auth-session';
 import {
   buildAuthRequest,
@@ -50,8 +51,12 @@ export function useGoogleAuth() {
       .then((t) => {
         setTokens(t);
         setStatus('connected');
+        Speech.speak('Gmail connected. You can now read and send emails.', { rate: 1.0 });
       })
-      .catch(() => setStatus('disconnected'));
+      .catch(() => {
+        setStatus('disconnected');
+        Speech.speak("Couldn't connect Gmail. Please try again.", { rate: 1.0 });
+      });
   }, [response, authRequest, redirectUri]);
 
   const connect = useCallback(() => {

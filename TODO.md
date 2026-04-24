@@ -1,114 +1,129 @@
-# Iris — TODO
+# Iris — Roadmap to Launch
 
-Current state: rolled back to `62bc2da` (last confirmed working).
-Auth works, voice loop works with text fallback, Gmail code exists.
-STT (expo-speech-recognition) does not work in Expo Go — text fallback is the test path.
-
-Implement the items below ONE AT A TIME, confirm working before moving on.
+Implement items ONE AT A TIME. Confirm working before moving on.
 
 ---
 
-## Queue (implement in this order)
+## Gate 1 — Fully testable in Expo Go
+**Success test:** Fresh install → onboarding → sign in → hold to speak → Iris responds through speaker → Gmail connect banner visible.
 
-### 1. Rename src/ → app-code/
-Simple folder rename so the code structure matches what we had.
-- Move `src/` to `app-code/`
-- Update all imports in `App.tsx` and every file inside
+### Onboarding screen
+- New file: `src/ui/OnboardingScreen.tsx`
+- 3 steps: "hi. i'm iris." → mic permission request → "you're set." (auto-advances after 1.5 s)
+- Persist completion: `expo-secure-store` key `iris_onboarded = '1'`
+- Gate in `App.tsx`: session exists + `iris_onboarded` not set → show OnboardingScreen
+- Haptic on each tap. Particle field (state `idle`) as background.
 
----
-
-### 2. Onboarding screen
-First-run experience — 3 steps, then persisted to SecureStore.
-- New file: `app-code/ui/OnboardingScreen.tsx`
-- 3 steps: "Hi. I'm Iris." → mic permission request → "You're set."
-- Persisted with `expo-secure-store` key `iris_onboarded`
-- Gate in `App.tsx`: if not onboarded → show OnboardingScreen
-
----
-
-### 3. expo-av audio recording — voice input for Expo Go
-expo-speech-recognition requires a dev build. expo-av records audio
-and sends it to Gemini for transcription + intent in one call.
-New files:
-- `app-code/voice/useAudioRecorder.ts` — wraps expo-av Audio.Recording,
-  returns base64 M4A + durationMs
-- Add `parseIntentFromAudio(base64)` to intentParser.ts — sends audio
-  to gemini-2.0-flash (multimodal), returns transcript + intent JSON
-
-Packages needed: `expo-av`, `expo-file-system`
-
-When working: tap screen → type fallback text → Iris speaks back (same
-as before). Then test tap → record audio → release → Iris speaks back.
+### Visual polish
+- `src/ui/StatusLayer.tsx` — state label glows in state colour; response text has cyan glow
+- `src/ui/ParticleField.tsx` — higher particle counts per state, per-particle opacity variation
+- `src/ui/AuthScreen.tsx` — borderless inputs, glowing cyan wordmark
+- `src/design/tokens.ts` — change `STATE_LABELS.idle` from `'say something'` to `'hold to speak'`
 
 ---
 
-### 4. Push-to-talk interaction model
-Replace tap-to-start / tap-to-stop with hold-to-speak / release-to-process.
-- `onPressIn` → start recording immediately
-- `onPressOut` → stop recording, send to Gemini
-- Double tap (two presses < 350ms apart) → open settings
-- Tap while Iris is speaking → interrupt
-Key bug to avoid: use refs (not React state) in press handlers to
-avoid stale closure race conditions. Specifically:
-  - `appStateRef` — mirrors appState, updated synchronously
-  - `recordingInitiatedRef` — set before startRecording() resolves,
-    because isRecording (React state) is still false during async setup
+## Gate 2 — Real device dev build
+**Success test:** Gmail OAuth completes on device. Iris reads emails by voice. STT transcribes voice without audio recording fallback.
+**Hard blocker:** Apple Developer account ($99/yr) — nothing below is possible without it.
+
+### Apple Developer account
+- Enrol at developer.apple.com
+- Add membership to Expo account at expo.dev
+
+### EAS dev build
+- Run: `eas build --profile development --platform ios`
+- Bundle ID: `com.emmanuelxmy.irisagent`
+- Install via EAS link on physical device
+
+### Verify Gmail OAuth on device
+- `src/auth/googleAuth.ts` — Google OAuth redirect uses `com.emmanuelxmy.irisagent:/` scheme
+- `src/auth/useGoogleAuth.ts` — confirm token exchange and storage work end-to-end
+- `src/gmail/gmailClient.ts` — test read, compose, reply flows with real Gmail data
+- If broken: check `app.json` iOS URL scheme matches Google Console redirect URI
+
+### Switch to on-device STT
+- `src/voice/useSpeechRecognition.ts` — `expo-speech-recognition` works in dev build (not Expo Go)
+- `src/voice/useIrisLoop.ts` — STT path (`isSTTAvailable = true`) replaces audio recording path
+- `src/ai/intentParser.ts` — `parseIntent()` handles STT text; `parseIntentFromAudio()` no longer needed once STT is confirmed working (can keep as fallback)
+- Test: hold → speak → release → Iris responds from STT transcript
 
 ---
 
-### 5. Volume fix
-iOS routes TTS through earpiece when recording mode was recently active.
-Fix: call `Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true })`
-in a useEffect on app mount (before any recording happens).
+## Gate 3 — App Store submission ready
+**Success test:** Production build installs, all auth flows work, store listing complete.
+
+### Sign in with Apple
+- Required by App Store rules when any third-party login (Google) is offered
+- Install: `npx expo install expo-apple-authentication`
+- `app.json` — add `"expo-apple-authentication"` to plugins array and iOS entitlement `com.apple.developer.applesignin`
+- `src/ui/AuthScreen.tsx` — add Apple sign-in button below Google/email options
+- Supabase — enable Apple provider in dashboard, add `signinWithIdToken` call
+
+### Switch intent parser to Claude Haiku
+- Currently: Gemini Flash via `EXPO_PUBLIC_GEMINI_API_KEY`
+- Target: Claude Haiku via `EXPO_PUBLIC_CLAUDE_API_KEY`
+- File: `src/ai/intentParser.ts` — replace `parseIntent()` Gemini fetch with `@anthropic-ai/sdk` call
+- Install: `npx expo install @anthropic-ai/sdk` (ask before — check bundle size impact)
+- `parseIntentFromAudio()` — keep Gemini for audio transcription until STT is confirmed reliable, or remove entirely if STT is solid
+- Add `EXPO_PUBLIC_CLAUDE_API_KEY` to `.env` once Anthropic credits are loaded
+
+### Privacy policy
+- One page covering: microphone access, Gmail read/send access, Supabase account data, no data sold
+- Host publicly (GitHub Pages, Notion public page, or similar)
+- URL needed for: App Store Connect, Google OAuth verification screen, Apple Sign-in setup
+
+### Google OAuth production verification
+- Currently External/Testing mode — only manually added test accounts can connect Gmail
+- Submit at console.cloud.google.com → OAuth consent screen → Publish app
+- Required documents: privacy policy URL, app homepage URL, demo video showing Gmail usage
+- Google review: 1–4 weeks — **start this the moment you have a privacy policy URL**
+- Scopes used: `gmail.readonly`, `gmail.send`, `gmail.compose` — each must be justified
+
+### app.json production config
+- `app.json` — add `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription` to `infoPlist`
+- `app.json` — update splash screen background from `#ffffff` to `#0A0A0F` (matches canvas colour)
+- `app.json` — add `usesNonExemptEncryption: false` if not already set (already done ✓)
+- `eas.json` — production profile already configured (`autoIncrement: true`) ✓
+
+### EAS production build + App Store listing
+- Run: `eas build --profile production --platform ios`
+- App Store Connect: create app record with bundle ID `com.emmanuelxmy.irisagent`
+- Screenshots required: 6.7" (iPhone Pro Max) and 5.5" sizes — at least 3 each
+- App description, keywords, age rating (4+), support URL, privacy policy URL
+- Submit: `eas submit --platform ios`
 
 ---
 
-### 6. Vocal prompts
-- On first launch: Iris says "Hold to speak. Double tap for settings."
-  (fires once, after voice settings are loaded from SecureStore)
-- After every response: append " Hold to speak." to the spoken text
-  so blind users always know what to do next
-- Skip hint on intermediate phrases like "Sending…"
+## Gate 4 — Live on App Store
+**Success test:** App publicly downloadable. Gmail connects for any user.
+
+### Apple review
+- Typical: 24–48 hrs. Common rejections:
+  - Missing Sign in with Apple → fixed in Gate 3
+  - Broken demo credentials → prepare a test Iris account for reviewer
+  - Missing privacy policy link in app settings → add an "About / Privacy" accessible via long-press settings mode
+- Reply to reviewer questions promptly — each reply resets the 24 hr clock
+
+### Google OAuth approval
+- Runs in parallel with Gate 3 — submit as early as possible
+- Google may request: updated privacy policy, additional scope justification, screencast
+- Until approved, only test users (added manually in Google Console) can connect Gmail
 
 ---
 
-### 7. Richer voice commands
-New intent actions handled locally (no API call):
-- "what time is it" / "what's the date" / "what day is it" → speaks current time/date
-- "repeat" / "say that again" → replays last Iris response
-- "help" / "what can you do" → lists all capabilities
-- General Q&A (math, facts, anything) via Gemini `general_knowledge` action
-  so unknown commands don't dead-end
-- Conversation context: last user text + last Iris response passed to
-  Gemini so follow-up questions work
+## Post-launch
+
+- [ ] Offline email cache — `expo-sqlite`, new file `src/gmail/useEmailCache.ts`, update `src/gmail/useGmail.ts` to read from cache when offline
+- [ ] Voice picker — say "change voice" → `src/voice/useVoiceSettings.ts` cycles through `Speech.getAvailableVoicesAsync()` iOS neural voices; update `src/ai/intentParser.ts` local matcher
+- [ ] Android support — test `src/auth/googleAuth.ts` Android client ID, swap iOS-only audio mode flags
+- [ ] UI redesign from Claude.ai/design exports (design limit renews next week)
 
 ---
 
-### 8. Visual redesign
-UI polish — implement AFTER all functionality is confirmed working.
-- StatusLayer: state label glows in state colour, response has cyan glow
-- ParticleField: higher particle counts per state, per-particle opacity
-- AuthScreen: borderless inputs, glowing cyan wordmark
-- Idle label: "hold to speak" (was "say something")
+## Notes
 
----
-
-## Known Issues (fix when relevant)
-
-- Gmail OAuth blocked in Expo Go — works in dev build only
-  (fix: Apple Developer account + EAS build)
-- expo-speech-recognition not available in Expo Go — replaced by expo-av
-- Metro cache is aggressive — always run `npx expo start --clear`
-  and delete project from Expo Go home screen when updates don't appear
-
----
-
-## Future (post-launch)
-
-- Sign in with Apple (required by App Store if Google login offered)
-- Google OAuth app verification (currently External/Testing mode)
-- Switch intent parser from Gemini to Claude Haiku
-- Voice picker: say "change voice" → Iris cycles through iOS neural voices
-- Offline email cache with expo-sqlite
-- Android support
-- EAS build setup (project ID: 6f204bfc-f2de-4807-b050-b16bb7a90f24)
+- Metro cache is aggressive — always `npx expo start --clear` + delete app from Expo Go home screen
+- Gmail OAuth blocked in Expo Go — dev build only
+- Google OAuth is in External/Testing mode — only manually added accounts can connect Gmail
+- Gemini free tier quota resets daily — heavy testing will hit the limit
+- `parseIntentFromAudio()` uses `gemini-2.0-flash` (multimodal); `parseIntent()` uses `gemini-2.0-flash-lite` (text only)

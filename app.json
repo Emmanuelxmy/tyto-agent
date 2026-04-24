@@ -10,13 +10,15 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#0A0A0F"
     },
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.emmanuelxmy.irisagent",
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSMicrophoneUsageDescription": "Iris uses the microphone to hear your voice commands and compose emails by dictation.",
+        "NSSpeechRecognitionUsageDescription": "Iris uses speech recognition to transcribe your voice commands."
       }
     },
     "android": {
@@ -34,7 +36,8 @@
       "expo-font",
       "expo-secure-store",
       "expo-speech-recognition",
-      "expo-web-browser"
+      "expo-web-browser",
+      "expo-audio"
     ],
     "extra": {
       "eas": {

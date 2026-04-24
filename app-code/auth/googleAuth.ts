@@ -1,6 +1,7 @@
 import * as AuthSession from 'expo-auth-session';
 import * as WebBrowser from 'expo-web-browser';
 import * as SecureStore from 'expo-secure-store';
+import Constants from 'expo-constants';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -26,12 +27,20 @@ export interface GoogleTokens {
 const SCOPES = [
   'https://www.googleapis.com/auth/gmail.readonly',
   'https://www.googleapis.com/auth/gmail.send',
-  'https://www.googleapis.com/auth/gmail.compose',
   'https://www.googleapis.com/auth/userinfo.email',
 ];
 
 export function buildAuthRequest() {
-  const redirectUri = AuthSession.makeRedirectUri({ scheme: 'com.emmanuelxmy.irisagent' });
+  // Expo Go doesn't have the custom scheme registered so Google rejects it.
+  // In Expo Go we use the auth.expo.io proxy + a Desktop-app OAuth client
+  // (Desktop clients don't need a client_secret, so token exchange works).
+  const isExpoGo = Constants.appOwnership === 'expo';
+  const redirectUri = isExpoGo
+    ? 'https://auth.expo.io/@emmanuelxmy/iris-agent'
+    : AuthSession.makeRedirectUri({ scheme: 'com.emmanuelxmy.irisagent' });
+  const clientId = isExpoGo
+    ? (process.env.EXPO_PUBLIC_GOOGLE_DESKTOP_CLIENT_ID || WEB_CLIENT_ID)
+    : (IOS_CLIENT_ID || WEB_CLIENT_ID);
 
   const discovery = {
     authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
@@ -40,7 +49,7 @@ export function buildAuthRequest() {
   };
 
   const request = new AuthSession.AuthRequest({
-    clientId: IOS_CLIENT_ID || WEB_CLIENT_ID,
+    clientId,
     scopes: SCOPES,
     redirectUri,
     usePKCE: true,
@@ -55,17 +64,25 @@ export async function exchangeCodeForTokens(
   codeVerifier: string,
   redirectUri: string,
 ): Promise<GoogleTokens> {
-  const clientId = IOS_CLIENT_ID || WEB_CLIENT_ID;
+  const isExpoGo = Constants.appOwnership === 'expo';
+  const clientId = isExpoGo ? WEB_CLIENT_ID : (IOS_CLIENT_ID || WEB_CLIENT_ID);
+
+  const params: Record<string, string> = {
+    code,
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    grant_type: 'authorization_code',
+    code_verifier: codeVerifier,
+  };
+  // Web client requires client_secret for token exchange (unlike iOS/Desktop clients)
+  if (isExpoGo && process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_SECRET) {
+    params.client_secret = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_SECRET;
+  }
+
   const res = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      code,
-      client_id: clientId,
-      redirect_uri: redirectUri,
-      grant_type: 'authorization_code',
-      code_verifier: codeVerifier,
-    }).toString(),
+    body: new URLSearchParams(params).toString(),
   });
 
   if (!res.ok) {

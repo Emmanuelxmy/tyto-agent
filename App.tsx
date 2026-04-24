@@ -9,6 +9,7 @@ import {
   Platform,
   Text,
 } from 'react-native';
+import { setAudioModeAsync } from 'expo-audio';
 import { StatusBar } from 'expo-status-bar';
 import {
   useFonts,
@@ -16,14 +17,16 @@ import {
   Outfit_600SemiBold,
 } from '@expo-google-fonts/outfit';
 import * as Haptics from 'expo-haptics';
+import * as SecureStore from 'expo-secure-store';
 import { Session } from '@supabase/supabase-js';
-import { supabase } from './src/lib/supabase';
-import ParticleField from './src/ui/ParticleField';
-import StatusLayer from './src/ui/StatusLayer';
-import AuthScreen from './src/ui/AuthScreen';
-import { COLORS, TYPOGRAPHY } from './src/design/tokens';
-import { useIrisLoop } from './src/voice/useIrisLoop';
-import { useGoogleAuth } from './src/auth/useGoogleAuth';
+import { supabase } from './app-code/lib/supabase';
+import ParticleField from './app-code/ui/ParticleField';
+import StatusLayer from './app-code/ui/StatusLayer';
+import AuthScreen from './app-code/ui/AuthScreen';
+import { COLORS, TYPOGRAPHY } from './app-code/design/tokens';
+import { useIrisLoop } from './app-code/voice/useIrisLoop';
+import { useGoogleAuth } from './app-code/auth/useGoogleAuth';
+import OnboardingScreen, { ONBOARDED_KEY } from './app-code/ui/OnboardingScreen';
 
 const HAPTIC_MAP = {
   idle: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
@@ -39,12 +42,17 @@ function MainApp() {
   const [fallbackText, setFallbackText] = useState('');
   const prevStateRef = useRef('idle');
 
+  // Ensure TTS plays through the speaker before any recording mode activates.
+  useEffect(() => {
+    setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false });
+  }, []);
+
   const {
     appState,
     transcript,
     response,
-    isSTTAvailable,
-    handleTap,
+    handlePressIn,
+    handlePressOut,
     handleLongPress,
     handleTextFallback,
   } = useIrisLoop();
@@ -59,11 +67,6 @@ function MainApp() {
     }
   }, [appState]);
 
-  const onTap = () => {
-    HAPTIC_MAP[appState]?.();
-    handleTap();
-  };
-
   const submitFallback = () => {
     if (!fallbackText.trim()) return;
     handleTextFallback(fallbackText.trim());
@@ -75,33 +78,37 @@ function MainApp() {
       style={styles.root}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
+      {/* Full-screen push-to-talk target */}
       <Pressable
-        style={styles.root}
-        onPress={onTap}
+        style={StyleSheet.absoluteFill}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
         onLongPress={handleLongPress}
         delayLongPress={600}
-        accessibilityLabel="Tap to speak with Iris. Long press for settings."
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel="Iris voice interface"
+        accessibilityHint="Double tap and hold to start recording your message. Release when done. Double tap to interrupt."
+        accessibilityState={{ busy: appState === 'processing' || appState === 'listening' }}
       >
         <ParticleField state={appState} width={width} height={height} />
         <StatusLayer state={appState} transcript={transcript} response={response} />
         <StatusBar style="light" hidden />
       </Pressable>
 
-      {!isSTTAvailable && (
-        <View style={styles.fallbackBar} pointerEvents="box-none">
-          <TextInput
-            style={styles.fallbackInput}
-            placeholder="Type a command…"
-            placeholderTextColor={COLORS.textSecondary}
-            value={fallbackText}
-            onChangeText={setFallbackText}
-            onSubmitEditing={submitFallback}
-            returnKeyType="send"
-            accessibilityLabel="Type your command here"
-          />
-          <Text style={styles.fallbackHint}>Voice unavailable — type to test</Text>
-        </View>
-      )}
+      {/* Text bar — box-none lets touches outside the input fall through to the Pressable */}
+      <View style={styles.fallbackBar} pointerEvents="box-none">
+        <TextInput
+          style={styles.fallbackInput}
+          placeholder="Type a command to test…"
+          placeholderTextColor={COLORS.textSecondary}
+          value={fallbackText}
+          onChangeText={setFallbackText}
+          onSubmitEditing={submitFallback}
+          returnKeyType="send"
+          accessibilityLabel="Type your command here"
+        />
+      </View>
 
       {gmailStatus === 'disconnected' && (
         <Pressable
@@ -118,6 +125,7 @@ function MainApp() {
 
 export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
+  const [onboarded, setOnboarded] = useState<boolean | undefined>(undefined);
   const [fontsLoaded] = useFonts({ Outfit_400Regular, Outfit_600SemiBold });
 
   useEffect(() => {
@@ -126,8 +134,16 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, []);
 
-  if (!fontsLoaded || session === undefined) {
+  useEffect(() => {
+    SecureStore.getItemAsync(ONBOARDED_KEY).then(val => setOnboarded(val === 'true'));
+  }, []);
+
+  if (!fontsLoaded || session === undefined || onboarded === undefined) {
     return <View style={styles.root} />;
+  }
+
+  if (!onboarded) {
+    return <OnboardingScreen onComplete={() => setOnboarded(true)} />;
   }
 
   if (!session) {
@@ -147,7 +163,6 @@ const styles = StyleSheet.create({
     bottom: 40,
     left: 24,
     right: 24,
-    alignItems: 'center',
   },
   fallbackInput: {
     width: '100%',
@@ -158,12 +173,6 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     fontFamily: TYPOGRAPHY.regular,
     fontSize: 16,
-  },
-  fallbackHint: {
-    marginTop: 6,
-    color: COLORS.textSecondary,
-    fontFamily: TYPOGRAPHY.regular,
-    fontSize: 12,
   },
   gmailBanner: {
     position: 'absolute',

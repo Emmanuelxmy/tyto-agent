@@ -8,20 +8,57 @@ interface Props {
   response?: string;
 }
 
+// Glow shadow per state — approximates the CSS text-shadow in the design
+const STATE_GLOW: Record<AppState, string> = {
+  idle:       'transparent',
+  listening:  '#00F5FF',
+  processing: '#FFB340',
+  speaking:   '#00FF88',
+  settings:   '#FFB340',
+  error:      '#FF3B6B',
+};
+
 export default function StatusLayer({ state, transcript, response }: Props) {
-  const color = STATE_COLORS[state];
-  const label = STATE_LABELS[state];
+  const color    = STATE_COLORS[state];
+  const label    = STATE_LABELS[state];
+  const glowColor = STATE_GLOW[state];
 
   return (
     <View style={styles.root} pointerEvents="none">
-      <Text style={[styles.stateLabel, { color }]}>{label}</Text>
+      {/* State label */}
+      <Text
+        style={[
+          styles.stateLabel,
+          { color },
+          glowColor !== 'transparent' && {
+            textShadowColor: glowColor,
+            textShadowOffset: { width: 0, height: 0 },
+            textShadowRadius: 12,
+          },
+        ]}
+      >
+        {label}
+      </Text>
 
+      {/* What the user said */}
       {!!transcript && (
         <Text style={styles.transcript}>{transcript}</Text>
       )}
 
+      {/* Iris's spoken response */}
       {!!response && (
-        <Text style={styles.response}>{response}</Text>
+        <Text
+          style={[
+            styles.response,
+            glowColor !== 'transparent' && {
+              textShadowColor: glowColor,
+              textShadowOffset: { width: 0, height: 0 },
+              textShadowRadius: 20,
+            },
+          ]}
+        >
+          {response}
+        </Text>
       )}
     </View>
   );
@@ -40,7 +77,7 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.xs,
     letterSpacing: 2,
     textTransform: 'lowercase',
-    opacity: 0.8,
+    opacity: 0.85,
   },
   transcript: {
     fontFamily: TYPOGRAPHY.regular,
