@@ -62,7 +62,7 @@ async function markOnboarded() {
 
 export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
   const { width, height } = useWindowDimensions();
-  const [step,          setStep]          = useState<Step>('mic_pre');
+  const [step,          setStep]          = useState<Step>('hook');
   const [particleState, setParticleState] = useState<AppState>('onboarding');
   const [responseText,  setResponseText]  = useState('');
 
@@ -134,16 +134,16 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
     spokenRef.current.add(step);
 
     switch (step) {
-      case 'mic_pre':
-        iris(
-          "To hear you, I need one permission. I only listen when you tap — not in the background, not ever. Tap to continue.",
-          () => setStep('hook'),
-        );
-        break;
-
       case 'hook':
         iris(
           "Most email apps were built to be looked at. I was built to be heard. I'm Iris.",
+          () => setStep('mic_pre'),
+        );
+        break;
+
+      case 'mic_pre':
+        iris(
+          "To hear you, I need one permission. I only listen when you tap — not in the background, not ever. Tap to continue.",
           () => setStep('personalization'),
         );
         break;
@@ -176,6 +176,7 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
 
       case 'demo_readback':
         setResponseText(`To ${demoRef.current.to}. Subject: ${demoRef.current.subject}. "${demoRef.current.body}"`);
+        iris("Triple tap to confirm and send.");
         break;
 
       case 'demo_confirmed':
@@ -214,9 +215,15 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
   const handleTap = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
+    if (step === 'hook') {
+      stopSpeech();
+      setStep('mic_pre');
+      return;
+    }
+
     if (step === 'mic_pre') {
       stopSpeech();
-      setStep('hook');
+      setStep('personalization');
       return;
     }
 
@@ -254,11 +261,6 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
     if (step === 'demo_intro') {
       stopSpeech();
       setStep('demo_recipient');
-      return;
-    }
-
-    if (step === 'hook') {
-      stopSpeech();
       return;
     }
 
