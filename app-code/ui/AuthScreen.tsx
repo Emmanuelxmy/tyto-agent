@@ -7,22 +7,27 @@ import * as Haptics from 'expo-haptics';
 import * as Speech from 'expo-speech';
 import { supabase } from '../lib/supabase';
 import ParticleField from './ParticleField';
-import { COLORS, TYPOGRAPHY, SPACING } from '../design/tokens';
+import { COLORS, TYPOGRAPHY, SPACING, TEXT_STYLES } from '../design/tokens';
 
 type Mode = 'signin' | 'signup';
 
-export default function AuthScreen() {
+interface Props {
+  isFirstTime?: boolean;
+  onDone?: () => void;
+}
+
+export default function AuthScreen({ isFirstTime = false, onDone }: Props) {
   const { width, height } = useWindowDimensions();
-  const [mode, setMode] = useState<Mode>('signin');
-  const [email, setEmail] = useState('');
+  const [mode, setMode]         = useState<Mode>(isFirstTime ? 'signup' : 'signin');
+  const [email, setEmail]       = useState('');
   const [password, setPassword] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading]   = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const toggleMode = useCallback(() => {
+  const toggleMode = useCallback((next: Mode) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setErrorMsg('');
-    setMode(m => (m === 'signin' ? 'signup' : 'signin'));
+    setMode(next);
   }, []);
 
   const handleContinue = useCallback(async () => {
@@ -30,7 +35,6 @@ export default function AuthScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setLoading(true);
     setErrorMsg('');
-
     try {
       if (mode === 'signup') {
         const { error } = await supabase.auth.signUp({ email, password });
@@ -39,6 +43,7 @@ export default function AuthScreen() {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) throw error;
       }
+      onDone?.();
     } catch (err: any) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       const msg = err.message ?? 'Something went wrong. Please try again.';
@@ -48,109 +53,110 @@ export default function AuthScreen() {
     } finally {
       setLoading(false);
     }
-  }, [email, password, mode]);
+  }, [email, password, mode, onDone]);
 
   const ready = !!email && !!password && !loading;
 
+  // Design system auth layout: orb at 29.5%, form starts at 39%
+  const formTop = height * 0.390;
+
   return (
     <View style={styles.root}>
-      <ParticleField state="idle" width={width} height={height} />
+      {/* Auth orb — sits in upper 30% of screen */}
+      <ParticleField state="auth" width={width} height={height} authMode />
 
       <KeyboardAvoidingView
-        style={styles.overlay}
+        style={StyleSheet.absoluteFill}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        {/* Glowing wordmark */}
-        <Text style={styles.wordmark}>iris</Text>
+        <View style={[styles.form, { top: formTop }]}>
 
-        {/* Mode toggle */}
-        <View style={styles.modeRow}>
-          <Pressable
-            onPress={() => { setMode('signin'); setErrorMsg(''); }}
-            accessibilityRole="button"
-            accessibilityLabel="Sign in"
-            accessibilityState={{ selected: mode === 'signin' }}
-          >
-            <Text style={[styles.modeTab, mode === 'signin' && styles.modeTabActive]}>
-              sign in
-            </Text>
-          </Pressable>
-          <Text style={styles.modeSep}>/</Text>
-          <Pressable
-            onPress={() => { setMode('signup'); setErrorMsg(''); }}
-            accessibilityRole="button"
-            accessibilityLabel="Create account"
-            accessibilityState={{ selected: mode === 'signup' }}
-          >
-            <Text style={[styles.modeTab, mode === 'signup' && styles.modeTabActive]}>
-              create account
-            </Text>
-          </Pressable>
-        </View>
+          {/* Wordmark */}
+          <Text style={styles.wordmark}>iris</Text>
+          <Text style={styles.subtitle}>
+            {isFirstTime ? 'this is how I remember you' : 'welcome back'}
+          </Text>
 
-        {/* Fields */}
-        <View style={styles.form}>
-          <View style={styles.fieldWrap}>
-            <TextInput
-              style={styles.input}
-              placeholder="email"
-              placeholderTextColor={COLORS.textDim}
-              value={email}
-              onChangeText={setEmail}
-              autoCapitalize="none"
-              keyboardType="email-address"
-              autoComplete="email"
-              returnKeyType="next"
-              accessibilityLabel="Email address"
-            />
-            <View style={styles.underline} />
+          {/* Mode tab row */}
+          <View style={styles.modeRow}>
+            <Pressable
+              onPress={() => toggleMode('signup')}
+              style={[styles.modeTab, mode === 'signup' && styles.modeTabActive]}
+              accessibilityLabel="Create account"
+              accessibilityRole="tab"
+              accessibilityState={{ selected: mode === 'signup' }}
+            >
+              <Text style={[styles.modeTabText, mode === 'signup' && styles.modeTabTextActive]}>
+                create account
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => toggleMode('signin')}
+              style={[styles.modeTab, mode === 'signin' && styles.modeTabActive]}
+              accessibilityLabel="Sign in"
+              accessibilityRole="tab"
+              accessibilityState={{ selected: mode === 'signin' }}
+            >
+              <Text style={[styles.modeTabText, mode === 'signin' && styles.modeTabTextActive]}>
+                sign in
+              </Text>
+            </Pressable>
           </View>
 
-          <View style={styles.fieldWrap}>
-            <TextInput
-              style={styles.input}
-              placeholder="password"
-              placeholderTextColor={COLORS.textDim}
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry
-              autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-              returnKeyType="done"
-              onSubmitEditing={handleContinue}
-              accessibilityLabel="Password"
-            />
-            <View style={styles.underline} />
+          {/* Fields with floating label + glowing underline */}
+          <View style={styles.fields}>
+            <View style={styles.fieldWrap}>
+              <Text style={styles.fieldLabel}>email</Text>
+              <TextInput
+                style={styles.input}
+                value={email}
+                onChangeText={setEmail}
+                autoCapitalize="none"
+                keyboardType="email-address"
+                autoComplete="email"
+                returnKeyType="next"
+                accessibilityLabel="Email address"
+                placeholderTextColor={COLORS.textDim}
+              />
+              <View style={[styles.underline, email.length > 0 && styles.underlineFocus]} />
+            </View>
+
+            <View style={styles.fieldWrap}>
+              <Text style={styles.fieldLabel}>password</Text>
+              <TextInput
+                style={styles.input}
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                returnKeyType="done"
+                onSubmitEditing={handleContinue}
+                accessibilityLabel="Password"
+                placeholderTextColor={COLORS.textDim}
+              />
+              <View style={[styles.underline, password.length > 0 && styles.underlineFocus]} />
+            </View>
           </View>
-        </View>
 
-        {/* Error — visible + spoken */}
-        {!!errorMsg && (
-          <Text
-            style={styles.error}
-            accessibilityLiveRegion="assertive"
-            accessibilityRole="alert"
+          {/* Error — spoken by Iris, also shown for sighted users */}
+          {!!errorMsg && (
+            <Text style={styles.error} accessibilityLiveRegion="polite">{errorMsg}</Text>
+          )}
+
+          {/* CTA — lights up only when both fields filled */}
+          <Pressable
+            style={({ pressed }) => [styles.cta, ready && styles.ctaReady, pressed && styles.ctaPressed]}
+            onPress={handleContinue}
+            disabled={!ready}
+            accessibilityLabel={mode === 'signin' ? 'Sign in' : 'Create account'}
+            accessibilityRole="button"
           >
-            {errorMsg}
-          </Text>
-        )}
+            <Text style={[styles.ctaText, ready && styles.ctaTextReady]}>
+              {loading ? '…' : mode === 'signin' ? 'continue' : 'create account'}
+            </Text>
+          </Pressable>
 
-        {/* CTA */}
-        <Pressable
-          style={({ pressed }) => [
-            styles.continueBtn,
-            ready && styles.continueBtnReady,
-            pressed && styles.continueBtnPressed,
-          ]}
-          onPress={handleContinue}
-          disabled={!ready}
-          accessibilityRole="button"
-          accessibilityLabel={mode === 'signin' ? 'Sign in' : 'Create account'}
-          accessibilityState={{ disabled: !ready, busy: loading }}
-        >
-          <Text style={[styles.continueBtnText, ready && styles.continueBtnTextReady]}>
-            {loading ? '…' : mode === 'signin' ? 'continue' : 'create account'}
-          </Text>
-        </Pressable>
+        </View>
       </KeyboardAvoidingView>
     </View>
   );
@@ -161,96 +167,111 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: COLORS.canvas,
   },
-  overlay: {
-    ...StyleSheet.absoluteFillObject,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: SPACING.lg,
-    gap: SPACING.md,
+  form: {
+    position: 'absolute',
+    left:  SPACING.lg,
+    right: SPACING.lg,
+    gap:   SPACING.md,
   },
   wordmark: {
-    fontFamily: TYPOGRAPHY.semibold,
-    fontSize: TYPOGRAPHY.xl,
-    color: COLORS.cyan,
-    letterSpacing: 10,
-    marginBottom: SPACING.sm,
-    textShadowColor: COLORS.cyan,
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 18,
+    ...TEXT_STYLES.hero,
+    color:         COLORS.cyan,
+    letterSpacing: 8,
+    textAlign:     'center',
+    marginBottom:  4,
+  },
+  subtitle: {
+    fontFamily:    TYPOGRAPHY.regular,
+    fontSize:      TYPOGRAPHY.xs,
+    letterSpacing: TYPOGRAPHY.xs * TYPOGRAPHY.trackingStatus,
+    color:         COLORS.textSecondary,
+    textAlign:     'center',
+    marginBottom:  SPACING.xs,
   },
   modeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.xs,
-    marginBottom: SPACING.xs,
+    flexDirection:     'row',
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.canvasHigh,
+    marginBottom:      SPACING.xs,
   },
   modeTab: {
-    fontFamily: TYPOGRAPHY.regular,
-    fontSize: TYPOGRAPHY.xs,
-    color: COLORS.textDim,
-    letterSpacing: 0.5,
-    paddingVertical: 4,
+    flex:          1,
+    paddingBottom: 10,
+    alignItems:    'center',
   },
   modeTabActive: {
-    color: COLORS.cyan,
-  },
-  modeSep: {
-    fontFamily: TYPOGRAPHY.regular,
-    fontSize: TYPOGRAPHY.xs,
-    color: COLORS.textDim,
-  },
-  form: {
-    width: '100%',
-    gap: SPACING.md,
-  },
-  fieldWrap: {
-    width: '100%',
-  },
-  input: {
-    width: '100%',
-    height: 44,
-    backgroundColor: 'transparent',
-    color: COLORS.textPrimary,
-    fontFamily: TYPOGRAPHY.regular,
-    fontSize: TYPOGRAPHY.md,
-    paddingHorizontal: 0,
-    paddingBottom: 8,
-  },
-  underline: {
-    height: 1,
-    backgroundColor: COLORS.canvasHigh,
-  },
-  error: {
-    fontFamily: TYPOGRAPHY.regular,
-    fontSize: TYPOGRAPHY.xs,
-    color: COLORS.error,
-    textAlign: 'center',
-    maxWidth: 280,
-  },
-  continueBtn: {
-    width: '100%',
-    height: 52,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: SPACING.xs,
-  },
-  continueBtnReady: {
     borderBottomWidth: 1,
     borderBottomColor: COLORS.cyan,
   },
-  continueBtnPressed: {
-    opacity: 0.6,
+  modeTabText: {
+    fontFamily:    TYPOGRAPHY.regular,
+    fontSize:      TYPOGRAPHY.xs,
+    letterSpacing: TYPOGRAPHY.xs * TYPOGRAPHY.trackingStatus,
+    color:         COLORS.textDim,
   },
-  continueBtnText: {
-    fontFamily: TYPOGRAPHY.semibold,
-    fontSize: TYPOGRAPHY.md,
-    color: COLORS.textDim,
-    letterSpacing: 2,
-  },
-  continueBtnTextReady: {
+  modeTabTextActive: {
     color: COLORS.cyan,
-    textShadowColor: COLORS.cyan,
+  },
+  fields: {
+    gap: SPACING.md,
+  },
+  fieldWrap: {
+    gap: 6,
+  },
+  fieldLabel: {
+    fontFamily:    TYPOGRAPHY.regular,
+    fontSize:      TYPOGRAPHY.xs,
+    letterSpacing: TYPOGRAPHY.xs * TYPOGRAPHY.trackingWide,
+    color:         COLORS.textSecondary,
+  },
+  input: {
+    fontFamily:      TYPOGRAPHY.regular,
+    fontSize:        TYPOGRAPHY.md,
+    color:           COLORS.textPrimary,
+    paddingVertical: 8,
+    paddingHorizontal: 0,
+  },
+  underline: {
+    height:          1,
+    backgroundColor: COLORS.canvasHigh,
+  },
+  underlineFocus: {
+    backgroundColor: COLORS.cyan,
+    shadowColor:     COLORS.cyan,
+    shadowOffset:    { width: 0, height: 0 },
+    shadowOpacity:   0.6,
+    shadowRadius:    4,
+  },
+  error: {
+    fontFamily: TYPOGRAPHY.regular,
+    fontSize:   TYPOGRAPHY.xs,
+    color:      COLORS.error,
+    textAlign:  'center',
+  },
+  cta: {
+    marginTop:       SPACING.xs,
+    paddingVertical: 16,
+    alignItems:      'center',
+    borderWidth:     1,
+    borderColor:     COLORS.canvasHigh,
+    minHeight:       44,
+  },
+  ctaReady: {
+    borderColor: COLORS.cyan,
+  },
+  ctaPressed: {
+    opacity: 0.7,
+  },
+  ctaText: {
+    fontFamily:    TYPOGRAPHY.semibold,
+    fontSize:      TYPOGRAPHY.md,
+    letterSpacing: TYPOGRAPHY.md * TYPOGRAPHY.trackingStatus,
+    color:         COLORS.textDim,
+  },
+  ctaTextReady: {
+    color:            COLORS.cyan,
+    textShadowColor:  `${COLORS.cyan}40`,
     textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 10,
+    textShadowRadius: 8,
   },
 });

@@ -17,7 +17,6 @@ import {
   Outfit_600SemiBold,
 } from '@expo-google-fonts/outfit';
 import * as Haptics from 'expo-haptics';
-import * as SecureStore from 'expo-secure-store';
 import { Session } from '@supabase/supabase-js';
 import { supabase } from './app-code/lib/supabase';
 import ParticleField from './app-code/ui/ParticleField';
@@ -26,15 +25,15 @@ import AuthScreen from './app-code/ui/AuthScreen';
 import { COLORS, TYPOGRAPHY } from './app-code/design/tokens';
 import { useIrisLoop } from './app-code/voice/useIrisLoop';
 import { useGoogleAuth } from './app-code/auth/useGoogleAuth';
-import OnboardingScreen, { ONBOARDED_KEY } from './app-code/ui/OnboardingScreen';
+import OnboardingFlow, { hasOnboarded } from './app-code/ui/OnboardingFlow';
 
-const HAPTIC_MAP = {
-  idle: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
-  listening: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
+const HAPTIC_MAP: Partial<Record<import('./app-code/design/tokens').AppState, () => void>> = {
+  idle:       () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
+  listening:  () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
   processing: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
-  speaking: () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
-  settings: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid),
-  error: () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
+  speaking:   () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
+  settings:   () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid),
+  error:      () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
 };
 
 function MainApp() {
@@ -135,7 +134,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    SecureStore.getItemAsync(ONBOARDED_KEY).then(val => setOnboarded(val === 'true'));
+    hasOnboarded().then(setOnboarded);
   }, []);
 
   if (!fontsLoaded || session === undefined || onboarded === undefined) {
@@ -143,7 +142,12 @@ export default function App() {
   }
 
   if (!onboarded) {
-    return <OnboardingScreen onComplete={() => setOnboarded(true)} />;
+    return (
+      <OnboardingFlow
+        onComplete={() => setOnboarded(true)}
+        renderAuth={(onDone) => <AuthScreen isFirstTime onDone={onDone} />}
+      />
+    );
   }
 
   if (!session) {
