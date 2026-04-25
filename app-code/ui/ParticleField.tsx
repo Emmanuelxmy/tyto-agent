@@ -1,14 +1,14 @@
 /**
- * ParticleField — Skia OrbEngine port.
+ * ParticleField — SVG OrbEngine (Expo Go compatible).
  * 3D Fibonacci sphere particle system from the Iris Vision Design System.
- * Replaces the SVG version. Requires @shopify/react-native-skia.
+ * Uses react-native-svg. Swap to @shopify/react-native-skia for production.
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { Canvas, Circle, Rect, Group } from '@shopify/react-native-skia';
+import Svg, { Circle, Rect } from 'react-native-svg';
 import { AppState, COLORS } from '../design/tokens';
 
-// ─── Per-state orb configs (Iris Vision Design System — OrbEngine.js) ─────────
+// ─── Per-state orb configs ────────────────────────────────────────────────────
 
 type OrbConfig = {
   R: number;
@@ -107,7 +107,7 @@ function buildParticles(): OrbParticle[] {
   });
 }
 
-// ─── Engine state (mutated each frame) ───────────────────────────────────────
+// ─── Engine state ─────────────────────────────────────────────────────────────
 
 interface EngineState {
   t: number; yAngle: number;
@@ -196,8 +196,8 @@ interface Props {
   state: AppState;
   width: number;
   height: number;
-  held?: boolean;      // true while user is pressing (triggers dissolve effect)
-  authMode?: boolean;  // positions orb in upper 30% for auth screen layout
+  held?: boolean;
+  authMode?: boolean;
 }
 
 const TARGET_FPS = 30;
@@ -207,11 +207,11 @@ export default function ParticleField({ state, width, height, held = false, auth
   const cx = width / 2;
   const cy = authMode ? height * 0.295 : height * 0.435;
 
-  const particlesRef  = useRef<OrbParticle[]>(buildParticles());
-  const engRef        = useRef<EngineState>(makeEngineState());
-  const lastFrameRef  = useRef(0);
-  const stateRef      = useRef<AppState>(state);
-  const heldRef       = useRef(held);
+  const particlesRef = useRef<OrbParticle[]>(buildParticles());
+  const engRef       = useRef<EngineState>(makeEngineState());
+  const lastFrameRef = useRef(0);
+  const stateRef     = useRef<AppState>(state);
+  const heldRef      = useRef(held);
 
   useEffect(() => { stateRef.current = state; }, [state]);
   useEffect(() => { heldRef.current  = held;  }, [held]);
@@ -246,16 +246,16 @@ export default function ParticleField({ state, width, height, held = false, auth
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      <Canvas style={{ width, height }}>
+      <Svg width={width} height={height}>
         {/* Background */}
-        <Rect x={0} y={0} width={width} height={height} color={COLORS.canvas} />
+        <Rect x={0} y={0} width={width} height={height} fill={COLORS.canvas} />
 
         {/* Idle / auth ambient breathe glow */}
         {isAmbient && (
           <Circle
             cx={cx} cy={cy}
             r={R * 0.7}
-            color={`rgba(50,30,180,${(0.10 + breathe * 0.06).toFixed(3)})`}
+            fill={`rgba(50,30,180,${(0.10 + breathe * 0.06).toFixed(3)})`}
           />
         )}
 
@@ -264,22 +264,20 @@ export default function ParticleField({ state, width, height, held = false, auth
           <Circle
             cx={cx} cy={cy}
             r={R * 2.0}
-            color={`rgba(${cfg.glow[0]},${cfg.glow[1]},${cfg.glow[2]},0.08)`}
+            fill={`rgba(${cfg.glow[0]},${cfg.glow[1]},${cfg.glow[2]},0.08)`}
           />
         )}
 
         {/* Depth-sorted sphere particles */}
-        <Group>
-          {frame.map((p, i) => (
-            <Circle
-              key={i}
-              cx={p.sx} cy={p.sy} r={p.sz}
-              color={p.color}
-              opacity={p.alpha}
-            />
-          ))}
-        </Group>
-      </Canvas>
+        {frame.map((p, i) => (
+          <Circle
+            key={i}
+            cx={p.sx} cy={p.sy} r={p.sz}
+            fill={p.color}
+            fillOpacity={p.alpha}
+          />
+        ))}
+      </Svg>
     </View>
   );
 }
