@@ -26,11 +26,18 @@ type Step =
   | 'gmail'
   | 'done';
 
-// Personalization responses keyed to what user says
 const PERSONALIZATION_RESPONSES: Record<string, string> = {
   work:       "Got it. I'll make sure nothing work-related slips past you.",
   personal:   "Got it. I'll keep your personal life organised and noise-free.",
   everything: "Got it. I'll make sure nothing important slips past you.",
+};
+
+// Fallback demo answers used when STT is unavailable (Expo Go / no mic)
+const DEMO_FALLBACKS: Partial<Record<Step, string>> = {
+  personalization: 'everything',
+  demo_recipient:  'Alex',
+  demo_subject:    'Quick update',
+  demo_body:       'Just wanted to check in — let me know when you are free.',
 };
 
 interface Props {
@@ -59,11 +66,8 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
   const [particleState, setParticleState] = useState<AppState>('onboarding');
   const [responseText,  setResponseText]  = useState('');
 
-  // Compose demo fields
-  const demoRef = useRef({ to: '', subject: '', body: '' });
-
-  // Prevent re-running narration for the same step
-  const spokenRef = useRef<Set<Step>>(new Set());
+  const demoRef    = useRef({ to: '', subject: '', body: '' });
+  const spokenRef  = useRef<Set<Step>>(new Set());
 
   const { speak, stop: stopSpeech } = useSpeech();
   const { connect: connectGmail, status: gmailStatus } = useGoogleAuth();
@@ -108,7 +112,6 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
     iris(`To ${to}. Subject: ${subject}. "${body}"`, () => setStep('demo_readback'));
   }, [iris]);
 
-  // Active STT handler — swapped per step
   const sttHandlerRef = useRef<(t: string) => void>(handlePersonalization);
 
   const onSTTResult = useCallback((transcript: string) => {
@@ -118,7 +121,6 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
   const { start: startSTT, stop: stopSTT, isAvailable: sttAvailable } =
     useSpeechRecognition(onSTTResult);
 
-  // Update which handler is active
   useEffect(() => {
     if (step === 'personalization')  sttHandlerRef.current = handlePersonalization;
     if (step === 'demo_recipient')   sttHandlerRef.current = handleRecipient;
@@ -133,22 +135,8 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
 
     switch (step) {
       case 'mic_pre':
-        iris(
-          "To hear you, I need one permission. I only listen when you tap — not in the background, not ever. Tap to allow.",
-          () => {
-            startSTT().then((granted) => {
-              stopSTT();
-              if (granted) {
-                setStep('hook');
-              } else {
-                iris(
-                  "No problem. You can enable it in Settings anytime. For now, you can type commands.",
-                  () => setStep('auth'),
-                );
-              }
-            });
-          },
-        );
+        // Just speak — permission is requested on tap, not automatically
+        iris("To hear you, I need one permission. I only listen when you tap — not in the background, not ever. Tap to allow.");
         break;
 
       case 'hook':
@@ -159,8 +147,11 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
         break;
 
       case 'personalization':
-        iris("What should I always keep you on top of? Say: work, personal, or everything.");
-        // STT starts on tap — see tap handler
+        iris(
+          sttAvailable
+            ? "What should I always keep you on top of? Say: work, personal, or everything."
+            : "What should I always keep you on top of? Tap for work, double-tap for personal, or hold for everything.",
+        );
         break;
 
       case 'demo_intro':
@@ -170,19 +161,18 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
         break;
 
       case 'demo_recipient':
-        iris("Who should we send to? Just say a name.");
+        iris(sttAvailable ? "Who should we send to? Just say a name." : "Who should we send to? Tap to use a sample name.");
         break;
 
       case 'demo_subject':
-        iris("What's the subject?");
+        iris(sttAvailable ? "What's the subject?" : "What's the subject? Tap to use a sample.");
         break;
 
       case 'demo_body':
-        iris("What do you want to say? Just talk normally.");
+        iris(sttAvailable ? "What do you want to say? Just talk normally." : "What do you want to say? Tap to use a sample message.");
         break;
 
       case 'demo_readback':
-        // Already spoken by handleBody — just set subtext
         setResponseText(`To ${demoRef.current.to}. Subject: ${demoRef.current.subject}. "${demoRef.current.body}"`);
         break;
 
@@ -222,6 +212,28 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
   const handleTap = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
+    // Mic permission — request on tap
+    if (step === 'mic_pre') {
+      stopSpeech();
+      if (!sttAvailable) {
+        // Expo Go or no mic — skip straight to hook, demo still runs
+        setStep('hook');
+        return;
+      }
+      startSTT().then((granted) => {
+        stopSTT();
+        if (granted) {
+          setStep('hook');
+        } else {
+          iris(
+            "No problem. You can enable it in Settings anytime.",
+            () => setStep('hook'), // still show the demo
+          );
+        }
+      });
+      return;
+    }
+
     // Triple-tap confirm on readback
     if (step === 'demo_readback') {
       tapCountRef.current += 1;
@@ -234,17 +246,22 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
       return;
     }
 
-    // Listening steps — start STT on tap
+    // Listening steps
     if (
       step === 'personalization' ||
       step === 'demo_recipient'  ||
       step === 'demo_subject'    ||
       step === 'demo_body'
     ) {
-      if (!sttAvailable) return;
       stopSpeech();
-      setParticleState('listening');
-      startSTT();
+      if (sttAvailable) {
+        setParticleState('listening');
+        startSTT();
+      } else {
+        // No STT — use fallback answer to keep demo moving
+        const fallback = DEMO_FALLBACKS[step] ?? 'test';
+        sttHandlerRef.current(fallback);
+      }
       return;
     }
 
@@ -256,21 +273,20 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
 
     if (step === 'hook') {
       stopSpeech();
-      return; // hook auto-advances via onDone
+      return;
     }
 
     if (step === 'gmail') {
       connectGmail();
       return;
     }
-  }, [step, sttAvailable, stopSpeech, startSTT, stopSTT, connectGmail]);
+  }, [step, sttAvailable, stopSpeech, startSTT, stopSTT, iris, connectGmail]);
 
   // ─── Auth complete ────────────────────────────────────────────────────────
   const handleAuthDone = useCallback(() => {
     setStep('gmail');
   }, []);
 
-  // Show auth screen inline
   if (step === 'auth') {
     return <>{renderAuth(handleAuthDone)}</>;
   }
