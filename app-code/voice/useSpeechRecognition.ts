@@ -8,7 +8,10 @@ try {
   mod = require('expo-speech-recognition');
 } catch {}
 
-export function useSpeechRecognition(onResult: (transcript: string) => void) {
+export function useSpeechRecognition(
+  onResult: (transcript: string) => void,
+  onError?: () => void,
+) {
   const [listening, setListening] = useState(false);
   const [isAvailable, setIsAvailable] = useState(false);
 
@@ -32,7 +35,7 @@ export function useSpeechRecognition(onResult: (transcript: string) => void) {
     }
   });
 
-  useEvent('error', () => setListening(false));
+  useEvent('error', () => { setListening(false); onError?.(); });
   useEvent('end', () => setListening(false));
 
   const start = useCallback(async () => {

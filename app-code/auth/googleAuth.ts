@@ -7,16 +7,16 @@ WebBrowser.maybeCompleteAuthSession();
 
 // ─── FILL IN AFTER GOOGLE CONSOLE SETUP ───────────────────────────────────────
 // 1. Go to console.cloud.google.com → APIs & Services → Credentials
-// 2. Create OAuth 2.0 Client ID → iOS (bundle: com.emmanuelxmy.irisagent)
+// 2. Create OAuth 2.0 Client ID → iOS (bundle: com.emmanuelxmy.tyto)
 // 3. Also create one for "Web application" (needed for Expo Go testing)
 // 4. Paste the iOS client ID below; web client ID goes in .env
 const IOS_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ?? '';
 const WEB_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ?? '';
 // ──────────────────────────────────────────────────────────────────────────────
 
-const ACCESS_TOKEN_KEY = 'iris_google_access_token';
-const REFRESH_TOKEN_KEY = 'iris_google_refresh_token';
-const EXPIRY_KEY = 'iris_google_token_expiry';
+const ACCESS_TOKEN_KEY = 'tyto_google_access_token';
+const REFRESH_TOKEN_KEY = 'tyto_google_refresh_token';
+const EXPIRY_KEY = 'tyto_google_token_expiry';
 
 export interface GoogleTokens {
   accessToken: string;
@@ -36,8 +36,8 @@ export function buildAuthRequest() {
   // (Desktop clients don't need a client_secret, so token exchange works).
   const isExpoGo = Constants.appOwnership === 'expo';
   const redirectUri = isExpoGo
-    ? 'https://auth.expo.io/@emmanuelxmy/iris-agent'
-    : AuthSession.makeRedirectUri({ scheme: 'com.emmanuelxmy.irisagent' });
+    ? 'https://auth.expo.io/@emmanuelxmy/tyto'
+    : AuthSession.makeRedirectUri({ scheme: 'com.emmanuelxmy.tyto' });
   const clientId = isExpoGo
     ? (process.env.EXPO_PUBLIC_GOOGLE_DESKTOP_CLIENT_ID || WEB_CLIENT_ID)
     : (IOS_CLIENT_ID || WEB_CLIENT_ID);

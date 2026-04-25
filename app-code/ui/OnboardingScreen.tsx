@@ -9,7 +9,7 @@ import * as SecureStore from 'expo-secure-store';
 import ParticleField from './ParticleField';
 import { COLORS, TYPOGRAPHY, SPACING, STATE_COLORS, AppState } from '../design/tokens';
 
-export const ONBOARDED_KEY = 'iris_onboarded';
+export const ONBOARDED_KEY = 'tyto_onboarded';
 
 interface Step {
   headline: string;
@@ -21,25 +21,32 @@ interface Step {
 
 const STEPS: Step[] = [
   {
-    headline: 'Hi.\nI\'m Iris.',
+    headline: 'Hi.\nI\'m Tyto.',
     sub: 'A voice assistant built for you.\nNo tapping. No looking. Just talk.',
     cta: 'Continue',
-    spoken: "Hi. I'm Iris. A voice assistant built for you — no tapping, no looking, just talk. Tap Continue to get started.",
+    spoken: "Hi. I'm Tyto. A voice assistant built for you — no tapping, no looking, just talk. Tap Continue to get started.",
     state: 'idle',
   },
   {
     headline: 'I\'ll need\nyour mic.',
-    sub: 'Everything stays on your device.\nIris listens only when you speak.',
+    sub: 'Everything stays on your device.\nTyto listens only when you speak.',
     cta: 'Allow microphone',
-    spoken: "I need microphone access to hear your voice. Everything stays on your device — Iris listens only when you speak. Tap Allow microphone to continue.",
+    spoken: "I need microphone access to hear your voice. Everything stays on your device — Tyto listens only when you speak. Tap Allow microphone to continue.",
     state: 'listening',
   },
   {
-    headline: 'You\'re set.',
-    sub: 'Hold anywhere on the screen to speak.\nRelease when you\'re done.',
-    cta: 'Start',
-    spoken: "You're all set. Hold anywhere on the screen to speak to me, and release when you're done. Tap Start to begin.",
+    headline: 'Hold to\nspeak.',
+    sub: 'Press and hold anywhere on the screen.\nRelease when you\'re done talking.',
+    cta: 'Got it',
+    spoken: "To talk to me, press and hold anywhere on the screen. Release when you're done. I'll respond out loud.",
     state: 'speaking',
+  },
+  {
+    headline: 'Triple-tap\nto send.',
+    sub: 'Before sending an email, I\'ll read it back.\nThen triple-tap the screen to confirm.',
+    cta: 'Start',
+    spoken: "One important thing. Before I send any email, I'll read it back to you — who it's going to, the subject, and the message. Then triple-tap the screen to confirm. This way nothing sends by accident.",
+    state: 'processing',
   },
 ];
 

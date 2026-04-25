@@ -193,7 +193,7 @@ export async function getThread(
       from: getHeader(headers, 'From'),
       to: getHeader(headers, 'To'),
       subject: getHeader(headers, 'Subject'),
-      body: cleanEmailBody(extractBody(msg.payload)),
+      body: cleanEmailBody(extractBody(msg.payload)) || 'This email has no readable text — it may be image-only.',
       date: formatRelativeTime(getHeader(headers, 'Date')),
     };
   });

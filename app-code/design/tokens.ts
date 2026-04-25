@@ -47,11 +47,11 @@ export const STATE_LABELS: Record<AppState, string> = {
   idle:       '',
   listening:  'listening…',
   processing: 'thinking…',
-  speaking:   'iris',
+  speaking:   'tyto',
   settings:   'settings',
   error:      "didn't catch that",
-  onboarding: 'iris',
-  auth:       'iris',
+  onboarding: 'tyto',
+  auth:       'tyto',
 };
 
 // ─── Typography ───────────────────────────────────────────────────────────────

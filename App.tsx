@@ -23,7 +23,7 @@ import ParticleField from './app-code/ui/ParticleField';
 import StatusLayer from './app-code/ui/StatusLayer';
 import AuthScreen from './app-code/ui/AuthScreen';
 import { COLORS, TYPOGRAPHY } from './app-code/design/tokens';
-import { useIrisLoop } from './app-code/voice/useIrisLoop';
+import { useTytoLoop } from './app-code/voice/useIrisLoop';
 import { useGoogleAuth } from './app-code/auth/useGoogleAuth';
 import OnboardingFlow, { hasOnboarded } from './app-code/ui/OnboardingFlow';
 
@@ -54,7 +54,7 @@ function MainApp() {
     handlePressOut,
     handleLongPress,
     handleTextFallback,
-  } = useIrisLoop();
+  } = useTytoLoop();
 
   const { status: gmailStatus, connect: connectGmail } = useGoogleAuth();
 
@@ -86,7 +86,7 @@ function MainApp() {
         delayLongPress={600}
         accessible
         accessibilityRole="button"
-        accessibilityLabel="Iris voice interface"
+        accessibilityLabel="Tyto voice interface"
         accessibilityHint="Double tap and hold to start recording your message. Release when done. Double tap to interrupt."
         accessibilityState={{ busy: appState === 'processing' || appState === 'listening' }}
       >

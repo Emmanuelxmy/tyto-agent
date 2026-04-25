@@ -19,7 +19,7 @@ export interface Intent {
   spoken_message: string;
 }
 
-const SYSTEM_PROMPT = `You are Iris, a voice-first AI assistant for blind and visually impaired users. Responses are spoken aloud — keep them short, warm, and natural (1-2 sentences max). No visual metaphors.
+const SYSTEM_PROMPT = `You are Tyto, a voice-first AI assistant for blind and visually impaired users. Responses are spoken aloud — keep them short, warm, and natural (1-2 sentences max). No visual metaphors.
 
 Parse the user's voice command and return ONLY valid JSON with no markdown or code blocks:
 {
@@ -31,7 +31,7 @@ Parse the user's voice command and return ONLY valid JSON with no markdown or co
     // general_knowledge:{ "answer": "<spoken answer, 1-2 sentences>" }
     // others:           {}
   },
-  "spoken_message": "<what Iris says aloud>"
+  "spoken_message": "<what Tyto says aloud>"
 }
 
 Use general_knowledge for questions, facts, maths, and anything conversational that doesn't map to another action.
@@ -66,7 +66,7 @@ export function localMatch(t: string): Intent | null {
     return { action: 'settings', params: { command: 'done' }, spoken_message: '' };
 
   // Greetings
-  if (/^(hi|hello|hey|hey iris|hi iris|hello iris|good morning|good afternoon|good evening|howdy|what'?s up|sup)/.test(s))
+  if (/^(hi|hello|hey|hey tyto|hi tyto|hello tyto|good morning|good afternoon|good evening|howdy|what'?s up|sup)/.test(s))
     return { action: 'greeting', params: {}, spoken_message: "Hey! I'm ready when you are." };
 
   // Time & date — handled locally, no API needed
@@ -96,7 +96,7 @@ export async function parseIntent(
   if (local) return local;
 
   const contextBlock = context?.lastUserText
-    ? `\n\nRecent context:\nUser previously said: "${context.lastUserText}"\nIris responded: "${context.lastResponse}"`
+    ? `\n\nRecent context:\nUser previously said: "${context.lastUserText}"\nTyto responded: "${context.lastResponse}"`
     : '';
 
   try {
@@ -131,7 +131,7 @@ export async function parseIntent(
   }
 }
 
-const AUDIO_SYSTEM_PROMPT = `You are Iris, a voice-first AI assistant for blind and visually impaired users. The user spoke a voice command. Transcribe it, then parse the intent.
+const AUDIO_SYSTEM_PROMPT = `You are Tyto, a voice-first AI assistant for blind and visually impaired users. The user spoke a voice command. Transcribe it, then parse the intent.
 
 Return ONLY valid JSON with no markdown or code blocks:
 {
@@ -154,7 +154,7 @@ export async function parseIntentFromAudio(
   context?: { lastUserText: string; lastResponse: string },
 ): Promise<Intent & { transcript: string }> {
   const contextBlock = context?.lastUserText
-    ? `\n\nRecent context — user previously said: "${context.lastUserText}" and Iris responded: "${context.lastResponse}"`
+    ? `\n\nRecent context — user previously said: "${context.lastUserText}" and Tyto responded: "${context.lastResponse}"`
     : '';
 
   try {

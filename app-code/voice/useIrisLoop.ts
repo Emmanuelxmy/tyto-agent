@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { AccessibilityInfo } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { AppState } from '../design/tokens';
 import { useSpeech } from './useSpeech';
 import { useSpeechRecognition } from './useSpeechRecognition';
@@ -10,27 +11,27 @@ import { useComposeFlow } from './useComposeFlow';
 import { useGmail } from '../gmail/useGmail';
 import { parseIntent, parseIntentFromAudio, localMatch, Intent } from '../ai/intentParser';
 
-export interface IrisLoopState {
+export interface TytoLoopState {
   appState: AppState;
   transcript: string;
   response: string;
 }
 
-export interface IrisLoopActions {
+export interface TytoLoopActions {
   handlePressIn: () => void;
   handlePressOut: () => void;
   handleLongPress: () => void;
   handleTextFallback: (text: string) => void;
 }
 
-export function useIrisLoop(): IrisLoopState & IrisLoopActions {
+export function useTytoLoop(): TytoLoopState & TytoLoopActions {
   const [appState, setAppState] = useState<AppState>('idle');
   const [transcript, setTranscript] = useState('');
   const [response, setResponse] = useState('');
   const processingRef = useRef(false);
 
   // Mirrors appState so press handlers always read the current value.
-  // Also updated synchronously inside iris() to close the race window
+  // Also updated synchronously inside tyto() to close the race window
   // between setAppState('speaking') and the useEffect flush.
   const appStateRef = useRef<AppState>('idle');
 
@@ -38,12 +39,17 @@ export function useIrisLoop(): IrisLoopState & IrisLoopActions {
   // so handlePressOut doesn't discard the recording while isRecording is still false.
   const recordingInitiatedRef = useRef(false);
 
+  // Triple-tap send confirmation
+  const pressStartRef = useRef(0);
+  const confirmTapCountRef = useRef(0);
+  const confirmTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // Conversation context for follow-up questions
   const lastUserTextRef = useRef('');
   const lastResponseRef = useRef('');
 
   const { speak, stop: stopSpeech } = useSpeech();
-  const { speed, voiceId, slower, faster } = useVoiceSettings();
+  const { speed, voiceId, slower, faster, cycleVoice } = useVoiceSettings();
   const { isActiveRef: voiceOverRef } = useVoiceOver();
   const { readEmails, sendNewEmail, replyToLatest } = useGmail();
 
@@ -62,15 +68,18 @@ export function useIrisLoop(): IrisLoopState & IrisLoopActions {
   // voiceOverRef is a stable ref — intentionally omitted from deps
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appState]);
-  const { isComposing, startCompose, advanceCompose, cancelCompose } = useComposeFlow();
+  const { composeState, isComposing, startCompose, advanceCompose, cancelCompose } = useComposeFlow();
+  // Ref so press handlers always read the current compose step without stale closures
+  const composeStepRef = useRef(composeState.step);
+  composeStepRef.current = composeState.step;
   const { startRecording, stopRecording } = useAudioRecorder();
   const { start: startSTT, stop: stopSTT, isAvailable: isSTTAvailable } =
-    useSpeechRecognition(handleSTTResult);
+    useSpeechRecognition(handleSTTResult, handleSTTError);
 
   // ─── Core speak helper ────────────────────────────────────────────────────
   const INTERIM_PHRASES = new Set(['Sending…', 'Sending your reply…', 'One moment…']);
 
-  const iris = useCallback(
+  const tyto = useCallback(
     (text: string, nextState: AppState = 'idle', onDone?: () => void) => {
       lastResponseRef.current = text;
       const withHint = INTERIM_PHRASES.has(text) ? text : `${text} Hold to speak.`;
@@ -96,7 +105,7 @@ export function useIrisLoop(): IrisLoopState & IrisLoopActions {
   // ─── Opening greeting ────────────────────────────────────────────────────
   useEffect(() => {
     const timer = setTimeout(() => {
-      iris("Hey, I'm Iris. Hold to speak.", 'idle');
+      tyto("Hey, I'm Tyto. Hold to speak.", 'idle');
     }, 800);
     return () => clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -117,31 +126,31 @@ export function useIrisLoop(): IrisLoopState & IrisLoopActions {
     async (intent: Intent) => {
       switch (intent.action) {
         case 'tell_time':
-          iris(buildTimeResponse(intent.params.mode ?? 'both'));
+          tyto(buildTimeResponse(intent.params.mode ?? 'both'));
           break;
 
         case 'repeat':
           if (lastResponseRef.current) {
-            iris(lastResponseRef.current);
+            tyto(lastResponseRef.current);
           } else {
-            iris("I haven't said anything yet.");
+            tyto("I haven't said anything yet.");
           }
           break;
 
         case 'help':
-          iris(
+          tyto(
             "I can read your emails, compose and send emails, tell you the time, answer questions, and adjust my speed. Just tell me what you need.",
           );
           break;
 
         case 'general_knowledge':
-          iris(intent.params.answer || intent.spoken_message);
+          tyto(intent.params.answer || intent.spoken_message);
           break;
 
         case 'read_emails': {
           const filter = intent.params.filter ?? 'unread';
           const { message } = await readEmails(filter);
-          iris(message);
+          tyto(message);
           break;
         }
 
@@ -151,51 +160,51 @@ export function useIrisLoop(): IrisLoopState & IrisLoopActions {
             subject: intent.params.subject,
             body: intent.params.body,
           });
-          iris(prompt, 'idle');
+          tyto(prompt, 'idle');
           break;
         }
 
         case 'reply_email': {
           const from = intent.params.from ?? '';
           const body = intent.params.body ?? '';
-          if (!from) { iris('Who do you want to reply to?', 'idle'); break; }
-          if (!body) { iris(startCompose({ to: from }), 'idle'); break; }
-          iris('Sending your reply…');
+          if (!from) { tyto('Who do you want to reply to?', 'idle'); break; }
+          if (!body) { tyto(startCompose({ to: from }), 'idle'); break; }
+          tyto('Sending your reply…');
           const { message } = await replyToLatest(from, body);
-          iris(message);
+          tyto(message);
           break;
         }
 
         case 'settings': {
           const cmd = intent.params.command;
-          if (cmd === 'slower') { iris((await slower()).message, 'idle'); }
-          else if (cmd === 'faster') { iris((await faster()).message, 'idle'); }
-          else if (cmd === 'done') { iris('Settings closed.', 'idle'); }
-          else if (cmd === 'change_voice') { iris('Voice changing is coming soon.', 'idle'); }
-          else { iris(intent.spoken_message, 'settings'); }
+          if (cmd === 'slower') { tyto((await slower()).message, 'idle'); }
+          else if (cmd === 'faster') { tyto((await faster()).message, 'idle'); }
+          else if (cmd === 'done') { tyto('Settings closed.', 'idle'); }
+          else if (cmd === 'change_voice') { tyto((await cycleVoice()).message, 'idle'); }
+          else { tyto(intent.spoken_message, 'settings'); }
           break;
         }
 
         case 'greeting':
         default:
-          iris(intent.spoken_message);
+          tyto(intent.spoken_message);
       }
     },
-    [readEmails, sendNewEmail, replyToLatest, startCompose, slower, faster, iris],
+    [readEmails, sendNewEmail, replyToLatest, startCompose, slower, faster, cycleVoice, tyto],
   );
 
   // ─── Compose flow helper ──────────────────────────────────────────────────
   const handleComposeStep = useCallback(
     async (text: string) => {
       const result = advanceCompose(text);
-      if ('cancelled' in result) { cancelCompose(); iris(result.prompt); return; }
+      if ('cancelled' in result) { cancelCompose(); tyto(result.prompt); return; }
       if (result.done) {
-        iris('Sending…');
+        tyto('Sending…');
         const { message } = await sendNewEmail(result.to, result.subject, result.body);
-        iris(message);
+        tyto(message);
         return;
       }
-      iris(result.prompt, 'idle');
+      tyto(result.prompt, 'idle');
     },
     [advanceCompose, cancelCompose, sendNewEmail, iris],
   );
@@ -251,13 +260,51 @@ export function useIrisLoop(): IrisLoopState & IrisLoopActions {
     [isComposing, handleComposeStep, executeIntent, speak, speed, voiceId],
   );
 
-  // ─── STT result callback ──────────────────────────────────────────────────
+  // ─── STT callbacks ───────────────────────────────────────────────────────
   function handleSTTResult(text: string) {
     handleTextInput(text);
   }
 
+  function handleSTTError() {
+    processingRef.current = false;
+    setAppState('error');
+    tyto("Sorry, I didn't catch that.", 'idle');
+  }
+
+  // ─── Triple-tap send confirmation ─────────────────────────────────────────
+  function handleConfirmTap() {
+    // Synchronously reset so the next tap can register immediately
+    setAppState('idle');
+    appStateRef.current = 'idle';
+    processingRef.current = false;
+    recordingInitiatedRef.current = false;
+
+    if (confirmTapTimerRef.current) clearTimeout(confirmTapTimerRef.current);
+    confirmTapCountRef.current += 1;
+    const count = confirmTapCountRef.current;
+
+    if (count >= 3) {
+      confirmTapCountRef.current = 0;
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      handleComposeStep('send');
+      return;
+    }
+
+    // Escalating haptic — 1st tap medium, 2nd tap heavy
+    Haptics.impactAsync(count === 1 ? Haptics.ImpactFeedbackStyle.Medium : Haptics.ImpactFeedbackStyle.Heavy);
+
+    // Reset count if no third tap arrives within 3 seconds
+    confirmTapTimerRef.current = setTimeout(() => {
+      if (confirmTapCountRef.current > 0 && confirmTapCountRef.current < 3) {
+        confirmTapCountRef.current = 0;
+        tyto('Send not confirmed. Triple-tap to send.', 'idle');
+      }
+    }, 3000);
+  }
+
   // ─── Press handlers (push-to-talk) ────────────────────────────────────────
   const handlePressIn = useCallback(async () => {
+    pressStartRef.current = Date.now();
     const state = appStateRef.current;
 
     if (state === 'speaking') {
@@ -285,8 +332,14 @@ export function useIrisLoop(): IrisLoopState & IrisLoopActions {
     const state = appStateRef.current;
     if (state !== 'listening') return;
 
+    const pressDuration = Date.now() - pressStartRef.current;
+    const isTap = pressDuration < 400;
+
     if (isSTTAvailable) {
       stopSTT();
+      if (isTap && composeStepRef.current === 'confirm') {
+        handleConfirmTap();
+      }
       return;
     }
 
@@ -294,6 +347,11 @@ export function useIrisLoop(): IrisLoopState & IrisLoopActions {
     recordingInitiatedRef.current = false;
 
     const result = await stopRecording();
+
+    if (isTap && composeStepRef.current === 'confirm') {
+      handleConfirmTap();
+      return;
+    }
 
     if (!result || result.durationMs < 500) {
       setAppState('idle');

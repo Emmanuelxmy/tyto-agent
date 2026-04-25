@@ -1,30 +1,38 @@
-# Iris — Roadmap to Launch
+# Tyto — Roadmap to Launch
 
 Implement items ONE AT A TIME. Confirm working before moving on.
 
 ---
 
-## Gate 1 — Fully testable in Expo Go
-**Success test:** Fresh install → onboarding → sign in → hold to speak → Iris responds through speaker → Gmail connect banner visible.
+## Gate 1 — Fully testable in Expo Go ✅
+**Status:** Complete.
 
-### Onboarding screen
-- New file: `src/ui/OnboardingScreen.tsx`
-- 3 steps: "hi. i'm iris." → mic permission request → "you're set." (auto-advances after 1.5 s)
-- Persist completion: `expo-secure-store` key `iris_onboarded = '1'`
-- Gate in `App.tsx`: session exists + `iris_onboarded` not set → show OnboardingScreen
-- Haptic on each tap. Particle field (state `idle`) as background.
-
-### Visual polish
-- `src/ui/StatusLayer.tsx` — state label glows in state colour; response text has cyan glow
-- `src/ui/ParticleField.tsx` — higher particle counts per state, per-particle opacity variation
-- `src/ui/AuthScreen.tsx` — borderless inputs, glowing cyan wordmark
-- `src/design/tokens.ts` — change `STATE_LABELS.idle` from `'say something'` to `'hold to speak'`
+### Completed
+- [x] Rename `src/` → `app-code/`
+- [x] Rename app: Iris → Tyto everywhere (app.json, tokens, speech, storage keys)
+- [x] New onboarding flow (`OnboardingFlow.tsx`) — hook, personalization, demo, auth, Gmail
+- [x] Visual polish — particle field, status layer glow, auth screen redesign
+- [x] `NSMicrophoneUsageDescription` + `NSSpeechRecognitionUsageDescription` in app.json
+- [x] Remove `gmail.compose` scope (reduces restricted-scope surface)
+- [x] Spoken acknowledgment before API calls ("One moment…")
+- [x] Mic-gating race fix — synchronous `appStateRef` update in `tyto()`
+- [x] Accessibility props on main Pressable (role, label, hint, state)
+- [x] ParticleField hidden from VoiceOver (`importantForAccessibility`)
+- [x] `useVoiceOver` hook — `AccessibilityInfo` detection + `announceForAccessibility`
+- [x] Spoken OAuth feedback on Gmail connect success/failure
+- [x] Email signature/thread/forward stripping (`cleanEmailBody`)
+- [x] Empty body / image-only email fallback message
+- [x] STT errors spoken aloud ("Sorry, I didn't catch that")
+- [x] Triple-tap send confirmation (escalating haptics, 3s timeout)
+- [x] Triple-tap explained in onboarding (step 4)
+- [x] Voice cycler — `cycleVoice()` in `useVoiceSettings`, wired to "change voice" intent
+- [x] Google OAuth spoken auth feedback
 
 ---
 
 ## Gate 2 — Real device dev build
-**Success test:** Gmail OAuth completes on device. Iris reads emails by voice. STT transcribes voice without audio recording fallback.
-**Hard blocker:** Apple Developer account ($99/yr) — nothing below is possible without it.
+**Success test:** Gmail OAuth completes on device. Tyto reads emails by voice. STT transcribes voice without audio recording fallback.
+**Hard blocker:** Apple Developer account ($99/yr).
 
 ### Apple Developer account
 - Enrol at developer.apple.com
@@ -32,20 +40,23 @@ Implement items ONE AT A TIME. Confirm working before moving on.
 
 ### EAS dev build
 - Run: `eas build --profile development --platform ios`
-- Bundle ID: `com.emmanuelxmy.irisagent`
+- Bundle ID: `com.emmanuelxmy.tyto`
 - Install via EAS link on physical device
 
+### Update Google OAuth credentials for new bundle ID
+- Google Cloud Console → Credentials → iOS client → update bundle ID to `com.emmanuelxmy.tyto`
+- Add redirect URI `https://auth.expo.io/@emmanuelxmy/tyto` to Web client authorized URIs
+- Update `.env` with new iOS client ID if regenerated
+
 ### Verify Gmail OAuth on device
-- `src/auth/googleAuth.ts` — Google OAuth redirect uses `com.emmanuelxmy.irisagent:/` scheme
-- `src/auth/useGoogleAuth.ts` — confirm token exchange and storage work end-to-end
-- `src/gmail/gmailClient.ts` — test read, compose, reply flows with real Gmail data
-- If broken: check `app.json` iOS URL scheme matches Google Console redirect URI
+- `app-code/auth/googleAuth.ts` — confirm token exchange and storage work end-to-end
+- `app-code/gmail/gmailClient.ts` — test read, compose, reply flows with real Gmail data
+- Pull real unread count on Gmail connect success, use in OnboardingFlow spoken line
 
 ### Switch to on-device STT
-- `src/voice/useSpeechRecognition.ts` — `expo-speech-recognition` works in dev build (not Expo Go)
-- `src/voice/useIrisLoop.ts` — STT path (`isSTTAvailable = true`) replaces audio recording path
-- `src/ai/intentParser.ts` — `parseIntent()` handles STT text; `parseIntentFromAudio()` no longer needed once STT is confirmed working (can keep as fallback)
-- Test: hold → speak → release → Iris responds from STT transcript
+- `app-code/voice/useSpeechRecognition.ts` — `expo-speech-recognition` works in dev build (not Expo Go)
+- `app-code/voice/useTytoLoop.ts` — STT path (`isSTTAvailable = true`) replaces audio recording path
+- Test: hold → speak → release → Tyto responds from STT transcript
 
 ---
 
@@ -54,40 +65,44 @@ Implement items ONE AT A TIME. Confirm working before moving on.
 
 ### Sign in with Apple
 - Required by App Store rules when any third-party login (Google) is offered
-- Install: `npx expo install expo-apple-authentication`
-- `app.json` — add `"expo-apple-authentication"` to plugins array and iOS entitlement `com.apple.developer.applesignin`
-- `src/ui/AuthScreen.tsx` — add Apple sign-in button below Google/email options
+- Install: `npx expo install expo-apple-authentication` (ask before installing)
+- `app.json` — add `expo-apple-authentication` plugin and iOS entitlement `com.apple.developer.applesignin`
+- `app-code/ui/AuthScreen.tsx` — add Apple sign-in button
 - Supabase — enable Apple provider in dashboard, add `signinWithIdToken` call
 
 ### Switch intent parser to Claude Haiku
 - Currently: Gemini Flash via `EXPO_PUBLIC_GEMINI_API_KEY`
 - Target: Claude Haiku via `EXPO_PUBLIC_CLAUDE_API_KEY`
-- File: `src/ai/intentParser.ts` — replace `parseIntent()` Gemini fetch with `@anthropic-ai/sdk` call
-- Install: `npx expo install @anthropic-ai/sdk` (ask before — check bundle size impact)
-- `parseIntentFromAudio()` — keep Gemini for audio transcription until STT is confirmed reliable, or remove entirely if STT is solid
-- Add `EXPO_PUBLIC_CLAUDE_API_KEY` to `.env` once Anthropic credits are loaded
+- File: `app-code/ai/intentParser.ts` — replace Gemini fetch with `@anthropic-ai/sdk`
+- Install: `npx expo install @anthropic-ai/sdk` (ask before — check bundle size)
+- Add `EXPO_PUBLIC_CLAUDE_API_KEY` to `.env` once Anthropic credits loaded
 
 ### Privacy policy
-- One page covering: microphone access, Gmail read/send access, Supabase account data, no data sold
+- One page: microphone use, Gmail read/send, Supabase account data, no data sold, no data stored server-side
 - Host publicly (GitHub Pages, Notion public page, or similar)
-- URL needed for: App Store Connect, Google OAuth verification screen, Apple Sign-in setup
+- Required for: App Store Connect, Google OAuth verification, Apple Sign-in setup
 
-### Google OAuth production verification
-- Currently External/Testing mode — only manually added test accounts can connect Gmail
+### Google OAuth verification (start early — takes weeks)
 - Submit at console.cloud.google.com → OAuth consent screen → Publish app
-- Required documents: privacy policy URL, app homepage URL, demo video showing Gmail usage
-- Google review: 1–4 weeks — **start this the moment you have a privacy policy URL**
-- Scopes used: `gmail.readonly`, `gmail.send`, `gmail.compose` — each must be justified
+- Required: privacy policy URL, homepage URL, demo video (2-5 min showing OAuth + read + send)
+- Each scope needs one-sentence justification:
+  - `gmail.readonly` → "Read emails aloud to visually impaired users"
+  - `gmail.send` → "Send emails by voice on behalf of visually impaired users"
+- `gmail.send` (sensitive): standard review, free, ~4–6 weeks
+- `gmail.readonly` (restricted): may require CASA assessment if Google asks — wait and see
+- Start this the moment you have a privacy policy URL
+
+### Add "unverified app" VoiceOver guidance in OnboardingFlow
+- Before `promptAsync()` fires in Gmail step, speak:
+  "You'll land on a Google screen that may say the app isn't verified. That's expected for now. Swipe to the Continue button and double-tap."
 
 ### app.json production config
-- `app.json` — add `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription` to `infoPlist`
-- `app.json` — update splash screen background from `#ffffff` to `#0A0A0F` (matches canvas colour)
-- `app.json` — add `usesNonExemptEncryption: false` if not already set (already done ✓)
-- `eas.json` — production profile already configured (`autoIncrement: true`) ✓
+- Verify `eas.json` production profile has `autoIncrement: true` ✓
+- Confirm splash background `#0A0A0F` ✓
 
 ### EAS production build + App Store listing
 - Run: `eas build --profile production --platform ios`
-- App Store Connect: create app record with bundle ID `com.emmanuelxmy.irisagent`
+- App Store Connect: create app record with bundle ID `com.emmanuelxmy.tyto`
 - Screenshots required: 6.7" (iPhone Pro Max) and 5.5" sizes — at least 3 each
 - App description, keywords, age rating (4+), support URL, privacy policy URL
 - Submit: `eas submit --platform ios`
@@ -100,30 +115,56 @@ Implement items ONE AT A TIME. Confirm working before moving on.
 ### Apple review
 - Typical: 24–48 hrs. Common rejections:
   - Missing Sign in with Apple → fixed in Gate 3
-  - Broken demo credentials → prepare a test Iris account for reviewer
-  - Missing privacy policy link in app settings → add an "About / Privacy" accessible via long-press settings mode
-- Reply to reviewer questions promptly — each reply resets the 24 hr clock
+  - Broken demo credentials → prepare a test Tyto account for reviewer
+  - Missing privacy policy link → add "About / Privacy" via long-press settings mode
+- Reply to reviewer questions promptly
 
 ### Google OAuth approval
 - Runs in parallel with Gate 3 — submit as early as possible
-- Google may request: updated privacy policy, additional scope justification, screencast
-- Until approved, only test users (added manually in Google Console) can connect Gmail
+- Until approved: only manually added test users (Google Console) can connect Gmail
 
 ---
 
-## Post-launch
+## Onboarding — design handoff pending
+**Claude Design export coming — implement pixel-perfect after handoff.**
 
-- [ ] Offline email cache — `expo-sqlite`, new file `src/gmail/useEmailCache.ts`, update `src/gmail/useGmail.ts` to read from cache when offline
-- [ ] Voice picker — say "change voice" → `src/voice/useVoiceSettings.ts` cycles through `Speech.getAvailableVoicesAsync()` iOS neural voices; update `src/ai/intentParser.ts` local matcher
-- [ ] Android support — test `src/auth/googleAuth.ts` Android client ID, swap iOS-only audio mode flags
-- [ ] UI redesign from Claude.ai/design exports (design limit renews next week)
+Current `OnboardingFlow.tsx` covers all 7 moments structurally. Visual layer needs design tokens applied.
+
+### Remaining onboarding code items
+- [ ] Pull real unread count immediately after Gmail OAuth success — call `listEmails()`, inject count into spoken confirmation: "I can see your inbox. You have X unread emails. Ready to hear them?"
+- [ ] Soft close — after first real email read, speak: "That's what every morning sounds like with Tyto. We're in early access — people who join now lock in their rate before we launch."
+- [ ] Connect `OnboardingFlow.tsx` as the primary onboarding (replace `OnboardingScreen.tsx` in `App.tsx` gate logic)
+
+---
+
+## Remaining audit fixes (no dependencies)
+
+### P3 — Core features
+- [ ] Full email body reading — "read email" intent should call `getThread()` and read full body, not just inbox summary
+- [ ] Next / previous email navigation — add `navigate_email` intent to `intentParser.ts` + state in `useGmail.ts`
+- [ ] Long email truncation — check body length, offer "summarise or read in full?" if > ~800 chars
+- [ ] Emoji-to-text in email body — replace emoji characters with spoken descriptions before reading
+
+### P4 — Polish
+- [ ] Audio session configuration — phone call interruption handling, Bluetooth routing (`AVAudioSession` via `expo-av`)
+- [ ] `eslint-plugin-react-native-a11y` — install, configure, add to CI
+- [ ] NetInfo monitoring — detect offline, speak "No internet connection" instead of silent failure
+- [ ] Voice sign-out — add `sign_out` intent to `intentParser.ts`, call `supabase.auth.signOut()` + `clearTokens()`
+
+### Post-launch
+- [ ] PostHog analytics — install, wire 22 required events (voice command, email read, email sent, error, etc.)
+- [ ] RevenueCat paywall — install, add soft paywall after onboarding, full VoiceOver labels on all purchase UI
+- [ ] Offline email cache — `expo-sqlite`, new `app-code/gmail/useEmailCache.ts`
+- [ ] Android support — test Android client ID, swap iOS-only audio mode flags
+- [ ] Gmail label/tab filtering — Primary / Social / Promotions filter in `listEmails()`
 
 ---
 
 ## Notes
 
 - Metro cache is aggressive — always `npx expo start --clear` + delete app from Expo Go home screen
-- Gmail OAuth blocked in Expo Go — dev build only
-- Google OAuth is in External/Testing mode — only manually added accounts can connect Gmail
+- Gmail OAuth blocked in Expo Go — dev build only (Gate 2)
+- Google OAuth is in Testing mode — only manually added accounts can connect Gmail
 - Gemini free tier quota resets daily — heavy testing will hit the limit
-- `parseIntentFromAudio()` uses `gemini-2.0-flash` (multimodal); `parseIntent()` uses `gemini-2.0-flash-lite` (text only)
+- Bundle ID changed from `com.emmanuelxmy.irisagent` → `com.emmanuelxmy.tyto` — update Google Console and EAS when getting Apple Dev account
+- Expo Go redirect URI changed from `iris-agent` → `tyto` — update Google Cloud Console Web OAuth client authorized redirect URIs

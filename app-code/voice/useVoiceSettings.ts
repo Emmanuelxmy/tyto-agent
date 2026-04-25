@@ -1,14 +1,16 @@
 import { useState, useCallback, useEffect } from 'react';
 import * as SecureStore from 'expo-secure-store';
+import * as Speech from 'expo-speech';
 import { SPEED_STOPS, SpeedStop } from './useSpeech';
 
-const SPEED_KEY = 'iris_voice_speed';
-const VOICE_KEY = 'iris_voice_id';
+const SPEED_KEY = 'tyto_voice_speed';
+const VOICE_KEY = 'tyto_voice_id';
 
 export function useVoiceSettings() {
   const [speed, setSpeedState] = useState<SpeedStop>(1.0);
   const [voiceId, setVoiceIdState] = useState<string | undefined>(undefined);
   const [loaded, setLoaded] = useState(false);
+  const [availableVoices, setAvailableVoices] = useState<Speech.Voice[]>([]);
 
   useEffect(() => {
     (async () => {
@@ -23,6 +25,21 @@ export function useVoiceSettings() {
       } catch {}
       setLoaded(true);
     })();
+
+    // Load available voices — filter English, prefer enhanced/neural quality
+    Speech.getAvailableVoicesAsync()
+      .then(voices => {
+        const english = voices
+          .filter(v => v.language?.startsWith('en'))
+          .sort((a, b) => {
+            // Prefer enhanced/neural voices (they contain "enhanced" or "premium" in identifier)
+            const aGood = /enhanced|premium|neural/i.test(a.identifier ?? '') ? 0 : 1;
+            const bGood = /enhanced|premium|neural/i.test(b.identifier ?? '') ? 0 : 1;
+            return aGood - bGood;
+          });
+        setAvailableVoices(english);
+      })
+      .catch(() => {});
   }, []);
 
   const slower = useCallback(async (): Promise<{ speed: SpeedStop; message: string }> => {
@@ -48,5 +65,17 @@ export function useVoiceSettings() {
     await SecureStore.setItemAsync(VOICE_KEY, id);
   }, []);
 
-  return { speed, voiceId, loaded, slower, faster, setVoice };
+  const cycleVoice = useCallback(async (): Promise<{ message: string }> => {
+    if (availableVoices.length === 0) {
+      return { message: "No voices available on this device." };
+    }
+    const currentIdx = availableVoices.findIndex(v => v.identifier === voiceId);
+    const nextIdx = (currentIdx + 1) % availableVoices.length;
+    const next = availableVoices[nextIdx];
+    await setVoice(next.identifier);
+    const name = next.name ?? next.identifier;
+    return { message: `Voice changed to ${name}.` };
+  }, [availableVoices, voiceId, setVoice]);
+
+  return { speed, voiceId, loaded, slower, faster, setVoice, cycleVoice };
 }

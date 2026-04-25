@@ -72,7 +72,7 @@ export default function AuthScreen({ isFirstTime = false, onDone }: Props) {
         <View style={[styles.form, { top: formTop }]}>
 
           {/* Wordmark */}
-          <Text style={styles.wordmark}>iris</Text>
+          <Text style={styles.wordmark}>tyto</Text>
           <Text style={styles.subtitle}>
             {isFirstTime ? 'this is how I remember you' : 'welcome back'}
           </Text>

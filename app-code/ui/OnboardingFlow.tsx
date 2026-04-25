@@ -9,7 +9,7 @@ import { useSpeechRecognition } from '../voice/useSpeechRecognition';
 import { useGoogleAuth } from '../auth/useGoogleAuth';
 import { AppState, COLORS } from '../design/tokens';
 
-export const ONBOARDED_KEY = 'iris_onboarded';
+export const ONBOARDED_KEY = 'tyto_onboarded';
 
 type Step =
   | 'mic_pre'
@@ -136,7 +136,7 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
     switch (step) {
       case 'hook':
         iris(
-          "Most email apps were built to be looked at. I was built to be heard. I'm Iris.",
+          "Most email apps were built to be looked at. I was built to be heard. I'm Tyto.",
           () => setStep('mic_pre'),
         );
         break;
@@ -284,7 +284,7 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
       <Pressable
         style={styles.root}
         onPress={handleTap}
-        accessibilityLabel="Tap to continue Iris setup"
+        accessibilityLabel="Tap to continue Tyto setup"
         accessibilityHint="Double tap to continue"
         accessibilityRole="button"
       >

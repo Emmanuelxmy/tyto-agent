@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "Iris",
-    "slug": "iris-agent",
+    "name": "Tyto",
+    "slug": "tyto",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -14,11 +14,11 @@
     },
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.emmanuelxmy.irisagent",
+      "bundleIdentifier": "com.emmanuelxmy.tyto",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
-        "NSMicrophoneUsageDescription": "Iris uses the microphone to hear your voice commands and compose emails by dictation.",
-        "NSSpeechRecognitionUsageDescription": "Iris uses speech recognition to transcribe your voice commands."
+        "NSMicrophoneUsageDescription": "Tyto uses the microphone to hear your voice commands and compose emails by dictation.",
+        "NSSpeechRecognitionUsageDescription": "Tyto uses speech recognition to transcribe your voice commands."
       }
     },
     "android": {

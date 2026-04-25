@@ -135,5 +135,6 @@ export function useComposeFlow(): ComposeFlowResult {
 }
 
 function confirmPrompt(state: Partial<ComposeState>): string {
-  return `Ready to send. To: ${state.to}. Subject: "${state.subject}". Say "send" to confirm, "edit" to change, or "cancel".`;
+  const body = state.body ? ` Message: "${state.body}".` : '';
+  return `Ready to send. To: ${state.to}. Subject: "${state.subject}".${body} Triple-tap to send, say "edit" to change, or "cancel" to cancel.`;
 }
