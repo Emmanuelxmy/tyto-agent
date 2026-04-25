@@ -135,8 +135,10 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
 
     switch (step) {
       case 'mic_pre':
-        // Just speak — permission is requested on tap, not automatically
-        iris("To hear you, I need one permission. I only listen when you tap — not in the background, not ever. Tap to allow.");
+        iris(
+          "To hear you, I need one permission. I only listen when you tap — not in the background, not ever. Tap to continue.",
+          () => setStep('hook'),
+        );
         break;
 
       case 'hook':
@@ -212,25 +214,9 @@ export default function OnboardingFlow({ onComplete, renderAuth }: Props) {
   const handleTap = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
-    // Mic permission — request on tap
     if (step === 'mic_pre') {
       stopSpeech();
-      if (!sttAvailable) {
-        // Expo Go or no mic — skip straight to hook, demo still runs
-        setStep('hook');
-        return;
-      }
-      startSTT().then((granted) => {
-        stopSTT();
-        if (granted) {
-          setStep('hook');
-        } else {
-          iris(
-            "No problem. You can enable it in Settings anytime.",
-            () => setStep('hook'), // still show the demo
-          );
-        }
-      });
+      setStep('hook');
       return;
     }
 
