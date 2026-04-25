@@ -39,6 +39,7 @@ interface Props {
 }
 
 export async function hasOnboarded(): Promise<boolean> {
+  if (__DEV__) return false; // remove this line to stop re-running onboarding
   try {
     return (await SecureStore.getItemAsync(ONBOARDED_KEY)) === 'true';
   } catch {
