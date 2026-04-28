@@ -3,14 +3,15 @@ const GEMINI_AUDIO_URL = `https://generativelanguage.googleapis.com/v1beta/model
 
 export type IntentAction =
   | 'read_emails'
+  | 'read_email'
+  | 'next_email'
+  | 'previous_email'
+  | 'connect_gmail'
   | 'compose_email'
   | 'reply_email'
-  | 'settings'
   | 'greeting'
-  | 'tell_time'
   | 'repeat'
   | 'help'
-  | 'general_knowledge'
   | 'unknown';
 
 export interface Intent {
@@ -23,19 +24,17 @@ const SYSTEM_PROMPT = `You are Tyto, a voice-first AI assistant for blind and vi
 
 Parse the user's voice command and return ONLY valid JSON with no markdown or code blocks:
 {
-  "action": "read_emails" | "compose_email" | "reply_email" | "settings" | "greeting" | "tell_time" | "repeat" | "help" | "general_knowledge" | "unknown",
+  "action": "read_emails" | "read_email" | "next_email" | "previous_email" | "connect_gmail" | "compose_email" | "reply_email" | "greeting" | "repeat" | "help" | "unknown",
   "params": {
-    // read_emails:      { "filter": "unread" | "all" | "from:<name>" }
-    // compose_email:    { "to": "<name or email>", "subject": "<subject>", "body": "<body>" }
-    // settings:         { "command": "slower" | "faster" | "change_voice" | "done" }
-    // general_knowledge:{ "answer": "<spoken answer, 1-2 sentences>" }
-    // others:           {}
+    // read_emails:   { "filter": "unread" | "all" | "from:<name>" }
+    // read_email:    { "index": "<0-based position as string: '0' = first, '1' = second, '2' = third>" }
+    // compose_email: { "to": "<name or email>", "subject": "<subject>", "body": "<body>" }
+    // others:        {}
   },
   "spoken_message": "<what Tyto says aloud>"
 }
 
-Use general_knowledge for questions, facts, maths, and anything conversational that doesn't map to another action.
-For unknown: spoken_message = "I didn't catch that. Try saying: read my emails, compose an email, what time is it, or ask me anything."`;
+For unknown: spoken_message = "I didn't catch that. Try saying: read my emails or compose an email."`;
 
 // Handles common commands instantly — no network needed.
 export function localMatch(t: string): Intent | null {
@@ -53,29 +52,27 @@ export function localMatch(t: string): Intent | null {
   if (/^reply/.test(s) || /reply to/.test(s))
     return { action: 'reply_email', params: {}, spoken_message: '' };
 
-  // Settings — speed
-  if (/\bslower\b/.test(s) || /slow(er)? (down|speed|voice)/.test(s) || /speak(ing)? slow/.test(s))
-    return { action: 'settings', params: { command: 'slower' }, spoken_message: '' };
-  if (/\bfaster\b/.test(s) || /speed up/.test(s) || /speak(ing)? fast/.test(s) || /chang(e|ing) speak(ing)? speed/.test(s))
-    return { action: 'settings', params: { command: 'faster' }, spoken_message: '' };
+  // Connect Gmail
+  if (/connect (gmail|email|google)|link gmail|add gmail/.test(s))
+    return { action: 'connect_gmail', params: {}, spoken_message: '' };
 
-  // Settings — voice / done
-  if (/change (voice|the voice)|new voice|different voice/.test(s))
-    return { action: 'settings', params: { command: 'change_voice' }, spoken_message: '' };
-  if (/^done$|^close settings$|^exit settings$|^back$/.test(s))
-    return { action: 'settings', params: { command: 'done' }, spoken_message: '' };
+  // Read a specific email by position
+  if (/^(open|read) (it|that)$/.test(s) || /^read (the )?(first|1st|one)\b/.test(s))
+    return { action: 'read_email', params: { index: '0' }, spoken_message: '' };
+  if (/^read (the )?(second|2nd|two)\b/.test(s))
+    return { action: 'read_email', params: { index: '1' }, spoken_message: '' };
+  if (/^read (the )?(third|3rd|three)\b/.test(s))
+    return { action: 'read_email', params: { index: '2' }, spoken_message: '' };
+
+  // Email navigation
+  if (/^next( email| one| message)?$/.test(s))
+    return { action: 'next_email', params: {}, spoken_message: '' };
+  if (/^(previous|prev)( email| one| message)?$/.test(s) || /^go back$/.test(s))
+    return { action: 'previous_email', params: {}, spoken_message: '' };
 
   // Greetings
   if (/^(hi|hello|hey|hey tyto|hi tyto|hello tyto|good morning|good afternoon|good evening|howdy|what'?s up|sup)/.test(s))
     return { action: 'greeting', params: {}, spoken_message: "Hey! I'm ready when you are." };
-
-  // Time & date — handled locally, no API needed
-  if (/what (time|is the time|is it)|current time|tell me the time/.test(s))
-    return { action: 'tell_time', params: { mode: 'time' }, spoken_message: '' };
-  if (/what (day|date|is today|is the date)|today'?s (date|day)|current date/.test(s))
-    return { action: 'tell_time', params: { mode: 'date' }, spoken_message: '' };
-  if (/what (time and date|date and time)|time and date|date and time/.test(s))
-    return { action: 'tell_time', params: { mode: 'both' }, spoken_message: '' };
 
   // Repeat last response
   if (/^(repeat|say that again|again|what did you say|pardon|can you repeat)/.test(s))
@@ -136,15 +133,14 @@ const AUDIO_SYSTEM_PROMPT = `You are Tyto, a voice-first AI assistant for blind 
 Return ONLY valid JSON with no markdown or code blocks:
 {
   "transcript": "<exact words the user spoke>",
-  "action": "read_emails" | "compose_email" | "reply_email" | "settings" | "greeting" | "tell_time" | "repeat" | "help" | "general_knowledge" | "unknown",
+  "action": "read_emails" | "read_email" | "next_email" | "previous_email" | "connect_gmail" | "compose_email" | "reply_email" | "greeting" | "repeat" | "help" | "unknown",
   "params": {
-    // read_emails:      { "filter": "unread" | "all" | "from:<name>" }
-    // compose_email:    { "to": "<name or email>", "subject": "<subject>", "body": "<body>" }
-    // settings:         { "command": "slower" | "faster" | "change_voice" | "done" }
-    // general_knowledge:{ "answer": "<spoken answer, 1-2 sentences>" }
-    // others:           {}
+    // read_emails:   { "filter": "unread" | "all" | "from:<name>" }
+    // read_email:    { "index": "<0-based position as string: '0' = first, '1' = second, '2' = third>" }
+    // compose_email: { "to": "<name or email>", "subject": "<subject>", "body": "<body>" }
+    // others:        {}
   },
-  "spoken_message": "<what Iris says aloud, 1-2 sentences, no visual metaphors>"
+  "spoken_message": "<what Tyto says aloud, 1-2 sentences, no visual metaphors>"
 }
 
 Use general_knowledge for questions, facts, maths, and anything conversational.`;

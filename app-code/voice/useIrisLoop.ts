@@ -9,6 +9,8 @@ import { useVoiceSettings } from './useVoiceSettings';
 import { useVoiceOver } from './useVoiceOver';
 import { useComposeFlow } from './useComposeFlow';
 import { useGmail } from '../gmail/useGmail';
+import { useGoogleAuth } from '../auth/useGoogleAuth';
+import { EmailSummary } from '../gmail/gmailClient';
 import { parseIntent, parseIntentFromAudio, localMatch, Intent } from '../ai/intentParser';
 
 export interface TytoLoopState {
@@ -20,8 +22,6 @@ export interface TytoLoopState {
 export interface TytoLoopActions {
   handlePressIn: () => void;
   handlePressOut: () => void;
-  handleLongPress: () => void;
-  handleTextFallback: (text: string) => void;
 }
 
 export function useTytoLoop(): TytoLoopState & TytoLoopActions {
@@ -48,10 +48,14 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
   const lastUserTextRef = useRef('');
   const lastResponseRef = useRef('');
 
+  const lastEmailsRef = useRef<EmailSummary[]>([]);
+  const currentEmailIdxRef = useRef(0);
+
   const { speak, stop: stopSpeech } = useSpeech();
-  const { speed, voiceId, slower, faster, cycleVoice } = useVoiceSettings();
+  const { speed, voiceId } = useVoiceSettings();
   const { isActiveRef: voiceOverRef } = useVoiceOver();
-  const { readEmails, sendNewEmail, replyToLatest } = useGmail();
+  const { readEmails, readEmailThread, sendNewEmail, replyToLatest } = useGmail();
+  const { connect: connectGmail, status: gmailStatus } = useGoogleAuth();
 
   const VO_ANNOUNCEMENTS: Partial<Record<AppState, string>> = {
     listening: 'Listening',
@@ -111,24 +115,30 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ─── Time / date helper ───────────────────────────────────────────────────
-  function buildTimeResponse(mode: string): string {
-    const now = new Date();
-    const time = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-    const date = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-    if (mode === 'time') return `It's ${time}.`;
-    if (mode === 'date') return `Today is ${date}.`;
-    return `It's ${time} on ${date}.`;
-  }
+  // ─── Read a single email by index ────────────────────────────────────────
+  const readEmailAtIndex = useCallback(async (idx: number) => {
+    const emails = lastEmailsRef.current;
+    if (!emails.length) {
+      tyto("Say 'read my emails' first so I know what to open.");
+      return;
+    }
+    if (idx < 0) {
+      tyto('Already at the first email.');
+      return;
+    }
+    if (idx >= emails.length) {
+      tyto(`That's the last email. You have ${emails.length} in total.`);
+      return;
+    }
+    currentEmailIdxRef.current = idx;
+    const { message } = await readEmailThread(emails[idx].threadId);
+    tyto(`Email ${idx + 1} of ${emails.length}. ${message}`);
+  }, [readEmailThread, tyto]);
 
   // ─── Intent executor ─────────────────────────────────────────────────────
   const executeIntent = useCallback(
     async (intent: Intent) => {
       switch (intent.action) {
-        case 'tell_time':
-          tyto(buildTimeResponse(intent.params.mode ?? 'both'));
-          break;
-
         case 'repeat':
           if (lastResponseRef.current) {
             tyto(lastResponseRef.current);
@@ -139,17 +149,15 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
 
         case 'help':
           tyto(
-            "I can read your emails, compose and send emails, tell you the time, answer questions, and adjust my speed. Just tell me what you need.",
+            "I can read your emails, compose and send emails. Just tell me what you need.",
           );
-          break;
-
-        case 'general_knowledge':
-          tyto(intent.params.answer || intent.spoken_message);
           break;
 
         case 'read_emails': {
           const filter = intent.params.filter ?? 'unread';
-          const { message } = await readEmails(filter);
+          const { message, emails } = await readEmails(filter);
+          lastEmailsRef.current = emails;
+          currentEmailIdxRef.current = 0;
           tyto(message);
           break;
         }
@@ -175,13 +183,27 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
           break;
         }
 
-        case 'settings': {
-          const cmd = intent.params.command;
-          if (cmd === 'slower') { tyto((await slower()).message, 'idle'); }
-          else if (cmd === 'faster') { tyto((await faster()).message, 'idle'); }
-          else if (cmd === 'done') { tyto('Settings closed.', 'idle'); }
-          else if (cmd === 'change_voice') { tyto((await cycleVoice()).message, 'idle'); }
-          else { tyto(intent.spoken_message, 'settings'); }
+        case 'connect_gmail': {
+          if (gmailStatus === 'connected') {
+            tyto('Gmail is already connected.');
+          } else {
+            tyto('Opening Gmail connection. Come back when you are done.', 'idle', () => connectGmail());
+          }
+          break;
+        }
+
+        case 'read_email': {
+          await readEmailAtIndex(parseInt(intent.params.index ?? '0', 10));
+          break;
+        }
+
+        case 'next_email': {
+          await readEmailAtIndex(currentEmailIdxRef.current + 1);
+          break;
+        }
+
+        case 'previous_email': {
+          await readEmailAtIndex(currentEmailIdxRef.current - 1);
           break;
         }
 
@@ -190,7 +212,7 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
           tyto(intent.spoken_message);
       }
     },
-    [readEmails, sendNewEmail, replyToLatest, startCompose, slower, faster, cycleVoice, tyto],
+    [readEmails, replyToLatest, startCompose, connectGmail, gmailStatus, readEmailAtIndex, tyto],
   );
 
   // ─── Compose flow helper ──────────────────────────────────────────────────
@@ -206,7 +228,7 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
       }
       tyto(result.prompt, 'idle');
     },
-    [advanceCompose, cancelCompose, sendNewEmail, iris],
+    [advanceCompose, cancelCompose, sendNewEmail, tyto],
   );
 
   // ─── Text input path ──────────────────────────────────────────────────────
@@ -362,30 +384,11 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
     await handleAudioInput(result.base64);
   }, [isSTTAvailable, stopSTT, stopRecording, handleAudioInput]);
 
-  // ─── Long press → settings ────────────────────────────────────────────────
-  const handleLongPress = useCallback(() => {
-    if (appStateRef.current !== 'idle') return;
-    setAppState('settings');
-    setResponse('');
-    speak('Settings. Say slower, faster, change voice, or done.', { speed, voice: voiceId });
-  }, [speak, speed, voiceId]);
-
-  // ─── Text fallback (for testing bar) ─────────────────────────────────────
-  const handleTextFallback = useCallback(
-    (text: string) => {
-      if (!text.trim()) return;
-      handleTextInput(text.trim());
-    },
-    [handleTextInput],
-  );
-
   return {
     appState,
     transcript,
     response,
     handlePressIn,
     handlePressOut,
-    handleLongPress,
-    handleTextFallback,
   };
 }

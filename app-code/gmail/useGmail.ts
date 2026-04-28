@@ -10,6 +10,7 @@ import {
 
 export interface GmailActions {
   readEmails: (filter?: string) => Promise<{ message: string; emails: EmailSummary[] }>;
+  readEmailThread: (threadId: string) => Promise<{ message: string }>;
   sendNewEmail: (to: string, subject: string, body: string) => Promise<{ message: string }>;
   replyToLatest: (from: string, body: string) => Promise<{ message: string }>;
 }
@@ -32,6 +33,26 @@ export function useGmail(): GmailActions {
         message: "I couldn't reach your Gmail. Check your connection and try again.",
         emails: [],
       };
+    }
+  }, []);
+
+  const readEmailThread = useCallback(async (threadId: string) => {
+    const token = await getValidAccessToken();
+    if (!token) {
+      return { message: "Gmail isn't connected. Say 'connect Gmail' first." };
+    }
+    try {
+      const thread = await getThread(token, threadId);
+      const latest = thread.messages[thread.messages.length - 1];
+      const from = latest.from.replace(/<.*>/, '').trim() || latest.from;
+      const body = latest.body.length > 500
+        ? latest.body.slice(0, 500) + '…'
+        : latest.body;
+      return {
+        message: `From ${from}. ${body || 'This email has no readable text.'}`,
+      };
+    } catch {
+      return { message: "I couldn't load that email. Please try again." };
     }
   }, []);
 
@@ -80,5 +101,5 @@ export function useGmail(): GmailActions {
     }
   }, []);
 
-  return { readEmails, sendNewEmail, replyToLatest };
+  return { readEmails, readEmailThread, sendNewEmail, replyToLatest };
 }
