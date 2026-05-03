@@ -11,7 +11,17 @@
       "Bash(npx tsc *)",
       "Bash(git push *)",
       "Bash(node node_modules/expo/bin/cli install @supabase/supabase-js)",
-      "Bash(node node_modules/expo/bin/cli install expo-secure-store)"
+      "Bash(node node_modules/expo/bin/cli install expo-secure-store)",
+      "Bash(git stash *)",
+      "Bash(git checkout *)",
+      "Bash(npx next *)",
+      "Bash(npx vercel *)",
+      "WebFetch(domain:api.anthropic.com)",
+      "Bash(cp webfetch-1777848751714-xzvadh.bin design.gz)",
+      "Bash(gunzip design.gz)",
+      "Bash(tar xf *)",
+      "Bash(git -C /c/Users/emman/Desktop/iris-agent commit -m \"feat: implement Claude Design landing page with animated orb\")",
+      "Bash(git -C /c/Users/emman/Desktop/iris-agent push)"
     ]
   }
 }
