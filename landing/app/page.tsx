@@ -179,7 +179,7 @@ function HeroOrb() {
     const SIZE = 280;
     cv.width  = SIZE * dpr;
     cv.height = SIZE * dpr;
-    cv.getContext('2d')!.scale(dpr, dpr);
+    // No context scale — OrbEngine uses cv.width/height directly as raw pixels
 
     const eng = new OrbEngine(cv, { particleCount: 220, xTilt: 0.18 });
     eng.setState('listening');
@@ -221,13 +221,11 @@ function BgCanvas() {
     const cv = canvasRef.current;
     if (!cv) return;
 
-    const dpr = window.devicePixelRatio || 1;
     const ctx = cv.getContext('2d')!;
 
     function resize() {
-      cv!.width  = window.innerWidth  * dpr;
-      cv!.height = window.innerHeight * dpr;
-      ctx.scale(dpr, dpr);
+      cv!.width  = window.innerWidth;
+      cv!.height = window.innerHeight;
     }
     resize();
     window.addEventListener('resize', resize);
