@@ -176,12 +176,14 @@ function HeroOrb() {
     const cv = canvasRef.current;
     if (!cv) return;
     const dpr = window.devicePixelRatio || 1;
-    const SIZE = 280;
+    const SIZE = Math.min(window.innerWidth * 0.85, 480);
     cv.width  = SIZE * dpr;
     cv.height = SIZE * dpr;
+    cv.style.width  = SIZE + 'px';
+    cv.style.height = SIZE + 'px';
     // No context scale — OrbEngine uses cv.width/height directly as raw pixels
 
-    const eng = new OrbEngine(cv, { particleCount: 220, xTilt: 0.18 });
+    const eng = new OrbEngine(cv, { particleCount: 280, xTilt: 0.18 });
     eng.setState('listening');
     eng.start();
 
@@ -207,8 +209,8 @@ function HeroOrb() {
   }, []);
 
   return (
-    <div style={{ position: 'relative', width: 280, height: 280, margin: '0 auto 56px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <canvas ref={canvasRef} style={{ width: 280, height: 280, display: 'block', background: 'transparent' }} />
+    <div style={{ position: 'relative', width: '85vw', maxWidth: 480, height: 'min(85vw, 480px)', margin: '0 auto 56px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <canvas ref={canvasRef} style={{ display: 'block', background: 'transparent' }} />
     </div>
   );
 }
