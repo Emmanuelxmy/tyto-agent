@@ -221,20 +221,23 @@ function BgCanvas() {
     const cv = canvasRef.current;
     if (!cv) return;
 
+    const dpr = window.devicePixelRatio || 1;
+    const ctx = cv.getContext('2d')!;
+
     function resize() {
-      cv!.width  = window.innerWidth;
-      cv!.height = window.innerHeight;
+      cv!.width  = window.innerWidth  * dpr;
+      cv!.height = window.innerHeight * dpr;
+      ctx.scale(dpr, dpr);
     }
     resize();
     window.addEventListener('resize', resize);
 
-    const ctx = cv.getContext('2d')!;
-    const particles = Array.from({ length: 80 }, () => ({
+    const particles = Array.from({ length: 120 }, () => ({
       x: Math.random(), y: Math.random(),
       vx: (Math.random() - 0.5) * 0.0003,
       vy: (Math.random() - 0.5) * 0.0003,
-      r: 1 + Math.random() * 2.5,
-      alpha: 0.05 + Math.random() * 0.18,
+      r: 1.5 + Math.random() * 3,
+      alpha: 0.08 + Math.random() * 0.25,
       phase: Math.random() * Math.PI * 2,
       color: Math.random() < 0.6 ? [0,245,255] : Math.random() < 0.5 ? [123,47,255] : [0,255,136],
     }));
