@@ -45,11 +45,14 @@ class OrbEngine {
   _dF = 0;
   _particles: any[];
 
+  scale: number;
+
   constructor(canvas: HTMLCanvasElement, options: any = {}) {
     this.cv  = canvas;
     this.ctx = canvas.getContext('2d')!;
     this.particleCount = options.particleCount ?? 200;
     this.xTilt         = options.xTilt         ?? 0.22;
+    this.scale         = options.scale          ?? 1;
     this._particles = this._buildParticles();
   }
 
@@ -110,7 +113,7 @@ class OrbEngine {
     const t = this.t;
     const cfg = ORB_STATES[this.state];
 
-    this._sR    += (cfg.R    - this._sR)    * 0.035;
+    this._sR    += (cfg.R * this.scale - this._sR)    * 0.035;
     this._sRotY += (cfg.rotY - this._sRotY) * 0.040;
 
     const rawV = this._simVoice(cfg);
@@ -183,7 +186,8 @@ function HeroOrb() {
     cv.style.height = SIZE + 'px';
     // No context scale — OrbEngine uses cv.width/height directly as raw pixels
 
-    const eng = new OrbEngine(cv, { particleCount: 280, xTilt: 0.18 });
+    const scale = SIZE / 280;
+    const eng = new OrbEngine(cv, { particleCount: 280, xTilt: 0.18, scale });
     eng.setState('listening');
     eng.start();
 
