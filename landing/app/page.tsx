@@ -82,7 +82,7 @@ class OrbEngine {
         rShell: 0.82 + Math.random() * 0.18,
         phase: Math.random() * Math.PI * 2,
         phaseSlow: Math.random() * Math.PI * 2,
-        size: 1.1 + Math.random() * 0.9,
+        size: 3.5 + Math.random() * 2.5,
         ci: Math.floor(Math.random() * 3),
         eR: 0, spd: 0.6 + Math.random() * 0.8,
       };
@@ -151,7 +151,7 @@ class OrbEngine {
       const sc = FL / (FL + z2 + R);
       const sx = cx + x1*sc, sy = cy + y2*sc;
       const depth = Math.max(0, Math.min(1, (z2 + R) / (2*R)));
-      const alpha = Math.min(1, Math.pow(depth, 1.6) * 0.88 + 0.04);
+      const alpha = Math.min(1, Math.pow(depth, 0.8) * 0.95 + 0.1);
       const sz = Math.max(0.3, p.size * (0.5 + depth*0.7) * sc);
       const [cr, cg, cb] = cfg.colors[p.ci];
       return { sx, sy, sz, alpha, z: z2, cr, cg, cb };
@@ -360,7 +360,7 @@ function WaitlistForm() {
             transition: 'opacity 0.2s',
           }}
         >
-          {status === 'loading' ? '…' : 'Join waitlist'}
+          {status === 'loading' ? '…' : 'Sign up as tester'}
         </button>
       </div>
       {status === 'error' && <p style={{ color: '#ff6b6b', fontSize: 13 }}>{message}</p>}
@@ -445,7 +445,7 @@ export default function Home() {
         <HeroOrb />
 
         <div className="hero-eyebrow" style={{ fontSize: 13, fontWeight: 400, letterSpacing: '0.18em', textTransform: 'uppercase', color: 'var(--accent)', textShadow: '0 0 16px var(--accent-glow)', marginBottom: 20 }}>
-          Voice-first AI for Gmail
+          Beta — now accepting testers
         </div>
 
         <h1 className="hero-title" style={{ fontSize: 'clamp(52px, 9vw, 96px)', fontWeight: 700, letterSpacing: '-0.03em', lineHeight: 1.0, color: '#F0F0FF', marginBottom: 24 }}>
@@ -529,9 +529,9 @@ export default function Home() {
         <div className="waitlist-card reveal" style={{ maxWidth: 620, margin: '0 auto', background: 'rgba(18,18,26,0.85)', backdropFilter: 'blur(24px)', border: '1px solid rgba(0,255,136,0.12)', padding: '64px 56px', textAlign: 'center', position: 'relative', overflow: 'hidden' }}>
           <div style={{ position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)', width: '60%', height: 1, background: 'linear-gradient(90deg, transparent, var(--accent), transparent)', opacity: 0.5 }} />
           <div style={{ position: 'absolute', top: -120, left: '50%', transform: 'translateX(-50%)', width: 400, height: 300, background: 'radial-gradient(ellipse at center, rgba(0,255,136,0.08) 0%, transparent 70%)', pointerEvents: 'none' }} />
-          <span style={{ fontSize: 12, fontWeight: 400, letterSpacing: '0.2em', textTransform: 'uppercase', color: 'var(--accent)', marginBottom: 20, display: 'block' }}>Early access</span>
-          <h2 style={{ fontSize: 'clamp(28px, 4vw, 40px)', fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1.1, color: '#F0F0FF', marginBottom: 14 }}>Be first in line.</h2>
-          <p style={{ fontSize: 16, color: '#6B6B8A', marginBottom: 40, lineHeight: 1.5 }}>Tyto is launching soon on iOS. Join the waitlist and we&apos;ll reach out before anyone else.</p>
+          <span style={{ fontSize: 12, fontWeight: 400, letterSpacing: '0.2em', textTransform: 'uppercase', color: 'var(--accent)', marginBottom: 20, display: 'block' }}>Beta testers wanted</span>
+          <h2 style={{ fontSize: 'clamp(28px, 4vw, 40px)', fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1.1, color: '#F0F0FF', marginBottom: 14 }}>Try Tyto before anyone else.</h2>
+          <p style={{ fontSize: 16, color: '#6B6B8A', marginBottom: 40, lineHeight: 1.5 }}>We&apos;re onboarding a small group of beta testers on iOS. Sign up and we&apos;ll send you access directly.</p>
           <WaitlistForm />
         </div>
       </section>
