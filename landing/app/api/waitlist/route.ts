@@ -7,13 +7,17 @@ const supabase = createClient(
 );
 
 export async function POST(req: NextRequest) {
-  const { email } = await req.json();
+  const { email, type = 'waitlist' } = await req.json();
 
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return NextResponse.json({ error: 'Valid email required.' }, { status: 400 });
   }
 
-  const { error } = await supabase.from('waitlist').insert({ email });
+  if (!['waitlist', 'tester'].includes(type)) {
+    return NextResponse.json({ error: 'Invalid type.' }, { status: 400 });
+  }
+
+  const { error } = await supabase.from('waitlist').insert({ email, type });
 
   if (error) {
     if (error.code === '23505') {

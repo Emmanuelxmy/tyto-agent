@@ -290,7 +290,7 @@ function useReveal() {
 }
 
 // ── Waitlist Form ─────────────────────────────────────────────────────────
-function WaitlistForm() {
+function WaitlistForm({ type = 'waitlist' }: { type?: 'waitlist' | 'tester' }) {
   const [email, setEmail]   = useState('');
   const [status, setStatus] = useState<'idle'|'loading'|'done'|'error'>('idle');
   const [message, setMessage] = useState('');
@@ -303,7 +303,7 @@ function WaitlistForm() {
       const res = await fetch('/api/waitlist', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email, type }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
@@ -360,7 +360,7 @@ function WaitlistForm() {
             transition: 'opacity 0.2s',
           }}
         >
-          {status === 'loading' ? '…' : 'Sign up as tester'}
+          {status === 'loading' ? '…' : type === 'tester' ? 'Sign up as tester' : 'Join waitlist'}
         </button>
       </div>
       {status === 'error' && <p style={{ color: '#ff6b6b', fontSize: 13 }}>{message}</p>}
@@ -532,7 +532,19 @@ export default function Home() {
           <span style={{ fontSize: 12, fontWeight: 400, letterSpacing: '0.2em', textTransform: 'uppercase', color: 'var(--accent)', marginBottom: 20, display: 'block' }}>Beta testers wanted</span>
           <h2 style={{ fontSize: 'clamp(28px, 4vw, 40px)', fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1.1, color: '#F0F0FF', marginBottom: 14 }}>Try Tyto before anyone else.</h2>
           <p style={{ fontSize: 16, color: '#6B6B8A', marginBottom: 40, lineHeight: 1.5 }}>We&apos;re onboarding a small group of beta testers on iOS. Sign up and we&apos;ll send you access directly.</p>
-          <WaitlistForm />
+          <WaitlistForm type="waitlist" />
+        </div>
+      </section>
+
+      {/* Beta Testers */}
+      <section id="beta" style={{ padding: '0 24px 120px' }}>
+        <div className="reveal" style={{ maxWidth: 620, margin: '0 auto', background: 'rgba(123,47,255,0.06)', backdropFilter: 'blur(24px)', border: '1px solid rgba(123,47,255,0.2)', padding: '64px 56px', textAlign: 'center', position: 'relative', overflow: 'hidden' }}>
+          <div style={{ position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)', width: '60%', height: 1, background: 'linear-gradient(90deg, transparent, #7B2FFF, transparent)', opacity: 0.6 }} />
+          <div style={{ position: 'absolute', top: -120, left: '50%', transform: 'translateX(-50%)', width: 400, height: 300, background: 'radial-gradient(ellipse at center, rgba(123,47,255,0.1) 0%, transparent 70%)', pointerEvents: 'none' }} />
+          <span style={{ fontSize: 12, fontWeight: 400, letterSpacing: '0.2em', textTransform: 'uppercase', color: '#7B2FFF', marginBottom: 20, display: 'block' }}>Beta testers</span>
+          <h2 style={{ fontSize: 'clamp(28px, 4vw, 40px)', fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1.1, color: '#F0F0FF', marginBottom: 14 }}>Help shape Tyto.</h2>
+          <p style={{ fontSize: 16, color: '#6B6B8A', marginBottom: 40, lineHeight: 1.5 }}>We&apos;re looking for hands-on testers — people who will actually use it and give real feedback. Limited spots.</p>
+          <WaitlistForm type="tester" />
         </div>
       </section>
 
