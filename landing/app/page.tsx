@@ -186,7 +186,7 @@ function HeroOrb() {
     cv.style.height = SIZE + 'px';
     // No context scale — OrbEngine uses cv.width/height directly as raw pixels
 
-    const scale = SIZE / 280;
+    const scale = (SIZE / 280) * dpr;
     const eng = new OrbEngine(cv, { particleCount: 280, xTilt: 0.18, scale });
     eng.setState('listening');
     eng.start();
