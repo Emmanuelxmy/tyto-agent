@@ -1,25 +1,24 @@
 ## What's Built
 
-- [x] Expo project scaffolded + TypeScript
-- [x] Design system tokens (`src/design/tokens.ts`)
-- [x] Particle field — 5 states, SVG version for Expo Go (`src/ui/ParticleField.tsx`)
-- [x] Status text overlay (`src/ui/StatusLayer.tsx`)
-- [x] Main screen — full-screen tap target, haptics, state cycling demo (`App.tsx`)
-- [x] GitHub repo connected + pushed
-- [x] EAS project configured (project ID: 6f204bfc-f2de-4807-b050-b16bb7a90f24)
+- [x] Expo SDK 54 + TypeScript, Outfit font, EAS project ID `6f204bfc-f2de-4807-b050-b16bb7a90f24`
+- [x] Design tokens — colors, typography, spacing, 5 `AppState` values (`app-code/design/tokens.ts`)
+- [x] Particle field — SVG, 5 states, reacts to `AppState` (`app-code/ui/ParticleField.tsx`)
+- [x] Status text overlay (`app-code/ui/StatusLayer.tsx`)
+- [x] Supabase auth — email/password + Google OAuth, session persisted via `expo-secure-store` (`app-code/auth/`, `app-code/lib/supabase.ts`)
+- [x] Auth screen — sign in / sign up UI with particle background (`app-code/ui/AuthScreen.tsx`)
+- [x] Onboarding flow — mic permission + Gmail connect walkthrough (`app-code/ui/OnboardingFlow.tsx`)
+- [x] Voice loop — push-to-talk (hold), STT via `expo-speech-recognition`, fallback audio recorder + Gemini transcription, conversation context, settings mode (`app-code/voice/useIrisLoop.ts`)
+- [x] ElevenLabs TTS — `eleven_turbo_v2_5`, Rachel default, `expo-av` playback, speed via playback rate, `expo-speech` fallback (`app-code/voice/useSpeech.ts`)
+- [x] Voice settings — speed 0.5×→2×, voice cycling (Rachel/Josh/Antoni/Bella/Elli/Arnold), persisted in `expo-secure-store` (`app-code/voice/useVoiceSettings.ts`)
+- [x] Intent parser — local regex fast-path + Gemini 2.0 Flash Lite (text) / Gemini 2.0 Flash (audio), conversation context (`app-code/ai/intentParser.ts`)
+- [x] Gmail — Google OAuth, read/summarise/send/reply by voice (`app-code/gmail/`)
+- [x] App gate — `App.tsx` checks Supabase session → onboarding → auth → main app
 
 ## What's Next (in order)
 
-1. **Supabase auth** — sign up / sign in / session persistence
-2. **Voice loop** — STT + intent parsing (Gemini Flash for now) + TTS response
-3. **Gmail** — Google OAuth + read/send emails by voice
-4. **Settings** — voice speed, voice selection (all voice-controlled)
-5. **Production build** — swap SVG particles → Skia, Apple Developer account, EAS build
-
-## TODO — Switch intent parser to Claude
-- Currently using Gemini Flash (free tier, aistudio.google.com) for intent parsing
-- Switch to `@anthropic-ai/sdk` + Claude Haiku when Anthropic credits are available
-- Change is isolated to `src/ai/intentParser.ts` — one file swap
+1. **Switch intent parser to Claude** — `EXPO_PUBLIC_ANTHROPIC_API_KEY` already in `.env`; isolated to `app-code/ai/intentParser.ts`
+2. **Sign in with Apple** — required by App Store since Google OAuth is offered
+3. **Production build** — swap SVG particles → Skia, Apple Developer account, EAS build
 
 ## Auth Plan
 
@@ -36,7 +35,7 @@
 - Background is always the animated particle cloud reacting to app state
 - Settings are a MODE not a screen — particle color shifts to amber, Iris speaks options
 - Voice speed control: say "slower" / "faster" (4 stops: 0.5x → 1.0x → 1.5x → 2.0x)
-- Voice selection: say "change voice" → Iris cycles through 3–4 iOS neural voices
+- Voice selection: say "change voice" → Tyto cycles through ElevenLabs voices (Rachel, Josh, Antoni, Bella, Elli, Arnold)
 
 ## Design Workflow
 
@@ -62,7 +61,7 @@ User designs screens in Claude.ai/design → exports bundle → shares URL here 
 - Before committing, verify the change works
 - Only commit if verification passes
 - Write clear commit messages describing what changed
-- Commit after each completed phaseeted phase
+- Commit after each completed phase
 
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
