@@ -8,7 +8,7 @@
 - [x] Auth screen — sign in / sign up UI with particle background (`app-code/ui/AuthScreen.tsx`)
 - [x] Onboarding flow — mic permission + Gmail connect walkthrough (`app-code/ui/OnboardingFlow.tsx`)
 - [x] Voice loop — push-to-talk (hold), STT via `expo-speech-recognition`, fallback audio recorder + Gemini transcription, conversation context, settings mode (`app-code/voice/useIrisLoop.ts`)
-- [x] ElevenLabs TTS — `eleven_turbo_v2_5`, Rachel default, `expo-av` playback, speed via playback rate, `expo-speech` fallback (`app-code/voice/useSpeech.ts`)
+- [ ] ElevenLabs TTS — `EXPO_PUBLIC_ELEVENLABS_API_KEY` in `.env`, key scoped to Voice Generation; `useSpeech.ts` still on `expo-speech` — needs wiring
 - [x] Voice settings — speed 0.5×→2×, voice cycling (Rachel/Josh/Antoni/Bella/Elli/Arnold), persisted in `expo-secure-store` (`app-code/voice/useVoiceSettings.ts`)
 - [x] Intent parser — local regex fast-path + Gemini 2.0 Flash Lite (text) / Gemini 2.0 Flash (audio), conversation context (`app-code/ai/intentParser.ts`)
 - [x] Gmail — Google OAuth, read/summarise/send/reply by voice (`app-code/gmail/`)
@@ -16,9 +16,10 @@
 
 ## What's Next (in order)
 
-1. **Switch intent parser to Claude** — `EXPO_PUBLIC_ANTHROPIC_API_KEY` already in `.env`; isolated to `app-code/ai/intentParser.ts`
-2. **Sign in with Apple** — required by App Store since Google OAuth is offered
-3. **Production build** — swap SVG particles → Skia, Apple Developer account, EAS build
+1. **ElevenLabs TTS** — key in `.env`; wire `useSpeech.ts` to use ElevenLabs (`expo-av` playback) with `expo-speech` fallback
+2. **Switch intent parser to Claude** — `EXPO_PUBLIC_ANTHROPIC_API_KEY` already in `.env`; isolated to `app-code/ai/intentParser.ts`
+3. **Sign in with Apple** — required by App Store since Google OAuth is offered
+4. **Production build** — swap SVG particles → Skia, Apple Developer account, EAS build
 
 ## Auth Plan
 
