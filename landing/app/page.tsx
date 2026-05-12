@@ -436,7 +436,7 @@ export default function Home() {
         <div className="nav-links" style={{ display: 'flex', alignItems: 'center', gap: 32 }}>
           <a href="#how" style={{ fontSize: 14, color: '#6B6B8A', textDecoration: 'none', letterSpacing: '0.03em', transition: 'color 0.2s' }}>How it works</a>
           <a href="#features" style={{ fontSize: 14, color: '#6B6B8A', textDecoration: 'none', letterSpacing: '0.03em', transition: 'color 0.2s' }}>Features</a>
-          <a href="#waitlist" className="nav-cta" style={{ fontSize: 14, fontWeight: 600, color: 'var(--accent)', border: '1px solid var(--accent-glow)', padding: '8px 18px', textDecoration: 'none', transition: 'background 0.2s' }}>Get early access</a>
+          <a href="#beta" className="nav-cta" style={{ fontSize: 14, fontWeight: 600, color: 'var(--accent)', border: '1px solid var(--accent-glow)', padding: '8px 18px', textDecoration: 'none', transition: 'background 0.2s' }}>Join beta</a>
         </div>
       </nav>
 
@@ -445,7 +445,7 @@ export default function Home() {
         <HeroOrb />
 
         <div className="hero-eyebrow" style={{ fontSize: 13, fontWeight: 400, letterSpacing: '0.18em', textTransform: 'uppercase', color: 'var(--accent)', textShadow: '0 0 16px var(--accent-glow)', marginBottom: 20 }}>
-          Beta — now accepting testers
+          Built for blind &amp; low-vision iOS users
         </div>
 
         <h1 className="hero-title" style={{ fontSize: 'clamp(52px, 9vw, 96px)', fontWeight: 700, letterSpacing: '-0.03em', lineHeight: 1.0, color: '#F0F0FF', marginBottom: 24 }}>
@@ -453,22 +453,32 @@ export default function Home() {
         </h1>
 
         <p className="hero-tagline" style={{ fontSize: 'clamp(20px, 3vw, 28px)', fontWeight: 300, color: '#6B6B8A', letterSpacing: '-0.01em', lineHeight: 1.35, maxWidth: 540, margin: '0 auto 48px' }}>
-          Your inbox. <strong style={{ color: '#F0F0FF', fontWeight: 600 }}>Eyes free.</strong><br />
-          Manage Gmail entirely by voice — no screen needed.
+          Tyto reads and writes your Gmail.<br />
+          <strong style={{ color: '#F0F0FF', fontWeight: 600 }}>You just talk.</strong>
         </p>
 
         <div className="hero-actions" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16, flexWrap: 'wrap' }}>
-          <a href="#waitlist" className="btn-primary" style={{ background: 'var(--accent)', color: '#0A0A0F', fontFamily: "'Outfit', sans-serif", fontSize: 16, fontWeight: 600, letterSpacing: '-0.01em', padding: '16px 36px', border: 'none', cursor: 'pointer', boxShadow: '0 0 32px var(--accent-glow)', textDecoration: 'none', display: 'inline-block', transition: 'opacity 0.2s, box-shadow 0.2s, transform 0.18s' }}>
-            Get early access
+          <a href="#beta" className="btn-primary" style={{ background: 'var(--accent)', color: '#0A0A0F', fontFamily: "'Outfit', sans-serif", fontSize: 16, fontWeight: 600, letterSpacing: '-0.01em', padding: '16px 36px', border: 'none', cursor: 'pointer', boxShadow: '0 0 32px var(--accent-glow)', textDecoration: 'none', display: 'inline-block', transition: 'opacity 0.2s, box-shadow 0.2s, transform 0.18s' }}>
+            Become a beta tester
           </a>
           <a href="#how" className="btn-ghost" style={{ background: 'transparent', color: '#6B6B8A', fontFamily: "'Outfit', sans-serif", fontSize: 16, fontWeight: 400, padding: '16px 28px', border: '1px solid #3A3A52', cursor: 'pointer', textDecoration: 'none', display: 'inline-block', transition: 'color 0.2s, border-color 0.2s' }}>
             See how it works
           </a>
         </div>
 
-        <p className="hero-state-label" style={{ marginTop: 56, fontSize: 13, letterSpacing: '0.12em', textTransform: 'uppercase', color: '#3A3A52' }}>
-          orb state: <span style={{ color: '#00F5FF', textShadow: '0 0 12px rgba(0,245,255,0.4)', transition: 'color 0.6s' }}>listening…</span>
-        </p>
+      </section>
+
+      {/* Mission */}
+      <section style={{ padding: '80px 24px 0' }}>
+        <div className="reveal" style={{ maxWidth: 640, margin: '0 auto' }}>
+          <span style={{ fontSize: 12, fontWeight: 400, letterSpacing: '0.2em', textTransform: 'uppercase', color: 'var(--accent)', marginBottom: 20, display: 'block' }}>The mission</span>
+          <h2 style={{ fontSize: 'clamp(28px, 5vw, 44px)', fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1.15, color: '#F0F0FF', marginBottom: 24 }}>
+            Email shouldn&apos;t require sight.
+          </h2>
+          <p style={{ fontSize: 18, color: '#6B6B8A', lineHeight: 1.75 }}>
+            Every email tool we found was designed for people who can see. Tyto is different — built from the ground up for blind and low-vision users who deserve software that works the way <em style={{ color: '#F0F0FF', fontStyle: 'normal' }}>they</em> do.
+          </p>
+        </div>
       </section>
 
       {/* How it works */}
@@ -524,14 +534,12 @@ export default function Home() {
         </div>
       </section>
 
-      {/* Waitlist */}
-      <section id="waitlist" style={{ padding: '80px 24px 120px' }}>
-        <div className="waitlist-card reveal" style={{ maxWidth: 620, margin: '0 auto', background: 'rgba(18,18,26,0.85)', backdropFilter: 'blur(24px)', border: '1px solid rgba(0,255,136,0.12)', padding: '64px 56px', textAlign: 'center', position: 'relative', overflow: 'hidden' }}>
-          <div style={{ position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)', width: '60%', height: 1, background: 'linear-gradient(90deg, transparent, var(--accent), transparent)', opacity: 0.5 }} />
-          <div style={{ position: 'absolute', top: -120, left: '50%', transform: 'translateX(-50%)', width: 400, height: 300, background: 'radial-gradient(ellipse at center, rgba(0,255,136,0.08) 0%, transparent 70%)', pointerEvents: 'none' }} />
-          <span style={{ fontSize: 12, fontWeight: 400, letterSpacing: '0.2em', textTransform: 'uppercase', color: 'var(--accent)', marginBottom: 20, display: 'block' }}>Beta testers wanted</span>
-          <h2 style={{ fontSize: 'clamp(28px, 4vw, 40px)', fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1.1, color: '#F0F0FF', marginBottom: 14 }}>Try Tyto before anyone else.</h2>
-          <p style={{ fontSize: 16, color: '#6B6B8A', marginBottom: 40, lineHeight: 1.5 }}>We&apos;re onboarding a small group of beta testers on iOS. Sign up and we&apos;ll send you access directly.</p>
+      {/* Waitlist — secondary, demoted */}
+      <section id="waitlist" style={{ padding: '80px 24px 40px' }}>
+        <div className="waitlist-card reveal" style={{ maxWidth: 620, margin: '0 auto', background: 'rgba(18,18,26,0.5)', border: '1px solid rgba(255,255,255,0.06)', padding: '40px 48px', textAlign: 'center', position: 'relative' }}>
+          <span style={{ fontSize: 12, fontWeight: 400, letterSpacing: '0.2em', textTransform: 'uppercase', color: '#3A3A52', marginBottom: 12, display: 'block' }}>Not ready to test?</span>
+          <h3 style={{ fontSize: 22, fontWeight: 600, letterSpacing: '-0.02em', color: '#F0F0FF', marginBottom: 10 }}>Join the waitlist.</h3>
+          <p style={{ fontSize: 15, color: '#6B6B8A', marginBottom: 28, lineHeight: 1.5 }}>We&apos;ll let you know when Tyto is publicly available on iOS.</p>
           <WaitlistForm type="waitlist" />
         </div>
       </section>
