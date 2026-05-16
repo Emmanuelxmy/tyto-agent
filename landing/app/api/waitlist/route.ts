@@ -7,18 +7,14 @@ const supabase = createClient(
 );
 
 export async function POST(req: NextRequest) {
-  const { email, type = 'waitlist' } = await req.json();
+  const { email } = await req.json();
 
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return NextResponse.json({ error: 'Valid email required.' }, { status: 400 });
   }
 
-  if (!['waitlist', 'tester'].includes(type)) {
-    return NextResponse.json({ error: 'Invalid type.' }, { status: 400 });
-  }
-
   const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'https://tyto-landing.vercel.app';
-  const redirectTo = `${appUrl}/auth/callback?type=${type}`;
+  const redirectTo = `${appUrl}/auth/callback?type=waitlist`;
 
   const { error } = await supabase.auth.signInWithOtp({
     email,
@@ -30,7 +26,7 @@ export async function POST(req: NextRequest) {
   }
 
   return NextResponse.json(
-    { message: "Check your email — we sent you a confirmation link." },
+    { message: 'Check your inbox — tap the link to confirm.' },
     { status: 200 },
   );
 }

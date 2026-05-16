@@ -5,11 +5,11 @@ import './globals.css';
 const outfit = Outfit({ subsets: ['latin'], variable: '--font-outfit' });
 
 export const metadata: Metadata = {
-  title: 'Tyto — Your inbox. Eyes free.',
-  description: 'The voice-first AI assistant that reads and sends your Gmail — no typing, no swiping, just talk.',
+  title: 'Tyto — Email by voice. Built for blind and VI users.',
+  description: 'Tyto is a voice-first iOS email assistant for blind and low-vision users. Tap, speak, done. Join the waitlist.',
   openGraph: {
-    title: 'Tyto — Your inbox. Eyes free.',
-    description: 'The voice-first AI assistant that reads and sends your Gmail — no typing, no swiping, just talk.',
+    title: 'Tyto — Email by voice. Built for blind and VI users.',
+    description: 'Tyto is a voice-first iOS email assistant for blind and low-vision users. Tap, speak, done. Join the waitlist.',
     type: 'website',
   },
 };
