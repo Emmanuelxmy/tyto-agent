@@ -100,6 +100,17 @@ export async function exchangeCodeForTokens(
   return tokens;
 }
 
+// Distinguishes a dead grant (refresh token revoked/expired — re-auth is
+// unavoidable) from a transient failure (network blip, 5xx, rate-limit — a
+// retry will succeed). getValidAccessToken only wipes stored tokens on a fatal
+// one; nuking them on a transient blip logs the user out for no reason.
+export class TokenRefreshError extends Error {
+  constructor(public readonly fatal: boolean, message: string) {
+    super(message);
+    this.name = 'TokenRefreshError';
+  }
+}
+
 export async function refreshAccessToken(refreshToken: string): Promise<GoogleTokens> {
   const clientId = IOS_CLIENT_ID || WEB_CLIENT_ID;
   const res = await fetch('https://oauth2.googleapis.com/token', {
@@ -112,12 +123,22 @@ export async function refreshAccessToken(refreshToken: string): Promise<GoogleTo
     }).toString(),
   });
 
-  if (!res.ok) throw new Error('Token refresh failed');
+  if (!res.ok) {
+    // 400 (invalid_grant) / 401 means the refresh token itself is revoked or
+    // expired — that grant is dead, so it's fatal. 5xx / 429 / anything else is
+    // transient and must NOT destroy the user's sign-in.
+    const body = await res.text().catch(() => '');
+    const fatal = res.status === 400 || res.status === 401;
+    throw new TokenRefreshError(fatal, `Token refresh failed (${res.status}): ${body}`);
+  }
 
   const data = await res.json();
   const tokens: GoogleTokens = {
     accessToken: data.access_token,
-    refreshToken,
+    // Google may rotate the refresh token; if it returns a new one, persist it.
+    // Discarding it leaves us refreshing with a stale token that eventually
+    // fails and forces a needless re-auth.
+    refreshToken: data.refresh_token ?? refreshToken,
     expiresAt: Date.now() + data.expires_in * 1000,
   };
   await saveTokens(tokens);
@@ -156,18 +177,47 @@ export async function clearTokens(): Promise<void> {
   ]);
 }
 
+// Coalesce concurrent refreshes into a single network call. Several Gmail
+// calls can fire in parallel (e.g. listEmails + countUnread for "read my
+// emails"); without this they'd each POST to the token endpoint at once, and
+// with refresh-token rotation the first response can invalidate the token the
+// others are still using — turning a benign race into a forced logout.
+let inFlightRefresh: Promise<GoogleTokens> | null = null;
+function refreshOnce(refreshToken: string): Promise<GoogleTokens> {
+  if (!inFlightRefresh) {
+    inFlightRefresh = refreshAccessToken(refreshToken).finally(() => {
+      inFlightRefresh = null;
+    });
+  }
+  return inFlightRefresh;
+}
+
 export async function getValidAccessToken(): Promise<string | null> {
   const tokens = await loadTokens();
   if (!tokens) return null;
 
   // If token expires within 2 minutes, refresh it
   if (tokens.expiresAt - Date.now() < 2 * 60 * 1000) {
-    if (!tokens.refreshToken) return null;
-    try {
-      const fresh = await refreshAccessToken(tokens.refreshToken);
-      return fresh.accessToken;
-    } catch {
+    if (!tokens.refreshToken) {
+      // No refresh token — stored tokens are useless. Clear so the auth
+      // status flips back to 'disconnected' and the user can re-auth.
+      await clearTokens();
       return null;
+    }
+    try {
+      const fresh = await refreshOnce(tokens.refreshToken);
+      return fresh.accessToken;
+    } catch (e) {
+      // Only wipe stored tokens when the grant is definitively dead (revoked /
+      // invalid_grant) — the one case where re-auth is truly unavoidable.
+      if (e instanceof TokenRefreshError && e.fatal) {
+        await clearTokens();
+        return null;
+      }
+      // Transient failure (network / 5xx / rate-limit): keep the user signed
+      // in. Fall back to the current access token if it hasn't actually expired
+      // yet; otherwise fail this one call softly and let a retry refresh.
+      return tokens.expiresAt > Date.now() ? tokens.accessToken : null;
     }
   }
 

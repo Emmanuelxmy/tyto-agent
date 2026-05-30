@@ -1,125 +1,363 @@
 import { useState, useCallback } from 'react';
+import { resolveContact, GmailContact, EmailSummary } from '../gmail/gmailClient';
+import { getValidAccessToken } from '../auth/googleAuth';
+import { draftEmail, editDraft, localMatch } from '../ai/intentParser';
 
-export type ComposeStep = 'idle' | 'to' | 'subject' | 'body' | 'confirm';
+export type ComposeStep =
+  | 'idle'
+  | 'to'           // need recipient (email or name)
+  | 'disambiguate' // multiple matches — user picks one
+  | 'topic'        // recipient locked; ask user what the email is about
+  | 'editing'      // user said "edit" at confirm; awaiting their change instruction
+  | 'confirm';     // draft is ready; awaiting send/edit/redo/cancel
 
 export interface ComposeState {
   step: ComposeStep;
-  to: string;
+  to: string;          // resolved email address
+  toName: string;      // friendly name (falls back to email)
   subject: string;
   body: string;
+  candidates: GmailContact[]; // populated when step === 'disambiguate'
+  // Holds a topic the user already supplied while still on the 'to' step,
+  // so "send an email about sushi" doesn't lose the topic when we ask
+  // "Who should I send it to?" first.
+  pendingTopic: string;
+  // Non-null when this compose is a REPLY. Carries the email being replied to
+  // so the send threads correctly (In-Reply-To + threadId + "Re:" subject) via
+  // replyToEmail(), instead of going out as a disconnected new message with an
+  // AI-invented subject. The AI still drafts the reply BODY from the topic.
+  replyTo: EmailSummary | null;
 }
 
 export interface ComposeFlowResult {
   composeState: ComposeState;
   isComposing: boolean;
-  startCompose: (prefill?: Partial<Pick<ComposeState, 'to' | 'subject' | 'body'>>) => string;
-  advanceCompose: (input: string) => ComposeAdvanceResult;
+  startCompose: (prefill?: { to?: string; topic?: string; replyTo?: EmailSummary }) => Promise<string>;
+  advanceCompose: (input: string) => Promise<ComposeAdvanceResult>;
   cancelCompose: () => void;
 }
 
 export type ComposeAdvanceResult =
   | { done: false; prompt: string }
-  | { done: true; to: string; subject: string; body: string }
+  | { done: true; to: string; toLabel: string; subject: string; body: string; replyTo: EmailSummary | null }
   | { cancelled: true; prompt: string };
 
-const INITIAL: ComposeState = { step: 'idle', to: '', subject: '', body: '' };
+const INITIAL: ComposeState = { step: 'idle', to: '', toName: '', subject: '', body: '', candidates: [], pendingTopic: '', replyTo: null };
+
+// Send: ship it.
+const SEND_WORDS = new Set([
+  'send', 'send it', 'send now', 'send the email', 'send email',
+  'yes', 'yeah', 'yep', 'yup', 'sure', 'ok', 'okay', 'okay send',
+  'go', 'go ahead', 'confirm', 'do it', 'ship it', "looks good", 'sounds good',
+]);
+// Edit: AI revises the current draft based on the next thing the user says.
+const EDIT_WORDS = new Set([
+  'edit', 'change', 'change it', 'tweak', 'adjust', 'fix', 'revise', 'reword',
+]);
+// Redo: throw away the draft and start over from "who is it to".
+const REDO_WORDS = new Set([
+  'redo', 'restart', 'start over', 'no start over', 'no redo', 'do it again', 'try again',
+]);
+// Cancel: end the compose entirely.
+const CANCEL_WORDS = new Set([
+  'cancel', 'cancel email', 'cancel the email', 'never mind', 'nevermind', 'stop', 'forget it',
+]);
+
+function looksLikeEmail(s: string): boolean {
+  return /\S+@\S+\.\S+/.test(s);
+}
+
+// Reply subject = the original subject with a single "Re:" prefix. We surface
+// this in the spoken readback so the user confirms the real (threaded) subject,
+// not an AI-invented one. replyToEmail() computes the authoritative version
+// from the latest message at send time; this keeps the readback honest.
+function replySubject(subject: string): string {
+  const s = (subject || '').trim();
+  return /^re:/i.test(s) ? s : `Re: ${s}`;
+}
+
+// Split a raw From header ("Alex Doe <alex@x.com>" or "alex@x.com") into a
+// display name + bare email for the reply recipient phrasing.
+function parseFrom(from: string): { email: string; name: string } {
+  const angle = from.match(/<([^>]+)>/);
+  const email = (angle ? angle[1] : from).trim();
+  const name = from.replace(/<[^>]*>/, '').trim().replace(/^"|"$/g, '');
+  return { email, name };
+}
+
+// Derive a clean first-name to use in spoken prompts and email greetings.
+// Falls back to the local-part of the email if the "name" is missing or is
+// itself an email (which happens when From headers have no display name).
+function friendlyName(name: string | undefined, email: string): string {
+  if (name && !looksLikeEmail(name) && name.toLowerCase() !== email.toLowerCase()) {
+    // Real display name — use the first word so "Emmanuel Maclaren-Yansouni" → "Emmanuel"
+    return name.trim().split(/\s+/)[0] || name.trim();
+  }
+  // Use the first segment of the local part: "emmanuel.maclaren.yansouni" → "Emmanuel"
+  const local = email.split('@')[0] ?? email;
+  const first = local.split(/[._\-+]/)[0] ?? local;
+  if (!first) return email;
+  return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
+}
+
+function describeCandidates(candidates: GmailContact[]): string {
+  const labels = candidates.map((c) => {
+    const domain = c.email.split('@')[1]?.split('.')[0] ?? c.email;
+    return domain;
+  });
+  if (labels.length === 2) return `${labels[0]} or ${labels[1]}`;
+  return `${labels.slice(0, -1).join(', ')}, or ${labels[labels.length - 1]}`;
+}
+
+function matchCandidate(input: string, candidates: GmailContact[]): GmailContact | null {
+  const lower = input.toLowerCase().trim();
+  // Numeric / positional selection
+  const numberWord: Record<string, number> = {
+    'one': 0, 'first': 0, '1': 0,
+    'two': 1, 'second': 1, '2': 1,
+    'three': 2, 'third': 2, '3': 2,
+    'four': 3, 'fourth': 3, '4': 3,
+  };
+  for (const [word, idx] of Object.entries(numberWord)) {
+    if (lower === word || lower === `the ${word}` || lower === `the ${word} one` || lower.includes(`${word} one`)) {
+      return candidates[idx] ?? null;
+    }
+  }
+  // Domain match: "gmail", "proton", "work"
+  for (const c of candidates) {
+    const domainStem = c.email.split('@')[1]?.split('.')[0]?.toLowerCase() ?? '';
+    if (domainStem && (lower === domainStem || lower.includes(domainStem))) return c;
+  }
+  // Direct email match
+  for (const c of candidates) {
+    if (lower === c.email.toLowerCase()) return c;
+    if (c.email.toLowerCase().includes(lower) && lower.length > 3) return c;
+  }
+  // Display name match
+  for (const c of candidates) {
+    if (!c.name) continue;
+    const name = c.name.toLowerCase();
+    if (name === lower || name.includes(lower)) return c;
+    const words = name.split(/[\s.\-_]+/);
+    if (words.some((w) => w === lower || w.startsWith(lower))) return c;
+  }
+  return null;
+}
 
 export function useComposeFlow(): ComposeFlowResult {
   const [composeState, setComposeState] = useState<ComposeState>(INITIAL);
-
   const isComposing = composeState.step !== 'idle';
 
-  const startCompose = useCallback(
-    (prefill?: Partial<Pick<ComposeState, 'to' | 'subject' | 'body'>>): string => {
-      const next: ComposeState = {
-        step: 'to',
-        to: prefill?.to ?? '',
-        subject: prefill?.subject ?? '',
-        body: prefill?.body ?? '',
-      };
-
-      // Skip steps that are already filled
-      if (next.to) {
-        if (next.subject) {
-          if (next.body) {
-            next.step = 'confirm';
-            setComposeState(next);
-            return confirmPrompt(next);
-          }
-          next.step = 'body';
-          setComposeState(next);
-          return 'What should the email say?';
-        }
-        next.step = 'subject';
-        setComposeState(next);
-        return 'What\'s the subject?';
-      }
-
-      setComposeState(next);
+  // Resolve the "to" field. Returns the next prompt + sets state appropriately.
+  // Always finishes in either 'topic' (recipient locked, drafting next),
+  // 'disambiguate' (multiple matches), or 'to' (couldn't resolve, asking again).
+  async function lockRecipient(
+    toRaw: string,
+    setState: (s: ComposeState) => void,
+    pendingTopic: string,
+  ): Promise<string> {
+    const trimmed = toRaw.trim();
+    if (!trimmed) {
+      setState({ step: 'to', to: '', toName: '', subject: '', body: '', candidates: [], pendingTopic, replyTo: null });
       return 'Who should I send it to?';
+    }
+    if (looksLikeEmail(trimmed)) {
+      return enterTopicOrDraft(trimmed, '', pendingTopic, setState);
+    }
+    const token = await getValidAccessToken();
+    if (!token) {
+      // Don't ask for an email address — send would still fail without a valid
+      // token. Direct the user to re-auth instead. Reset compose state so they
+      // can start clean once Gmail is reconnected.
+      setState(INITIAL);
+      return `Your Gmail sign-in expired. Say "connect Gmail" to reconnect, then ask me to send the email again.`;
+    }
+    let matches: GmailContact[] = [];
+    try { matches = await resolveContact(token, trimmed); } catch {}
+    if (matches.length === 0) {
+      setState({ step: 'to', to: '', toName: '', subject: '', body: '', candidates: [], pendingTopic, replyTo: null });
+      // Friendlier message — doesn't dead-end. Hint at saying the email,
+      // OR re-saying the name more clearly (in case STT got it wrong),
+      // OR cancelling.
+      return `I couldn't find anyone named ${trimmed} in your recent emails. Say their email address, or say 'cancel' to start over.`;
+    }
+    if (matches.length === 1) {
+      return enterTopicOrDraft(matches[0].email, matches[0].name || trimmed, pendingTopic, setState);
+    }
+    // Carry pendingTopic through disambiguation so it's still there when they pick one.
+    setState({ step: 'disambiguate', to: '', toName: '', subject: '', body: '', candidates: matches, pendingTopic, replyTo: null });
+    return `I found ${matches.length} ${trimmed}s — ${describeCandidates(matches)}. Which one?`;
+  }
+
+  // Recipient is locked; either draft immediately (topic given) or ask for the topic.
+  async function enterTopicOrDraft(
+    to: string,
+    name: string,
+    pendingTopic: string,
+    setState: (s: ComposeState) => void,
+    replyTo: EmailSummary | null = null,
+  ): Promise<string> {
+    // friendlyName: clean first name for spoken prompts + email greeting.
+    // Decouples "what we store for state" (toName) from "what we use in the
+    // draft greeting" (always a clean first name).
+    const friendly = friendlyName(name, to);
+    const toName = friendly;
+    const sameAsEmail = name && name.toLowerCase() === to.toLowerCase();
+    // Spoken intro: if we have a real display name (not the email itself), say "X at Y";
+    // otherwise just say the email once.
+    const recipientPhrase = name && !sameAsEmail && !looksLikeEmail(name)
+      ? `${name} at ${to}`
+      : to;
+    const verb = replyTo ? 'Replying to' : 'Sending to';
+
+    if (pendingTopic) {
+      const drafted = await draftEmail({ recipient: friendly, topic: pendingTopic });
+      // Topic has been consumed into a draft — clear pendingTopic going forward.
+      // In reply mode the subject is forced to "Re: <original>" regardless of
+      // what the AI suggested, so the readback matches the threaded send.
+      if (drafted) {
+        const subject = replyTo ? replySubject(replyTo.subject) : drafted.subject;
+        setState({ step: 'confirm', to, toName, subject, body: drafted.body, candidates: [], pendingTopic: '', replyTo });
+        return `${verb} ${recipientPhrase}. ${draftReadback(subject, drafted.body)} Send, edit, or cancel?`;
+      }
+      // Draft failed — fall back to using the raw topic as body.
+      const subject = replyTo ? replySubject(replyTo.subject) : pendingTopic.slice(0, 60);
+      setState({ step: 'confirm', to, toName, subject, body: pendingTopic, candidates: [], pendingTopic: '', replyTo });
+      return `${verb} ${recipientPhrase}. ${draftReadback(subject, pendingTopic)} Send, edit, or cancel?`;
+    }
+    setState({ step: 'topic', to, toName, subject: '', body: '', candidates: [], pendingTopic: '', replyTo });
+    return `${verb} ${recipientPhrase}. What's the email about?`;
+  }
+
+  const startCompose = useCallback(
+    async (prefill?: { to?: string; topic?: string; replyTo?: EmailSummary }): Promise<string> => {
+      const pendingTopic = prefill?.topic?.trim() ?? '';
+      // Reply mode: the recipient and the thread are already known from the
+      // email being replied to. Skip contact resolution and go straight to
+      // drafting — the send threads via replyToEmail().
+      if (prefill?.replyTo) {
+        const { email, name } = parseFrom(prefill.replyTo.from);
+        return enterTopicOrDraft(email, name, pendingTopic, setComposeState, prefill.replyTo);
+      }
+      const toRaw = prefill?.to?.trim() ?? '';
+      if (!toRaw) {
+        // Stash the topic — we'll pick it up after the user gives us a recipient.
+        setComposeState({ ...INITIAL, step: 'to', pendingTopic });
+        return 'Who should I send it to?';
+      }
+      return lockRecipient(toRaw, setComposeState, pendingTopic);
     },
     [],
   );
 
   const advanceCompose = useCallback(
-    (input: string): ComposeAdvanceResult => {
+    async (input: string): Promise<ComposeAdvanceResult> => {
       const trimmed = input.trim();
       const lower = trimmed.toLowerCase();
 
-      // Cancel at any step
-      if (lower === 'cancel' || lower === 'cancel email' || lower === 'never mind') {
+      if (CANCEL_WORDS.has(lower)) {
         setComposeState(INITIAL);
         return { cancelled: true, prompt: 'Email cancelled.' };
       }
 
-      setComposeState((prev) => {
-        switch (prev.step) {
-          case 'to':
-            return { ...prev, to: trimmed, step: 'subject' };
-          case 'subject':
-            return { ...prev, subject: trimmed, step: 'body' };
-          case 'body':
-            return { ...prev, body: trimmed, step: 'confirm' };
-          case 'confirm':
-            // handled below
-            return prev;
-          default:
-            return prev;
-        }
-      });
+      const current = composeState;
 
-      // Compute what to return synchronously based on current step
-      switch (composeState.step) {
-        case 'to':
-          return { done: false, prompt: 'Got it. What\'s the subject?' };
-        case 'subject':
-          return { done: false, prompt: 'What should the email say?' };
-        case 'body': {
-          const draft = { ...composeState, body: trimmed };
-          return {
-            done: false,
-            prompt: confirmPrompt(draft),
-          };
+      switch (current.step) {
+        case 'to': {
+          if (!trimmed) return { done: false, prompt: "Who's it to?" };
+          // If the input looks like a full sentence/command (not just a name
+          // or email), the user likely re-issued a compose command rather
+          // than answering the "who" prompt. Try to re-parse via the same
+          // local matcher used at the intent stage — extract recipient + topic
+          // if we can. This recovers from cases like the user saying
+          // "send an email to alex about coffee" at the 'to' step instead of
+          // just "alex".
+          const wordCount = trimmed.split(/\s+/).length;
+          const sentenceShaped =
+            wordCount > 3 ||
+            /\b(send|email|message|tell|saying|about)\b/i.test(trimmed);
+          if (sentenceShaped && !looksLikeEmail(trimmed)) {
+            const reparsed = localMatch(trimmed);
+            if (reparsed?.action === 'compose_email' && reparsed.params.to) {
+              const prompt = await lockRecipient(
+                reparsed.params.to,
+                setComposeState,
+                reparsed.params.body || current.pendingTopic,
+              );
+              return { done: false, prompt };
+            }
+          }
+          // Carry any topic the user already gave (from the original compose
+          // command) into recipient resolution — so we don't lose it.
+          const prompt = await lockRecipient(trimmed, setComposeState, current.pendingTopic);
+          return { done: false, prompt };
         }
-        case 'confirm': {
-          if (lower === 'send' || lower === 'yes' || lower === 'send it') {
-            setComposeState(INITIAL);
+
+        case 'disambiguate': {
+          const picked = matchCandidate(trimmed, current.candidates);
+          if (!picked) {
             return {
-              done: true,
-              to: composeState.to,
-              subject: composeState.subject,
-              body: composeState.body,
+              done: false,
+              prompt: `Pick one: ${describeCandidates(current.candidates)}.`,
             };
           }
-          if (lower === 'edit' || lower === 'change' || lower === 'no') {
-            setComposeState((prev) => ({ ...prev, step: 'to' }));
+          const prompt = await enterTopicOrDraft(picked.email, picked.name, current.pendingTopic, setComposeState);
+          return { done: false, prompt };
+        }
+
+        case 'topic': {
+          if (!trimmed) return { done: false, prompt: 'What should the email be about?' };
+          // Draft from the topic the user just spoke.
+          // toName is already the friendly first name (set by enterTopicOrDraft).
+          const drafted = await draftEmail({
+            recipient: current.toName || friendlyName(undefined, current.to),
+            topic: trimmed,
+          });
+          if (drafted) {
+            const subject = current.replyTo ? replySubject(current.replyTo.subject) : drafted.subject;
+            setComposeState({ ...current, step: 'confirm', subject, body: drafted.body });
+            return { done: false, prompt: `${draftReadback(subject, drafted.body)} Send, edit, or cancel?` };
+          }
+          // Draft failed — fall back: subject is the topic, body is the topic.
+          const fallbackSubject = current.replyTo ? replySubject(current.replyTo.subject) : trimmed.slice(0, 60);
+          setComposeState({ ...current, step: 'confirm', subject: fallbackSubject, body: trimmed });
+          return { done: false, prompt: `${draftReadback(fallbackSubject, trimmed)} Send, edit, or cancel?` };
+        }
+
+        case 'editing': {
+          if (!trimmed) return { done: false, prompt: 'What would you like to change?' };
+          const revised = await editDraft(current.subject, current.body, trimmed);
+          if (!revised) {
+            return {
+              done: false,
+              prompt: "I couldn't apply that. Say it differently, or say 'send' to send the current version.",
+            };
+          }
+          const revisedSubject = current.replyTo ? replySubject(current.replyTo.subject) : revised.subject;
+          setComposeState({ ...current, step: 'confirm', subject: revisedSubject, body: revised.body });
+          return { done: false, prompt: `Updated. ${draftReadback(revisedSubject, revised.body)} Send, edit again, or cancel?` };
+        }
+
+        case 'confirm': {
+          if (firstHit(lower, SEND_WORDS)) {
+            const { to, toName, subject, body, replyTo } = current;
+            setComposeState(INITIAL);
+            return { done: true, to, toLabel: toName || to, subject, body, replyTo };
+          }
+          if (firstHit(lower, EDIT_WORDS)) {
+            setComposeState({ ...current, step: 'editing' });
+            return { done: false, prompt: 'What would you like to change?' };
+          }
+          if (firstHit(lower, REDO_WORDS)) {
+            setComposeState({ ...INITIAL, step: 'to' });
             return { done: false, prompt: 'Sure — who should I send it to?' };
           }
           return {
             done: false,
-            prompt: 'Say "send" to send, "edit" to change something, or "cancel" to cancel.',
+            prompt: `Say "send", "edit" to revise, "redo" to start over, or "cancel" to discard.`,
           };
         }
+
         default:
           return { done: false, prompt: 'Something went wrong. Say "cancel" to start over.' };
       }
@@ -134,7 +372,20 @@ export function useComposeFlow(): ComposeFlowResult {
   return { composeState, isComposing, startCompose, advanceCompose, cancelCompose };
 }
 
-function confirmPrompt(state: Partial<ComposeState>): string {
-  const body = state.body ? ` Message: "${state.body}".` : '';
-  return `Ready to send. To: ${state.to}. Subject: "${state.subject}".${body} Triple-tap to send, say "edit" to change, or "cancel" to cancel.`;
+// Match a confirm word strictly. We only count the input as a confirmation
+// if it IS the keyword (possibly with leading polite filler and trailing
+// punctuation) — NOT just because it starts with one. This prevents
+// "send it to old montreal tonight" from being interpreted as "send".
+function firstHit(lower: string, set: Set<string>): boolean {
+  const trimmed = lower.replace(/[.!,?;:]+$/, '').trim();
+  if (set.has(trimmed)) return true;
+  // Also try stripping one leading polite filler so "ok send" / "yes send" still match.
+  const stripped = trimmed.replace(/^(yes|yeah|yep|ok|okay|please|now)\s+/, '').trim();
+  if (stripped.length > 0 && stripped !== trimmed && set.has(stripped)) return true;
+  return false;
+}
+
+// Spoken readback of a draft. Keep it tight — the user doesn't need pre-amble.
+function draftReadback(subject: string, body: string): string {
+  return `Subject "${subject}". Body: ${body}.`;
 }

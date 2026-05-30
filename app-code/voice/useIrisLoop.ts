@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef, useEffect, MutableRefObject } from 'react';
 import { AccessibilityInfo } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { AppState } from '../design/tokens';
@@ -10,25 +10,42 @@ import { useVoiceOver } from './useVoiceOver';
 import { useComposeFlow } from './useComposeFlow';
 import { useGmail } from '../gmail/useGmail';
 import { useGoogleAuth } from '../auth/useGoogleAuth';
-import { EmailSummary } from '../gmail/gmailClient';
-import { parseIntent, parseIntentFromAudio, localMatch, Intent } from '../ai/intentParser';
+import { EmailSummary, parseFromName } from '../gmail/gmailClient';
+import { parseIntent, parseIntentFromAudio, localMatch, resetAiBudget, Intent } from '../ai/intentParser';
+import { track } from '../analytics/analytics';
+import { safeEffect } from '../ui/ErrorBoundary';
+import { restartOnboarding } from '../ui/OnboardingFlow';
 
 export interface TytoLoopState {
   appState: AppState;
   transcript: string;
   response: string;
+  voiceAmplitudeRef: MutableRefObject<number>;
 }
 
 export interface TytoLoopActions {
   handlePressIn: () => void;
   handlePressOut: () => void;
+  // VoiceOver-compatible tap. Touch users get onPressIn/onPressOut for
+  // hold-to-talk; VoiceOver users get onPress (double-tap activation).
+  // handleTap de-dupes by checking whether handlePressIn just fired.
+  handleTap: () => void;
 }
 
-export function useTytoLoop(): TytoLoopState & TytoLoopActions {
+export interface TytoLoopOptions {
+  // Skip the auto-fired "Hey, I'm Tyto. Hold to speak." that normally plays
+  // 800ms after mount. Set true on the first MainApp render right after onboarding
+  // completes — the user just heard the closing line and doesn't need a duplicate.
+  suppressOpeningGreeting?: boolean;
+}
+
+export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & TytoLoopActions {
   const [appState, setAppState] = useState<AppState>('idle');
   const [transcript, setTranscript] = useState('');
   const [response, setResponse] = useState('');
   const processingRef = useRef(false);
+  // Normalized 0-1 voice amplitude read by ParticleField on every animation frame.
+  const voiceAmplitudeRef = useRef(0);
 
   // Mirrors appState so press handlers always read the current value.
   // Also updated synchronously inside tyto() to close the race window
@@ -39,22 +56,60 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
   // so handlePressOut doesn't discard the recording while isRecording is still false.
   const recordingInitiatedRef = useRef(false);
 
-  // Triple-tap send confirmation
-  const pressStartRef = useRef(0);
-  const confirmTapCountRef = useRef(0);
-  const confirmTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Timestamp of last STT/recording start. Used to suppress grip-slip false errors:
+  // if STT fires an error within ~500ms of starting, the user almost certainly
+  // didn't speak — it was an accidental brief press while readjusting grip.
+  const listenStartRef = useRef(0);
+
+  // Timestamp of the last physical touch (onPressIn/onPressOut). VoiceOver fires
+  // ONLY onPress on its double-tap — never onPressIn/onPressOut — so a recent
+  // finger-down means the trailing onPress is a touch-user duplicate that
+  // handleTap must ignore. This was previously overloaded onto listenStartRef,
+  // which isn't set on the first-tap-starts-conversation branch (nor refreshed
+  // during a long hold), so the de-dup leaked: a sighted tap could cut off the
+  // very "Ready when you are" that handlePressIn had just started.
+  const lastTouchAtRef = useRef(0);
+
+  // ─── Silence watchdog for auto-listen ────────────────────────────────────
+  // iOS's built-in end-of-speech detection feels unnaturally long (~1.5-2s).
+  // We poll the mic volume and stop STT once the user has spoken AND been
+  // silent for SILENCE_AFTER_SPEECH_MS — gives a snappier "I'm done" feel.
+  const SILENCE_AFTER_SPEECH_MS = 800;     // silence to consider speech ended
+  const SILENCE_BEFORE_SPEECH_MS = 5000;   // max wait if user never spoke
+  const SILENCE_POLL_MS = 60;
+  const SILENCE_VOLUME_THRESHOLD = 0.08;
+  const silenceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const stopSilenceWatchdog = () => {
+    if (silenceTimerRef.current) {
+      clearInterval(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+  };
 
   // Conversation context for follow-up questions
   const lastUserTextRef = useRef('');
   const lastResponseRef = useRef('');
 
+  // Tracks the previous gmail status so we can detect the disconnected → connected
+  // transition (i.e. the user just finished a re-auth flow) and resume the
+  // conversation automatically.
+  const prevGmailStatusRef = useRef<string>('unknown');
+
   const lastEmailsRef = useRef<EmailSummary[]>([]);
   const currentEmailIdxRef = useRef(0);
+  // True unread total from the last "read my emails" — the fetched list is
+  // capped, so we keep the real count to stay honest in the overview and at
+  // the end of triage navigation.
+  const lastUnreadTotalRef = useRef(0);
+  // Triage mode: when true, we're scanning the inbox one-by-one. Commands like
+  // "open" / "reply" resolve against the current email (lastEmailsRef[idx])
+  // instead of needing an explicit name. Exit on goodbye / start a fresh action.
+  const triagingRef = useRef(false);
 
   const { speak, stop: stopSpeech } = useSpeech();
-  const { speed, voiceId } = useVoiceSettings();
+  const { speed, voiceId, faster, slower, cycleVoice } = useVoiceSettings();
   const { isActiveRef: voiceOverRef } = useVoiceOver();
-  const { readEmails, readEmailThread, sendNewEmail, replyToLatest } = useGmail();
+  const { readEmails, readEmailThread, readLatest, sendNewEmail, replyToLatest, replyToEmail, findLatestFrom } = useGmail();
   const { connect: connectGmail, status: gmailStatus } = useGoogleAuth();
 
   const VO_ANNOUNCEMENTS: Partial<Record<AppState, string>> = {
@@ -63,7 +118,7 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
     error: "Sorry, I didn't catch that",
   };
 
-  useEffect(() => {
+  useEffect(() => safeEffect('useTytoLoop.appStateSync', () => {
     appStateRef.current = appState;
     if (voiceOverRef.current) {
       const msg = VO_ANNOUNCEMENTS[appState];
@@ -71,49 +126,223 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
     }
   // voiceOverRef is a stable ref — intentionally omitted from deps
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appState]);
-  const { composeState, isComposing, startCompose, advanceCompose, cancelCompose } = useComposeFlow();
-  // Ref so press handlers always read the current compose step without stale closures
-  const composeStepRef = useRef(composeState.step);
-  composeStepRef.current = composeState.step;
+  }), [appState]);
+  const { isComposing, startCompose, advanceCompose, cancelCompose } = useComposeFlow();
   const { startRecording, stopRecording } = useAudioRecorder();
-  const { start: startSTT, stop: stopSTT, isAvailable: isSTTAvailable } =
+  const { start: startSTT, stop: stopSTT, isAvailable: isSTTAvailable, volumeRef: sttVolumeRef } =
     useSpeechRecognition(handleSTTResult, handleSTTError);
 
+  // Silence watchdog implementation — needs stopSTT + sttVolumeRef, so defined
+  // here after useSpeechRecognition. Refs are declared earlier.
+  const startSilenceWatchdog = () => {
+    const startedAt = Date.now();
+    let hasSpoken = false;
+    let lastSpokeAt = startedAt;
+    stopSilenceWatchdog();
+    silenceTimerRef.current = setInterval(() => {
+      const now = Date.now();
+      const vol = sttVolumeRef.current ?? 0;
+      if (vol > SILENCE_VOLUME_THRESHOLD) {
+        hasSpoken = true;
+        lastSpokeAt = now;
+        return;
+      }
+      // Speech has ended → stop quickly so the UX feels responsive.
+      if (hasSpoken && now - lastSpokeAt > SILENCE_AFTER_SPEECH_MS) {
+        stopSilenceWatchdog();
+        try { stopSTT(); } catch {}
+        return;
+      }
+      // User never spoke → give up after the longer ceiling.
+      if (!hasSpoken && now - startedAt > SILENCE_BEFORE_SPEECH_MS) {
+        stopSilenceWatchdog();
+        try { stopSTT(); } catch {}
+      }
+    }, SILENCE_POLL_MS);
+  };
+
+  // Non-verbal "I'm thinking" signal. Used in place of interim phrases like
+  // "One moment, drafting…" so the subsequent real response (the recap)
+  // doesn't race with an in-flight Speech.speak() — that race was
+  // intermittently swallowing the recap entirely.
+  const thinkingPulse = () => {
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+  };
+
   // ─── Core speak helper ────────────────────────────────────────────────────
-  const INTERIM_PHRASES = new Set(['Sending…', 'Sending your reply…', 'One moment…']);
+  // "Sending…" / "Sending your reply…" are kept here because they DO precede
+  // real responses but the await is short enough not to cause races AND the
+  // user wants to hear that the send is in flight.
+  const INTERIM_PHRASES = new Set(['Sending…', 'Sending your reply…']);
+
+  // Track whether we're in auto-listen mode so press handlers can behave
+  // differently (don't restart STT, allow tap-to-end).
+  const autoListenRef = useRef(false);
+  // Conversation-active mode: once the user has tapped to start the conversation,
+  // every Tyto response auto-re-opens the mic. Exit via "stop"/"goodbye" intent
+  // or app backgrounding. Default false until first tap on idle.
+  const conversationActiveRef = useRef(false);
+
+  interface TytoOpts {
+    autoListen?: boolean;     // Force auto-listen for this utterance (overrides conversation mode)
+    suppressHint?: boolean;   // Skip the "Hold to speak" closing
+    endConversation?: boolean; // After speaking, exit conversation mode (mic stays closed)
+  }
 
   const tyto = useCallback(
-    (text: string, nextState: AppState = 'idle', onDone?: () => void) => {
+    (text: string, nextState: AppState = 'idle', onDone?: () => void, opts?: TytoOpts) => {
       lastResponseRef.current = text;
-      const withHint = INTERIM_PHRASES.has(text) ? text : `${text} Hold to speak.`;
       setResponse(text);
       setAppState('speaking');
       // Sync the ref immediately so handlePressIn sees 'speaking' before
       // the useEffect flush — closes the mic-gating race window.
       appStateRef.current = 'speaking';
-      speak(withHint, {
+      const isInterim = INTERIM_PHRASES.has(text);
+      // In conversation-active mode, the default is auto-listen — every Tyto
+      // response re-opens the mic. Caller can force on via opts.autoListen, or
+      // explicitly end the conversation via opts.endConversation.
+      const willAutoListen =
+        !opts?.endConversation &&
+        !isInterim &&
+        (opts?.autoListen || conversationActiveRef.current);
+      // No "Hold to speak" hint when auto-listening or for interim phrases.
+      const sayHint = !willAutoListen && !opts?.suppressHint && !isInterim;
+      const finish = () => {
+        if (opts?.endConversation) {
+          conversationActiveRef.current = false;
+        }
+        if (willAutoListen) {
+          autoListenRef.current = true;
+          listenStartRef.current = Date.now();
+          setAppState('listening');
+          appStateRef.current = 'listening';
+          processingRef.current = false;
+          setTranscript('');
+          if (isSTTAvailable) {
+            startSTT();
+            startSilenceWatchdog();
+          }
+          onDone?.();
+          return;
+        }
+        autoListenRef.current = false;
+        setAppState(nextState);
+        appStateRef.current = nextState;
+        processingRef.current = false;
+        onDone?.();
+      };
+      // Speak the actual message first; on completion either auto-listen
+      // (compose flow) or speak the "Hold to speak" hint as a separate utterance.
+      speak(text, {
         speed,
         voice: voiceId,
         onDone: () => {
-          setAppState(nextState);
-          appStateRef.current = nextState;
-          processingRef.current = false;
-          onDone?.();
+          if (!sayHint) { finish(); return; }
+          setTimeout(() => {
+            speak('Tap to start a conversation.', { speed, voice: voiceId, onDone: finish });
+          }, 600);
         },
       });
     },
-    [speak, speed, voiceId],
+    [speak, speed, voiceId, isSTTAvailable, startSTT],
   );
 
   // ─── Opening greeting ────────────────────────────────────────────────────
-  useEffect(() => {
+  useEffect(() => safeEffect('useTytoLoop.openingGreeting', () => {
+    if (options.suppressOpeningGreeting) return;
     const timer = setTimeout(() => {
-      tyto("Hey, I'm Tyto. Hold to speak.", 'idle');
+      // The greeting already says "Tap to start a conversation," so suppress the
+      // auto-appended hint — otherwise the CTA is spoken twice, ~600ms apart.
+      tyto("Hey, I'm Tyto. Tap to start a conversation.", 'idle', undefined, { suppressHint: true });
     }, 800);
     return () => clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }), []);
+
+  // ─── Auto-resume after Gmail reconnect ──────────────────────────────────
+  // When the user kicks off a re-auth via "connect Gmail", we end the
+  // conversation so the OAuth browser flow isn't fighting auto-listen. Once
+  // OAuth completes, gmailStatus flips from 'disconnected' → 'connected'.
+  // Detect that transition and resume the conversation with a confirmation.
+  useEffect(() => safeEffect('useTytoLoop.gmailStatusWatcher', () => {
+    const prev = prevGmailStatusRef.current;
+    prevGmailStatusRef.current = gmailStatus;
+    // Only speak on the transition disconnected → connected (i.e. after a
+    // successful re-auth). Skip the initial 'unknown' → anything transition
+    // on app mount — that's just the auth state loading.
+    if (prev === 'disconnected' && gmailStatus === 'connected') {
+      conversationActiveRef.current = true;
+      tyto('Gmail connected. What would you like to do?', 'idle', undefined, { autoListen: true });
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [gmailStatus]);
+
+  // ─── Triage helpers ──────────────────────────────────────────────────────
+  // Truncate a subject to ~8 words for fast scanning.
+  const shortSubject = (subj: string): string => {
+    const cleaned = (subj || 'no subject').trim();
+    const words = cleaned.split(/\s+/);
+    if (words.length <= 8) return cleaned;
+    return words.slice(0, 8).join(' ') + '…';
+  };
+
+  // One triage line: "From <sender>. <short subject>."
+  const triageLine = (email: EmailSummary): string => {
+    const name = parseFromName(email.from);
+    return `From ${name}. ${shortSubject(email.subject)}.`;
+  };
+
+  // Multi-email overview — speak the count + top 3 sender/subject/snippet
+  // pairs in one breath. Used when entering triage so the user has the gist
+  // before they decide which to open. Faster than "next, next, next" through
+  // each in turn.
+  const buildInboxOverview = (emails: EmailSummary[], total?: number): string => {
+    if (emails.length === 0) return "You're all caught up.";
+    // Headline count is the true unread total; `emails` is just the slice we
+    // fetched for the readback, so its length under-reports a large inbox.
+    const count = total && total > emails.length ? total : emails.length;
+    const top = emails.slice(0, 3);
+    const intro = count === 1
+      ? '1 unread.'
+      : count > 3
+        ? `${count} unread. Top 3:`
+        : `${count} unread.`;
+    const lines = top.map((e, i) => {
+      const name = parseFromName(e.from);
+      const subj = shortSubject(e.subject);
+      // Trim snippet to ~14 words so the overview doesn't drag on.
+      const snippetRaw = (e.snippet ?? '').trim();
+      const snippetWords = snippetRaw.split(/\s+/).slice(0, 14).join(' ').replace(/[\s.]+$/, '');
+      const snippet = snippetWords ? `: "${snippetWords}…"` : '';
+      const lead = i === 0 ? `First, from ${name} about ${subj}${snippet}.` : `Then ${name} about ${subj}${snippet}.`;
+      return lead;
+    });
+    const tail = ' Say "open" for the first, "next" to skip, or "open the second" to jump.';
+    return `${intro} ${lines.join(' ')}${tail}`;
+  };
+
+  // Announce the email at currentEmailIdxRef as a single triage line,
+  // auto-listening for the next command.
+  const announceCurrentTriage = useCallback(() => {
+    const emails = lastEmailsRef.current;
+    const idx = currentEmailIdxRef.current;
+    const email = emails[idx];
+    if (!email) {
+      triagingRef.current = false;
+      const total = lastUnreadTotalRef.current;
+      const fetched = emails.length;
+      // Don't claim "that's all 5" when we only fetched 5 of 40 — that's the
+      // exact undercount we're fixing. Be honest about the loaded slice vs. the
+      // real total.
+      tyto(
+        total > fetched
+          ? `That's the last of the ${fetched} I pulled up — you have about ${total} unread in total. Say "read my emails" to refresh, or name a sender to narrow it down.`
+          : `That's all ${fetched}.`,
+      );
+      return;
+    }
+    tyto(triageLine(email), 'idle', undefined, { autoListen: true });
+  }, [tyto]);
 
   // ─── Read a single email by index ────────────────────────────────────────
   const readEmailAtIndex = useCallback(async (idx: number) => {
@@ -131,13 +360,16 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
       return;
     }
     currentEmailIdxRef.current = idx;
+    thinkingPulse();
     const { message } = await readEmailThread(emails[idx].threadId);
-    tyto(`Email ${idx + 1} of ${emails.length}. ${message}`);
+    // After a full read, stay in triage mode so "next"/"reply" still work.
+    tyto(message, 'idle', undefined, { autoListen: triagingRef.current });
   }, [readEmailThread, tyto]);
 
   // ─── Intent executor ─────────────────────────────────────────────────────
   const executeIntent = useCallback(
     async (intent: Intent) => {
+      track('intent_executed', { action: intent.action });
       switch (intent.action) {
         case 'repeat':
           if (lastResponseRef.current) {
@@ -149,61 +381,187 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
 
         case 'help':
           tyto(
-            "I can read your emails, compose and send emails. Just tell me what you need.",
+            "I can scan your inbox — try 'read my emails' to go through them, 'open it' to hear the full one, or 'reply saying' whatever you want. To compose, try 'send manu an email about Thursday'. I'll draft it and you can say 'send', 'edit', or 'cancel'. Say 'faster' or 'slower' for speech speed, 'change voice' to switch voices, or 'goodbye' when you're done.",
           );
           break;
 
+        case 'speak_faster': {
+          const { message } = await faster();
+          tyto(message);
+          break;
+        }
+
+        case 'speak_slower': {
+          const { message } = await slower();
+          tyto(message);
+          break;
+        }
+
+        case 'change_voice': {
+          const { message } = await cycleVoice();
+          tyto(message);
+          break;
+        }
+
         case 'read_emails': {
           const filter = intent.params.filter ?? 'unread';
-          const { message, emails } = await readEmails(filter);
+          thinkingPulse();
+          const { emails, total } = await readEmails(filter);
           lastEmailsRef.current = emails;
+          lastUnreadTotalRef.current = total;
           currentEmailIdxRef.current = 0;
-          tyto(message);
+          if (emails.length === 0) {
+            triagingRef.current = false;
+            tyto("You're all caught up.");
+            break;
+          }
+          // Enter triage mode and speak a quick overview of the top 3 so the
+          // user has the gist before deciding what to open.
+          triagingRef.current = true;
+          tyto(buildInboxOverview(emails, total), 'idle', undefined, { autoListen: true });
           break;
         }
 
         case 'compose_email': {
-          const prompt = startCompose({
+          // Haptic pulse instead of an interim speech utterance — the latter
+          // races with the readback and the recap sometimes never plays.
+          thinkingPulse();
+          const topicHint = [intent.params.subject, intent.params.body]
+            .filter(Boolean)
+            .join(' — ');
+          const prompt = await startCompose({
             to: intent.params.to,
-            subject: intent.params.subject,
-            body: intent.params.body,
+            topic: topicHint || undefined,
           });
-          tyto(prompt, 'idle');
+          tyto(prompt, 'idle', undefined, { autoListen: true });
           break;
         }
 
         case 'reply_email': {
+          // Every reply goes through the compose flow so the user hears the
+          // draft and confirms before sending (direct-send skipped the
+          // readback). When we can identify the email being replied to, we pass
+          // it as `replyTo` so the send THREADS (In-Reply-To + threadId + "Re:"
+          // subject) via replyToEmail(), instead of going out as a disconnected
+          // new message with an AI-invented subject.
           const from = intent.params.from ?? '';
           const body = intent.params.body ?? '';
-          if (!from) { tyto('Who do you want to reply to?', 'idle'); break; }
-          if (!body) { tyto(startCompose({ to: from }), 'idle'); break; }
-          tyto('Sending your reply…');
-          const { message } = await replyToLatest(from, body);
-          tyto(message);
+
+          // In triage mode, anaphoric references like "him/her/them/this"
+          // — or no recipient at all — mean "the email currently on screen".
+          // We already hold its EmailSummary, so reply straight into its thread.
+          const isAnaphor = /^(him|her|them|this|this one|that)$/i.test(from.trim());
+          if (triagingRef.current && (!from || isAnaphor)) {
+            const currentEmail = lastEmailsRef.current[currentEmailIdxRef.current];
+            if (!currentEmail) {
+              tyto("I don't have an email queued. Say 'read my emails' first.", 'idle', undefined, { autoListen: true });
+              break;
+            }
+            thinkingPulse();
+            const prompt = await startCompose({ replyTo: currentEmail, topic: body || undefined });
+            tyto(prompt, 'idle', undefined, { autoListen: true });
+            break;
+          }
+
+          if (!from) {
+            tyto('Who do you want to reply to?', 'idle', undefined, { autoListen: true });
+            break;
+          }
+
+          // Named reply outside triage ("reply to sarah saying ..."). Find the
+          // sender's most recent email so the reply threads into it; if there's
+          // no prior email from them, fall back to a fresh compose.
+          thinkingPulse();
+          const target = await findLatestFrom(from);
+          const prompt = target
+            ? await startCompose({ replyTo: target, topic: body || undefined })
+            : await startCompose({ to: from, topic: body || undefined });
+          tyto(prompt, 'idle', undefined, { autoListen: true });
           break;
         }
 
         case 'connect_gmail': {
-          if (gmailStatus === 'connected') {
-            tyto('Gmail is already connected.');
-          } else {
-            tyto('Opening Gmail connection. Come back when you are done.', 'idle', () => connectGmail());
-          }
+          // Always allow re-auth, even if status says 'connected' — tokens may
+          // be stale or revoked (the status flag isn't a guarantee of validity).
+          // End the conversation so auto-listen doesn't steal mic focus during
+          // the OAuth browser flow. We'll auto-resume when the status watcher
+          // sees the transition back to 'connected'.
+          tyto(
+            'Opening Gmail sign-in. Come back when you finish.',
+            'idle',
+            () => connectGmail(),
+            { endConversation: true, suppressHint: true },
+          );
           break;
         }
 
         case 'read_email': {
-          await readEmailAtIndex(parseInt(intent.params.index ?? '0', 10));
+          // Param shapes:
+          //   { latest: "true" } → fetch + read the most recent unread directly
+          //   { from: "name" }   → fetch + read the most recent from this sender
+          //   { index: "N" }     → read from the cached list at position N (full body)
+          //   {}                 → open the CURRENT triage email (full body)
+          if (intent.params.from || intent.params.latest === 'true') {
+            thinkingPulse();
+            const { message, email } = await readLatest({ from: intent.params.from });
+            if (email) {
+              lastEmailsRef.current = [email];
+              currentEmailIdxRef.current = 0;
+              triagingRef.current = true; // one-email "list" you can reply to
+            }
+            tyto(message, 'idle', undefined, { autoListen: true });
+          } else if (intent.params.index !== undefined) {
+            await readEmailAtIndex(parseInt(intent.params.index, 10));
+          } else {
+            // "open it" — read the CURRENT triage email in full
+            await readEmailAtIndex(currentEmailIdxRef.current);
+          }
           break;
         }
 
         case 'next_email': {
-          await readEmailAtIndex(currentEmailIdxRef.current + 1);
+          // In triage: announce the next sender+subject (no body) — fast scan.
+          // Outside triage: legacy behaviour, read the next email's full body.
+          if (triagingRef.current) {
+            currentEmailIdxRef.current += 1;
+            announceCurrentTriage();
+          } else {
+            await readEmailAtIndex(currentEmailIdxRef.current + 1);
+          }
           break;
         }
 
         case 'previous_email': {
-          await readEmailAtIndex(currentEmailIdxRef.current - 1);
+          if (triagingRef.current) {
+            if (currentEmailIdxRef.current <= 0) {
+              tyto('Already at the first.', 'idle', undefined, { autoListen: true });
+              break;
+            }
+            currentEmailIdxRef.current -= 1;
+            announceCurrentTriage();
+          } else {
+            await readEmailAtIndex(currentEmailIdxRef.current - 1);
+          }
+          break;
+        }
+
+        case 'exit':
+          // Close the conversation: speak a goodbye, then turn off auto-listen.
+          tyto("Talk soon.", 'idle', undefined, { endConversation: true });
+          break;
+
+        case 'restart_onboarding': {
+          // Speak a brief confirmation, then re-mount onboarding when the
+          // speech ends so the welcome line doesn't overlap with this one.
+          // restartOnboarding() clears SecureStore AND notifies App.tsx,
+          // which flips its `onboarded` state to false and re-renders into
+          // <OnboardingFlow>.
+          tyto(
+            "Starting the tour over.",
+            'idle',
+            () => { restartOnboarding(); },
+            { endConversation: true, suppressHint: true },
+          );
           break;
         }
 
@@ -212,23 +570,32 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
           tyto(intent.spoken_message);
       }
     },
-    [readEmails, replyToLatest, startCompose, connectGmail, gmailStatus, readEmailAtIndex, tyto],
+    [readEmails, replyToLatest, replyToEmail, findLatestFrom, startCompose, connectGmail, gmailStatus, readEmailAtIndex, announceCurrentTriage, readLatest, tyto, faster, slower, cycleVoice],
   );
 
   // ─── Compose flow helper ──────────────────────────────────────────────────
   const handleComposeStep = useCallback(
     async (text: string) => {
-      const result = advanceCompose(text);
-      if ('cancelled' in result) { cancelCompose(); tyto(result.prompt); return; }
+      const result = await advanceCompose(text);
+      if ('cancelled' in result) {
+        cancelCompose();
+        tyto(result.prompt);
+        return;
+      }
       if (result.done) {
-        tyto('Sending…');
-        const { message } = await sendNewEmail(result.to, result.subject, result.body);
+        // Reply → thread it (replyToEmail sets In-Reply-To + threadId + "Re:").
+        // Fresh compose → sendNewEmail. result.replyTo is non-null only for replies.
+        tyto(result.replyTo ? 'Sending your reply…' : 'Sending…');
+        const { message } = result.replyTo
+          ? await replyToEmail(result.replyTo, result.body)
+          : await sendNewEmail(result.to, result.subject, result.body, result.toLabel);
         tyto(message);
         return;
       }
-      tyto(result.prompt, 'idle');
+      // Stay in auto-listen mode for every compose step — no holds needed.
+      tyto(result.prompt, 'idle', undefined, { autoListen: true });
     },
-    [advanceCompose, cancelCompose, sendNewEmail, tyto],
+    [advanceCompose, cancelCompose, sendNewEmail, replyToEmail, tyto],
   );
 
   // ─── Text input path ──────────────────────────────────────────────────────
@@ -243,7 +610,8 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
 
       if (isComposing) { await handleComposeStep(text); return; }
 
-      speak('One moment…', { speed, voice: voiceId });
+      // Haptic instead of "One moment…" — same race risk with the response.
+      thinkingPulse();
 
       const intent = await parseIntent(text, {
         lastUserText: lastUserTextRef.current,
@@ -251,7 +619,7 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
       });
       await executeIntent(intent);
     },
-    [isComposing, handleComposeStep, executeIntent, speak, speed, voiceId],
+    [isComposing, handleComposeStep, executeIntent],
   );
 
   // ─── Audio input path ─────────────────────────────────────────────────────
@@ -262,8 +630,8 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
       setAppState('processing');
       setResponse('');
 
-      // Immediate spoken acknowledgment — user hears this before any network call.
-      speak('One moment…', { speed, voice: voiceId });
+      // Haptic instead of "One moment…" — same race risk with the response.
+      thinkingPulse();
 
       const result = await parseIntentFromAudio(base64, {
         lastUserText: lastUserTextRef.current,
@@ -279,89 +647,122 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
 
       await executeIntent(result);
     },
-    [isComposing, handleComposeStep, executeIntent, speak, speed, voiceId],
+    [isComposing, handleComposeStep, executeIntent],
   );
 
   // ─── STT callbacks ───────────────────────────────────────────────────────
   function handleSTTResult(text: string) {
+    // Clear auto-listen now that we have a result; the next prompt will re-arm it if needed.
+    autoListenRef.current = false;
+    stopSilenceWatchdog();
     handleTextInput(text);
   }
 
   function handleSTTError() {
-    processingRef.current = false;
-    setAppState('error');
-    tyto("Sorry, I didn't catch that.", 'idle');
-  }
-
-  // ─── Triple-tap send confirmation ─────────────────────────────────────────
-  function handleConfirmTap() {
-    // Synchronously reset so the next tap can register immediately
-    setAppState('idle');
-    appStateRef.current = 'idle';
-    processingRef.current = false;
-    recordingInitiatedRef.current = false;
-
-    if (confirmTapTimerRef.current) clearTimeout(confirmTapTimerRef.current);
-    confirmTapCountRef.current += 1;
-    const count = confirmTapCountRef.current;
-
-    if (count >= 3) {
-      confirmTapCountRef.current = 0;
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      handleComposeStep('send');
+    stopSilenceWatchdog();
+    // Grip-slip suppression: if the press was way too brief to have spoken anything,
+    // it was almost certainly an accidental release-and-regrip. Silently reset
+    // instead of saying "didn't catch that" every time.
+    const sinceStart = Date.now() - listenStartRef.current;
+    if (sinceStart < 500) {
+      processingRef.current = false;
+      autoListenRef.current = false;
+      setAppState('idle');
+      appStateRef.current = 'idle';
       return;
     }
-
-    // Escalating haptic — 1st tap medium, 2nd tap heavy
-    Haptics.impactAsync(count === 1 ? Haptics.ImpactFeedbackStyle.Medium : Haptics.ImpactFeedbackStyle.Heavy);
-
-    // Reset count if no third tap arrives within 3 seconds
-    confirmTapTimerRef.current = setTimeout(() => {
-      if (confirmTapCountRef.current > 0 && confirmTapCountRef.current < 3) {
-        confirmTapCountRef.current = 0;
-        tyto('Send not confirmed. Triple-tap to send.', 'idle');
-      }
-    }, 3000);
+    // In compose auto-listen mode, an empty/error result usually means silence —
+    // just stay in the flow without scolding the user. Re-prompt softly.
+    if (autoListenRef.current) {
+      processingRef.current = false;
+      autoListenRef.current = false;
+      setAppState('idle');
+      appStateRef.current = 'idle';
+      return;
+    }
+    track('error_occurred', { where: 'stt' });
+    processingRef.current = false;
+    setAppState('error');
+    tyto("I didn't catch that. Try again.", 'idle');
   }
 
-  // ─── Press handlers (push-to-talk) ────────────────────────────────────────
+  // ─── Press handlers ───────────────────────────────────────────────────────
+  // Behavior:
+  // - Tap on 'idle' (conversation not active): start the conversation — say
+  //   "Ready when you are" and auto-open the mic. After this, every Tyto
+  //   response re-opens the mic automatically (conversation mode).
+  // - Tap on 'speaking': interrupt Tyto, then re-open the mic if conversation
+  //   is still active, otherwise go idle.
+  // - Tap on 'listening' (auto): "I'm done — process now."
   const handlePressIn = useCallback(async () => {
-    pressStartRef.current = Date.now();
+    // Mark the physical touch so the trailing onPress (handleTap) de-dupes.
+    lastTouchAtRef.current = Date.now();
     const state = appStateRef.current;
 
     if (state === 'speaking') {
       stopSpeech();
       processingRef.current = false;
-      setAppState('idle');
+      if (conversationActiveRef.current) {
+        // Mid-conversation: re-open the mic immediately.
+        autoListenRef.current = true;
+        listenStartRef.current = Date.now();
+        setAppState('listening');
+        appStateRef.current = 'listening';
+        if (isSTTAvailable) startSTT();
+      } else {
+        autoListenRef.current = false;
+        setAppState('idle');
+        appStateRef.current = 'idle';
+      }
+      return;
+    }
+
+    if (state === 'listening' && autoListenRef.current) {
+      // Manual end of input during auto-listen.
+      stopSilenceWatchdog();
+      if (isSTTAvailable) stopSTT();
       return;
     }
 
     if (state !== 'idle' && state !== 'settings') return;
 
+    // First tap on idle starts the conversation.
+    if (!conversationActiveRef.current) {
+      conversationActiveRef.current = true;
+      // Fresh conversation — reset the per-session Sonnet budget so the
+      // user gets full quality on this conversation's drafts.
+      resetAiBudget();
+      tyto('Ready when you are.', 'idle', undefined, { autoListen: true });
+      return;
+    }
+
+    // Conversation is somehow active but state is idle — open the mic.
+    listenStartRef.current = Date.now();
+    autoListenRef.current = true;
     setAppState('listening');
     setTranscript('');
     setResponse('');
-
+    track('voice_command_started');
     if (isSTTAvailable) {
       startSTT();
     } else {
       recordingInitiatedRef.current = true;
       await startRecording();
     }
-  }, [isSTTAvailable, startSTT, startRecording, stopSpeech]);
+  }, [isSTTAvailable, startSTT, stopSTT, startRecording, stopSpeech, tyto]);
 
   const handlePressOut = useCallback(async () => {
+    // onPressOut lands immediately before onPress; refresh the touch timestamp
+    // so a long hold-to-talk (>1s) still de-dupes the trailing onPress.
+    lastTouchAtRef.current = Date.now();
     const state = appStateRef.current;
     if (state !== 'listening') return;
 
-    const pressDuration = Date.now() - pressStartRef.current;
-    const isTap = pressDuration < 400;
+    // Auto-listen mode handles its own end-of-input. Don't stop on release.
+    if (autoListenRef.current) return;
 
     if (isSTTAvailable) {
       stopSTT();
-      if (isTap && composeStepRef.current === 'confirm') {
-        handleConfirmTap();
-      }
       return;
     }
 
@@ -369,11 +770,6 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
     recordingInitiatedRef.current = false;
 
     const result = await stopRecording();
-
-    if (isTap && composeStepRef.current === 'confirm') {
-      handleConfirmTap();
-      return;
-    }
 
     if (!result || result.durationMs < 500) {
       setAppState('idle');
@@ -384,11 +780,110 @@ export function useTytoLoop(): TytoLoopState & TytoLoopActions {
     await handleAudioInput(result.base64);
   }, [isSTTAvailable, stopSTT, stopRecording, handleAudioInput]);
 
+  // VoiceOver-compatible tap. VoiceOver intercepts onPressIn/onPressOut and
+  // only fires onPress on its double-tap activation gesture. Without this,
+  // VoiceOver users could not advance Tyto at all — the bug Mike + Holger
+  // hit on AppleVis where they had to disable VoiceOver to use the app.
+  //
+  // Touch users fire onPressIn first; this de-dupes so onPress doesn't
+  // double-trigger. VoiceOver users go straight through.
+  const handleTap = useCallback(async () => {
+    // A physical touch in the last second means onPressIn/onPressOut already
+    // handled it; skip this onPress to avoid double-firing. VoiceOver's
+    // double-tap fires ONLY onPress (no pressIn/Out), so lastTouchAtRef stays
+    // stale there and VoiceOver users fall through correctly.
+    if (Date.now() - lastTouchAtRef.current < 1000) return;
+
+    const state = appStateRef.current;
+
+    // Interrupt mid-speech.
+    if (state === 'speaking') {
+      stopSpeech();
+      processingRef.current = false;
+      autoListenRef.current = false;
+      setAppState('idle');
+      appStateRef.current = 'idle';
+      return;
+    }
+
+    // End an active listen.
+    if (state === 'listening') {
+      stopSilenceWatchdog();
+      if (isSTTAvailable) stopSTT();
+      return;
+    }
+
+    // First tap starts the conversation. After that, auto-listen handles
+    // everything — VoiceOver users don't need to keep tapping.
+    if (!conversationActiveRef.current) {
+      conversationActiveRef.current = true;
+      resetAiBudget();
+      tyto('Ready when you are.', 'idle', undefined, { autoListen: true });
+      return;
+    }
+
+    // Conversation active but idle (e.g. silence watchdog ended STT, then
+    // Tyto finished a no-op response). Re-arm the mic.
+    if (state === 'idle' || state === 'settings') {
+      listenStartRef.current = Date.now();
+      autoListenRef.current = true;
+      setAppState('listening');
+      setTranscript('');
+      setResponse('');
+      if (isSTTAvailable) {
+        startSTT();
+        startSilenceWatchdog();
+      }
+    }
+  }, [isSTTAvailable, startSTT, stopSTT, stopSpeech, tyto]);
+
+  // Pump voiceAmplitudeRef so ParticleField reads amplitude every animation
+  // frame without triggering re-renders. Listening = real mic volume.
+  // Speaking/processing = synthetic signal until ElevenLabs metering is wired.
+  useEffect(() => safeEffect('useTytoLoop.sttVolumePump', () => {
+    // ── Listening: real microphone amplitude ──
+    if (appState === 'listening' && isSTTAvailable) {
+      const id = setInterval(() => {
+        voiceAmplitudeRef.current = sttVolumeRef.current;
+      }, 33);
+      return () => { clearInterval(id); voiceAmplitudeRef.current = 0; };
+    }
+
+    // ── Speaking: synthetic speech cadence (syllable pulses + breath gaps) ──
+    if (appState === 'speaking') {
+      const t0 = Date.now();
+      const id = setInterval(() => {
+        const t = (Date.now() - t0) / 1000;
+        const syllable = Math.abs(Math.sin(t * 2.5 + Math.sin(t * 0.7) * 1.5));
+        const breath   = Math.max(0, Math.sin(t * 1.1));
+        voiceAmplitudeRef.current = Math.min(1,
+          0.5 + 0.35 * syllable + 0.12 * Math.sin(t * 7.3) * breath,
+        );
+      }, 33);
+      return () => { clearInterval(id); voiceAmplitudeRef.current = 0; };
+    }
+
+    // ── Processing: gentle thinking pulse ──
+    if (appState === 'processing') {
+      const t0 = Date.now();
+      const id = setInterval(() => {
+        const t = (Date.now() - t0) / 1000;
+        voiceAmplitudeRef.current = 0.2 + 0.12 * Math.sin(t * 1.2);
+      }, 33);
+      return () => { clearInterval(id); voiceAmplitudeRef.current = 0; };
+    }
+
+    // ── Idle / other: zero ──
+    voiceAmplitudeRef.current = 0;
+  }), [appState, isSTTAvailable, sttVolumeRef]);
+
   return {
     appState,
     transcript,
     response,
+    voiceAmplitudeRef,
     handlePressIn,
     handlePressOut,
+    handleTap,
   };
 }

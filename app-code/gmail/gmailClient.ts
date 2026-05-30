@@ -1,5 +1,35 @@
 const BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
+export class GmailApiError extends Error {
+  status: number;
+  spoken: string;
+  constructor(status: number, body: string) {
+    super(`Gmail API ${status}: ${body}`);
+    this.status = status;
+    this.spoken = humanizeGmailError(status, body);
+  }
+}
+
+// Turn raw Gmail API errors into something safe to speak aloud.
+function humanizeGmailError(status: number, body: string): string {
+  const lower = body.toLowerCase();
+  if (status === 401) return "Your Gmail sign-in expired. Say 'connect Gmail' to reconnect.";
+  if (status === 403) {
+    if (lower.includes('gmail api has not been used') || lower.includes('disabled')) {
+      return "The Gmail API isn't enabled for this project. The developer needs to enable it.";
+    }
+    if (lower.includes('insufficient') || lower.includes('scope')) {
+      return "Tyto doesn't have permission to access your Gmail. Try reconnecting Gmail.";
+    }
+    return "Gmail blocked the request. The account or app may need approval.";
+  }
+  if (status === 429) return "Gmail is rate-limiting us. Try again in a moment.";
+  if (status >= 500) return "Gmail is having trouble right now. Try again shortly.";
+  if (status === 400) return "Gmail rejected the request as malformed.";
+  if (status === 404) return "Gmail couldn't find that.";
+  return `Gmail returned an error ${status}.`;
+}
+
 async function gmailFetch(
   path: string,
   accessToken: string,
@@ -15,7 +45,7 @@ async function gmailFetch(
   });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`Gmail API error ${res.status}: ${text}`);
+    throw new GmailApiError(res.status, text);
   }
   return res;
 }
@@ -126,14 +156,31 @@ function formatRelativeTime(dateStr: string): string {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
-function parseFromName(from: string): string {
+export function parseFromName(from: string): string {
   // "John Doe <john@example.com>" → "John Doe"
   const match = from.match(/^"?([^"<]+)"?\s*</);
   if (match) return match[1].trim();
   return from.replace(/<.*>/, '').trim() || from;
 }
 
+function parseEmailHeader(raw: string): { name: string; email: string } | null {
+  // "John Doe <john@example.com>" → { name: "John Doe", email: "john@example.com" }
+  // "john@example.com" → { name: "", email: "john@example.com" }
+  const angled = raw.match(/^"?([^"<]*)"?\s*<([^>]+)>/);
+  if (angled) return { name: angled[1].trim(), email: angled[2].trim().toLowerCase() };
+  const bare = raw.match(/([^\s,;]+@[^\s,;]+)/);
+  if (bare) return { name: '', email: bare[1].trim().toLowerCase() };
+  return null;
+}
+
 // ─── API calls ───────────────────────────────────────────────────────────────
+
+// The "unread" triage query: exclude every Gmail category that's almost always
+// noise for a voice-first user — promotions (newsletters), social
+// (LinkedIn/Twitter notifications), updates (receipts/shipping), and forums
+// (mailing-list chatter). Leaves only Primary-category mail. Shared by
+// listEmails + countUnread so the fetched list and the spoken count agree.
+const UNREAD_QUERY = 'is:unread -category:promotions -category:social -category:updates -category:forums';
 
 export async function listEmails(
   accessToken: string,
@@ -141,7 +188,7 @@ export async function listEmails(
   maxResults = 5,
 ): Promise<EmailSummary[]> {
   let query = '';
-  if (filter === 'unread') query = 'is:unread';
+  if (filter === 'unread') query = UNREAD_QUERY;
   else if (filter.startsWith('from:')) query = filter;
 
   const params = new URLSearchParams({
@@ -164,7 +211,7 @@ export async function listEmails(
     }),
   );
 
-  return details.map((msg: any) => {
+  const summaries: EmailSummary[] = details.map((msg: any) => {
     const headers = msg.payload?.headers ?? [];
     const isUnread = (msg.labelIds ?? []).includes('UNREAD');
     return {
@@ -177,6 +224,28 @@ export async function listEmails(
       isUnread,
     };
   });
+
+  // Drop relay/notification senders even if they slipped past the category
+  // filter — e.g. "Cedric via TestFlight" lives in Primary because Apple's
+  // domain isn't categorized.
+  return summaries.filter((s) => {
+    const parsed = parseEmailHeader(s.from);
+    if (!parsed) return true; // can't parse → keep, let downstream handle
+    return !isLikelySystemEmail(parsed.email, parsed.name);
+  });
+}
+
+// Estimated count of Primary-category unread mail (same query as listEmails'
+// 'unread'). Uses Gmail's resultSizeEstimate from a single maxResults=1 call —
+// no per-message detail fetches, so it's cheap. Lets us tell the user "you have
+// 40 unread" instead of "5" (we only fetch the top few for the readback).
+// Note: it's an estimate and doesn't subtract the JS system-sender filter, so
+// it can be off by a small amount — fine for a spoken "roughly this many".
+export async function countUnread(accessToken: string): Promise<number> {
+  const params = new URLSearchParams({ maxResults: '1', q: UNREAD_QUERY });
+  const res = await gmailFetch(`/messages?${params}`, accessToken);
+  const data = await res.json();
+  return typeof data.resultSizeEstimate === 'number' ? data.resultSizeEstimate : 0;
 }
 
 export async function getThread(
@@ -242,10 +311,117 @@ export async function sendEmail(
 
 // ─── Voice response builder ───────────────────────────────────────────────────
 
-export function buildReadEmailsResponse(emails: EmailSummary[]): string {
+// ─── Contact resolution ──────────────────────────────────────────────────────
+
+export interface GmailContact {
+  name: string;
+  email: string;
+}
+
+// Filter out relay / notification / automated senders that pretend to be a
+// real person (e.g. "Cedric Yansouni via TestFlight" <testflight_no_reply@…>).
+// Without this, the contact resolver matches the display name and returns the
+// no-reply address as if it were the actual person's email — and Tyto then
+// tries to send a real reply to Apple's no-reply mailbox.
+function isLikelySystemEmail(email: string, displayName: string): boolean {
+  const local = email.split('@')[0]?.toLowerCase() ?? '';
+  const domain = email.split('@')[1]?.toLowerCase() ?? '';
+  const name = displayName.toLowerCase();
+
+  // Local-part patterns common to automated senders
+  if (/^(noreply|no-reply|donotreply|do-not-reply|notification|notifications|alerts?|mailer|mailer-daemon|postmaster|automated|system|news|newsletter|hello|info|support)([._-]|$)/.test(local)) return true;
+  if (/_no_reply|_noreply|_donotreply|notifications?$|alerts?$/.test(local)) return true;
+
+  // Display-name "via X" pattern — TestFlight, LinkedIn, Twitter, Slack,
+  // GitHub, Quora, Medium, etc. all use this for relay notifications.
+  if (/\bvia\s+\w/.test(name)) return true;
+
+  // Notification subdomains
+  if (/^(email|notifications?|alerts?|mailer|noreply|no-reply)\./.test(domain)) return true;
+
+  return false;
+}
+
+// Search recent messages for any whose From/To contains the given name.
+// Returns up to `max` raw message metadata. Uses Gmail's `q` parameter
+// which does substring + header search.
+async function searchMessages(
+  accessToken: string,
+  query: string,
+  max = 20,
+): Promise<{ id: string }[]> {
+  const params = new URLSearchParams({ maxResults: String(max), q: query });
+  const res = await gmailFetch(`/messages?${params}`, accessToken);
+  const data = await res.json();
+  return data.messages ?? [];
+}
+
+// Resolve a name like "emmanuel" to all distinct contacts in the user's recent
+// email history matching it. Uses Gmail's `q` search across From and To.
+// Returns: { name, email } unique per email address.
+export async function resolveContact(
+  accessToken: string,
+  name: string,
+): Promise<GmailContact[]> {
+  const cleaned = name.trim();
+  if (!cleaned) return [];
+  // Gmail's search is case-insensitive and matches substrings in From/To.
+  const query = `from:${cleaned} OR to:${cleaned}`;
+  const messages = await searchMessages(accessToken, query, 20);
+  if (messages.length === 0) return [];
+
+  const detailHeaders = ['From', 'To'];
+  const headerQuery = detailHeaders.map((h) => `metadataHeaders=${h}`).join('&');
+
+  const contacts = new Map<string, GmailContact>();
+  await Promise.all(
+    messages.map(async (m) => {
+      try {
+        const res = await gmailFetch(
+          `/messages/${m.id}?format=metadata&${headerQuery}`,
+          accessToken,
+        );
+        const data = await res.json();
+        const headers: { name: string; value: string }[] = data.payload?.headers ?? [];
+        for (const h of headers) {
+          if (h.name.toLowerCase() !== 'from' && h.name.toLowerCase() !== 'to') continue;
+          // To: can have multiple addresses
+          for (const part of h.value.split(/[,;]/)) {
+            const parsed = parseEmailHeader(part);
+            if (!parsed) continue;
+            // Skip relay / notification senders that fake a real person's name.
+            if (isLikelySystemEmail(parsed.email, parsed.name)) continue;
+            // Filter to those whose name OR email local-part matches the query.
+            const localPart = parsed.email.split('@')[0];
+            const lowerName = parsed.name.toLowerCase();
+            const lowerQuery = cleaned.toLowerCase();
+            if (lowerName.includes(lowerQuery) || localPart.includes(lowerQuery)) {
+              if (!contacts.has(parsed.email)) {
+                contacts.set(parsed.email, {
+                  name: parsed.name || parseFromName(part),
+                  email: parsed.email,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // Skip messages we can't fetch; resolution is best-effort.
+      }
+    }),
+  );
+
+  return Array.from(contacts.values());
+}
+
+// ─── Voice response builder ───────────────────────────────────────────────────
+
+export function buildReadEmailsResponse(emails: EmailSummary[], totalUnread?: number): string {
   if (emails.length === 0) return "You're all caught up — no unread emails.";
 
-  const count = emails.length;
+  // Prefer the true unread total when supplied — the emails array is capped at
+  // the few we fetch for the readback, so its length under-reports the inbox.
+  const count = totalUnread && totalUnread > emails.length ? totalUnread : emails.length;
   const summary = emails
     .slice(0, 3)
     .map((e, i) => {

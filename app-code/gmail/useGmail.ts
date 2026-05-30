@@ -2,17 +2,45 @@ import { useCallback } from 'react';
 import { getValidAccessToken } from '../auth/googleAuth';
 import {
   listEmails,
+  countUnread,
   getThread,
   sendEmail,
   buildReadEmailsResponse,
+  GmailApiError,
   EmailSummary,
 } from './gmailClient';
+import { summarizeEmail } from '../ai/intentParser';
 
 export interface GmailActions {
-  readEmails: (filter?: string) => Promise<{ message: string; emails: EmailSummary[] }>;
+  readEmails: (filter?: string) => Promise<{ message: string; emails: EmailSummary[]; total: number }>;
   readEmailThread: (threadId: string) => Promise<{ message: string }>;
-  sendNewEmail: (to: string, subject: string, body: string) => Promise<{ message: string }>;
+  readLatest: (opts?: { from?: string }) => Promise<{ message: string; email?: EmailSummary }>;
+  sendNewEmail: (to: string, subject: string, body: string, label?: string) => Promise<{ message: string }>;
   replyToLatest: (from: string, body: string) => Promise<{ message: string }>;
+  // Reply to a known email directly via its cached metadata. Used by triage
+  // mode — no need to re-search by name when we already have the thread.
+  replyToEmail: (email: EmailSummary, body: string) => Promise<{ message: string }>;
+  // Find the most recent email from a sender WITHOUT reading/summarizing it.
+  // Used to give the "reply to <name>" path (outside triage) a real thread to
+  // reply into, so the reply threads instead of going out as a new message.
+  findLatestFrom: (from: string) => Promise<EmailSummary | null>;
+}
+
+// Convert any thrown error to a user-facing spoken message. These are HANDLED
+// errors — the caller speaks the returned string — so they must NOT route to
+// recordError(): that flips the app into the full-screen, unlabeled crash
+// diagnostic, which has no VoiceOver labels or TTS and strands a blind user on
+// a routine event like a 401 token expiry (which fires every session once the
+// access token ages out). The ErrorBoundary is reserved for genuinely uncaught
+// or fatal errors, not API responses we already handle gracefully.
+function speakableError(label: string, err: unknown): string {
+  if (err instanceof GmailApiError) {
+    console.warn(`[gmail] ${label}: ${err.message}`);
+    return err.spoken;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  console.warn(`[gmail] ${label}: ${msg}`);
+  return `Something went wrong. ${msg}`;
 }
 
 export function useGmail(): GmailActions {
@@ -22,17 +50,20 @@ export function useGmail(): GmailActions {
       return {
         message: "Your Gmail isn't connected yet. Say 'connect Gmail' to get started.",
         emails: [],
+        total: 0,
       };
     }
-
     try {
       const emails = await listEmails(token, filter);
-      return { message: buildReadEmailsResponse(emails), emails };
-    } catch {
-      return {
-        message: "I couldn't reach your Gmail. Check your connection and try again.",
-        emails: [],
-      };
+      // True unread total — the fetched list is capped for speed, so without
+      // this we'd tell the user "5 unread" when they have 40. Floor at the
+      // fetched length so we never under-report what we're about to read.
+      const total = filter === 'unread'
+        ? Math.max(await countUnread(token), emails.length)
+        : emails.length;
+      return { message: buildReadEmailsResponse(emails, total), emails, total };
+    } catch (e) {
+      return { message: speakableError('useGmail.readEmails', e), emails: [], total: 0 };
     }
   }, []);
 
@@ -45,28 +76,91 @@ export function useGmail(): GmailActions {
       const thread = await getThread(token, threadId);
       const latest = thread.messages[thread.messages.length - 1];
       const from = latest.from.replace(/<.*>/, '').trim() || latest.from;
-      const body = latest.body.length > 500
-        ? latest.body.slice(0, 500) + '…'
-        : latest.body;
+      const rawBody = latest.body || '';
+      if (!rawBody) {
+        return { message: `From ${from}, subject "${latest.subject}". This email has no readable text.` };
+      }
+      // Haiku summary if substantial; verbatim for short/transactional emails.
+      const summary = await summarizeEmail(latest.subject, rawBody);
       return {
-        message: `From ${from}. ${body || 'This email has no readable text.'}`,
+        message: `From ${from}, subject "${latest.subject}". ${summary}`,
       };
-    } catch {
-      return { message: "I couldn't load that email. Please try again." };
+    } catch (e) {
+      return { message: speakableError('useGmail.readEmailThread', e) };
     }
   }, []);
 
-  const sendNewEmail = useCallback(async (to: string, subject: string, body: string) => {
+  // Fetch the single most recent email matching opts and read its summarized body.
+  // - opts.from: only emails from that name
+  // - default: most recent unread (promotions skipped via listEmails)
+  const readLatest = useCallback(async (opts?: { from?: string }) => {
     const token = await getValidAccessToken();
     if (!token) {
       return { message: "Gmail isn't connected. Say 'connect Gmail' first." };
     }
+    try {
+      const filter = opts?.from ? `from:${opts.from}` : 'unread';
+      const emails = await listEmails(token, filter, 1);
+      if (!emails.length) {
+        return {
+          message: opts?.from
+            ? `I couldn't find a recent email from ${opts.from}.`
+            : "You're all caught up — no unread emails.",
+        };
+      }
+      const top = emails[0];
+      const thread = await getThread(token, top.threadId);
+      const latest = thread.messages[thread.messages.length - 1];
+      const from = latest.from.replace(/<.*>/, '').trim() || latest.from;
+      const rawBody = latest.body || '';
+      const summary = rawBody
+        ? await summarizeEmail(latest.subject, rawBody)
+        : 'No readable text.';
+      return {
+        message: `From ${from}, subject "${latest.subject}". ${summary}`,
+        email: top,
+      };
+    } catch (e) {
+      return { message: speakableError('useGmail.readLatest', e) };
+    }
+  }, []);
 
+  const sendNewEmail = useCallback(async (to: string, subject: string, body: string, label?: string) => {
+    const token = await getValidAccessToken();
+    if (!token) {
+      return { message: "Gmail isn't connected. Say 'connect Gmail' first." };
+    }
     try {
       await sendEmail(token, { to, subject, body });
-      return { message: `Done — email sent to ${to}.` };
-    } catch {
-      return { message: "I couldn't send that email. Please try again." };
+      return { message: `Done — sent to ${label || to}.` };
+    } catch (e) {
+      return { message: speakableError('useGmail.sendNewEmail', e) };
+    }
+  }, []);
+
+  // Reply directly to an email we already have the metadata for (triage mode).
+  // Avoids the listEmails + getThread roundtrip that replyToLatest does.
+  const replyToEmail = useCallback(async (email: EmailSummary, body: string) => {
+    const token = await getValidAccessToken();
+    if (!token) {
+      return { message: "Gmail isn't connected. Say 'connect Gmail' first." };
+    }
+    try {
+      // The thread fetch is still needed to get the latest message-id for In-Reply-To,
+      // but we skip the listEmails search.
+      const thread = await getThread(token, email.threadId);
+      const latest = thread.messages[thread.messages.length - 1];
+      await sendEmail(token, {
+        to: latest.from,
+        subject: latest.subject.startsWith('Re:') ? latest.subject : `Re: ${latest.subject}`,
+        body,
+        replyToMessageId: latest.id,
+        threadId: thread.id,
+      });
+      const name = latest.from.replace(/<.*>/, '').trim() || latest.from;
+      return { message: `Reply sent to ${name}.` };
+    } catch (e) {
+      return { message: speakableError('useGmail.replyToEmail', e) };
     }
   }, []);
 
@@ -75,17 +169,13 @@ export function useGmail(): GmailActions {
     if (!token) {
       return { message: "Gmail isn't connected. Say 'connect Gmail' first." };
     }
-
     try {
-      // Find the most recent email from this person
       const emails = await listEmails(token, `from:${from}`, 1);
       if (!emails.length) {
         return { message: `I couldn't find a recent email from ${from}.` };
       }
-
       const thread = await getThread(token, emails[0].threadId);
       const latest = thread.messages[thread.messages.length - 1];
-
       await sendEmail(token, {
         to: latest.from,
         subject: `Re: ${latest.subject}`,
@@ -93,13 +183,24 @@ export function useGmail(): GmailActions {
         replyToMessageId: latest.id,
         threadId: thread.id,
       });
-
       const name = latest.from.replace(/<.*>/, '').trim() || from;
       return { message: `Reply sent to ${name}.` };
-    } catch {
-      return { message: "I couldn't send that reply. Please try again." };
+    } catch (e) {
+      return { message: speakableError('useGmail.replyToLatest', e) };
     }
   }, []);
 
-  return { readEmails, readEmailThread, sendNewEmail, replyToLatest };
+  const findLatestFrom = useCallback(async (from: string): Promise<EmailSummary | null> => {
+    const token = await getValidAccessToken();
+    if (!token) return null;
+    try {
+      const emails = await listEmails(token, `from:${from}`, 1);
+      return emails[0] ?? null;
+    } catch (e) {
+      console.warn(`[gmail] findLatestFrom: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
+  }, []);
+
+  return { readEmails, readEmailThread, readLatest, sendNewEmail, replyToLatest, replyToEmail, findLatestFrom };
 }
