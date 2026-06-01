@@ -169,12 +169,27 @@ export async function loadTokens(): Promise<GoogleTokens | null> {
   };
 }
 
+// Fires whenever stored tokens are cleared — most importantly when
+// getValidAccessToken hits a dead grant (revoked / no refresh token) and
+// re-auth is genuinely required. Lets useGoogleAuth flip gmailStatus to
+// 'disconnected' the instant it happens so the app self-heals into a reconnect,
+// instead of believing it's still connected until the next cold launch (the
+// "it says connect Gmail but I'm already connected" trap). NOT fired on
+// transient refresh failures — those keep the tokens, so there's nothing to heal.
+type TokensClearedListener = () => void;
+const tokensClearedListeners = new Set<TokensClearedListener>();
+export function subscribeToTokensCleared(cb: TokensClearedListener): () => void {
+  tokensClearedListeners.add(cb);
+  return () => { tokensClearedListeners.delete(cb); };
+}
+
 export async function clearTokens(): Promise<void> {
   await Promise.all([
     SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY),
     SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY),
     SecureStore.deleteItemAsync(EXPIRY_KEY),
   ]);
+  tokensClearedListeners.forEach((l) => { try { l(); } catch {} });
 }
 
 // Coalesce concurrent refreshes into a single network call. Several Gmail

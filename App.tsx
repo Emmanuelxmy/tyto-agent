@@ -13,38 +13,59 @@ import {
   Outfit_600SemiBold,
 } from '@expo-google-fonts/outfit';
 import * as Haptics from 'expo-haptics';
-import { Session } from '@supabase/supabase-js';
-import { supabase } from './app-code/lib/supabase';
 import ParticleField from './app-code/ui/ParticleField';
 import StatusLayer from './app-code/ui/StatusLayer';
-import AuthScreen from './app-code/ui/AuthScreen';
 import { COLORS } from './app-code/design/tokens';
 import { useTytoLoop } from './app-code/voice/useIrisLoop';
-import OnboardingFlow, { hasOnboarded } from './app-code/ui/OnboardingFlow';
+import { useGoogleAuth } from './app-code/auth/useGoogleAuth';
+import OnboardingFlow, { hasOnboarded, subscribeToRestartOnboarding } from './app-code/ui/OnboardingFlow';
+import { initAnalytics, track } from './app-code/analytics/analytics';
+import { ErrorBoundary, recordError, safeEffect } from './app-code/ui/ErrorBoundary';
 
+// DIAGNOSTIC: capture any unhandled JS error before RCTExceptionsManager
+// promotes it to a native fatal abort. Routes it through ErrorBoundary so
+// the screen shows the error instead of the app dying. Remove once the
+// build-15 launch crash is diagnosed.
+type RNErrorUtilsShape = { setGlobalHandler?: (h: (e: Error, isFatal: boolean) => void) => void };
+const RNErrorUtils = (globalThis as unknown as { ErrorUtils?: RNErrorUtilsShape }).ErrorUtils;
+RNErrorUtils?.setGlobalHandler?.((error) => {
+  recordError(error);
+});
+
+initAnalytics();
+
+// Heavier haptics across all state transitions so the user can feel the app
+// breathing without looking. Listening + speaking get the strongest pulses
+// since those are the moments that matter most (mic open / Tyto responding).
 const HAPTIC_MAP: Partial<Record<import('./app-code/design/tokens').AppState, () => void>> = {
-  idle:       () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
-  listening:  () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
-  processing: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
+  idle:       () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
+  listening:  () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy),
+  processing: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
   speaking:   () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
   error:      () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
 };
 
-function MainApp() {
+interface MainAppProps {
+  suppressOpeningGreeting?: boolean;
+}
+
+function MainApp({ suppressOpeningGreeting }: MainAppProps) {
   const { width, height } = useWindowDimensions();
   const prevStateRef = useRef('idle');
 
-  useEffect(() => {
+  useEffect(() => safeEffect('MainApp.setAudioMode', () => {
     setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false });
-  }, []);
+  }), []);
 
   const {
     appState,
     transcript,
     response,
+    voiceAmplitudeRef,
     handlePressIn,
     handlePressOut,
-  } = useTytoLoop();
+    handleTap,
+  } = useTytoLoop({ suppressOpeningGreeting });
 
   useEffect(() => {
     if (appState !== prevStateRef.current) {
@@ -59,13 +80,19 @@ function MainApp() {
         style={StyleSheet.absoluteFill}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
+        // VoiceOver swallows onPressIn/onPressOut entirely — its double-tap
+        // activation gesture only fires onPress. We route VoiceOver-style taps
+        // through handleTap so blind users can actually start / interrupt /
+        // resume conversations. handleTap short-circuits if a touch gesture
+        // just fired (i.e. it's a sighted user, not VoiceOver double-tap).
+        onPress={handleTap}
         accessible
         accessibilityRole="button"
-        accessibilityLabel="Tyto voice interface"
-        accessibilityHint="Double tap and hold to start recording your message. Release when done. Double tap to interrupt."
+        accessibilityLabel="Tyto"
+        accessibilityHint="Double-tap to start or interrupt the conversation."
         accessibilityState={{ busy: appState === 'processing' || appState === 'listening' }}
       >
-        <ParticleField state={appState} width={width} height={height} />
+        <ParticleField state={appState} width={width} height={height} voiceAmplitudeRef={voiceAmplitudeRef} />
         <StatusLayer state={appState} transcript={transcript} response={response} />
         <StatusBar style="light" hidden />
       </Pressable>
@@ -73,39 +100,60 @@ function MainApp() {
   );
 }
 
-export default function App() {
-  const [session, setSession] = useState<Session | null | undefined>(undefined);
+function AppInner() {
   const [onboarded, setOnboarded] = useState<boolean | undefined>(undefined);
+  // Set true once we transition out of onboarding so MainApp's first render
+  // doesn't double up Tyto's greeting on top of the closing line.
+  const [justOnboarded, setJustOnboarded] = useState(false);
   const [fontsLoaded] = useFonts({ Outfit_400Regular, Outfit_600SemiBold });
+  const { status: gmailStatus } = useGoogleAuth();
 
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, s) => setSession(s));
-    return () => subscription.unsubscribe();
-  }, []);
-
-  useEffect(() => {
+  useEffect(() => safeEffect('AppInner.boot', () => {
     hasOnboarded().then(setOnboarded);
-  }, []);
+    track('app_opened');
+  }), []);
 
-  if (!fontsLoaded || session === undefined || onboarded === undefined) {
+  // Listen for "restart onboarding" from anywhere in the tree — flips
+  // onboarded back to false so OnboardingFlow re-mounts immediately.
+  useEffect(() => safeEffect('AppInner.restartListener', () => {
+    return subscribeToRestartOnboarding(() => {
+      setJustOnboarded(false);
+      setOnboarded(false);
+    });
+  }), []);
+
+  if (!fontsLoaded || onboarded === undefined || gmailStatus === 'unknown') {
     return <View style={styles.root} />;
   }
 
-  if (!onboarded) {
+  // Identity is Google. If they finished onboarding but tokens were cleared
+  // (expired/revoked grant), re-enter onboarding straight at the Google step to
+  // reconnect — no need to replay the whole welcome tour. A brand-new user
+  // (never onboarded) still gets the full flow from the top.
+  const needsOnboarding = !onboarded || gmailStatus !== 'connected';
+  const reconnectOnly = onboarded === true && gmailStatus !== 'connected';
+
+  if (needsOnboarding) {
     return (
       <OnboardingFlow
-        onComplete={() => setOnboarded(true)}
-        renderAuth={(onDone) => <AuthScreen isFirstTime onDone={onDone} />}
+        startStep={reconnectOnly ? 'step_3_google_pre' : undefined}
+        onComplete={() => {
+          setJustOnboarded(true);
+          setOnboarded(true);
+        }}
       />
     );
   }
 
-  if (!session) {
-    return <AuthScreen />;
-  }
+  return <MainApp suppressOpeningGreeting={justOnboarded} />;
+}
 
-  return <MainApp />;
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppInner />
+    </ErrorBoundary>
+  );
 }
 
 const styles = StyleSheet.create({
