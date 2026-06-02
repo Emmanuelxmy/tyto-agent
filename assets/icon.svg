@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Background -->
+  <rect width="1024" height="1024" fill="#0a0a0c"/>
+
+  <!-- Soundwave arcs — sit behind the owl -->
+  <g fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="22">
+    <path d="M 248 388 Q 188 512 248 636" opacity="0.55"/>
+    <path d="M 776 388 Q 836 512 776 636" opacity="0.55"/>
+    <path d="M 168 332 Q  92 512 168 692" opacity="0.28"/>
+    <path d="M 856 332 Q 932 512 856 692" opacity="0.28"/>
+    <path d="M  92 280 Q   8 512  92 744" opacity="0.12"/>
+    <path d="M 932 280 Q1016 512 932 744" opacity="0.12"/>
+  </g>
+
+  <!-- Barn owl facial disc — heart shaped, single closed stroke -->
+  <g fill="none" stroke="#ffffff" stroke-width="30" stroke-linejoin="miter" stroke-miterlimit="4" stroke-linecap="round">
+    <path d="
+      M 512 800
+      C 392 798, 292 692, 292 548
+      C 292 432, 326 332, 376 290
+      L 408 268
+      L 432 304
+      C 460 344, 488 360, 512 360
+      C 536 360, 564 344, 592 304
+      L 616 268
+      L 648 290
+      C 698 332, 732 432, 732 548
+      C 732 692, 632 798, 512 800 Z
+    "/>
+  </g>
+
+  <!-- Beak — small filled triangle -->
+  <path d="M 498 612 L 526 612 L 512 648 Z" fill="#ffffff"/>
+
+  <!-- Eyes — solid filled discs -->
+  <g fill="#ffffff">
+    <circle cx="428" cy="522" r="38"/>
+    <circle cx="596" cy="522" r="38"/>
+  </g>
+</svg>

@@ -216,13 +216,25 @@ function OrbCanvas() {
 // ── WaitlistForm component ────────────────────────────────────────────────
 function WaitlistForm() {
   const [email, setEmail] = useState('');
-  const [status, setStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'loading' | 'done' | 'confirmed' | 'error'>('idle');
   const [invalid, setInvalid] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const confirmRef = useRef<HTMLDivElement>(null);
 
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+  // Detect magic-link implicit flow: Supabase appends #access_token=… to the
+  // redirect URL. The server-side route.ts never sees the hash, so we catch it
+  // here on the client and flip to the confirmed state.
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (hash.includes('access_token=')) {
+      setStatus('confirmed');
+      // Remove the token from the URL bar without a page reload
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -257,8 +269,23 @@ function WaitlistForm() {
 
   // Move focus to confirmation when it renders (screen-reader friendly)
   useEffect(() => {
-    if (status === 'done') confirmRef.current?.focus();
+    if (status === 'done' || status === 'confirmed') confirmRef.current?.focus();
   }, [status]);
+
+  if (status === 'confirmed') {
+    return (
+      <div
+        ref={confirmRef}
+        className="confirm"
+        id="confirm"
+        role="status"
+        aria-live="polite"
+        tabIndex={-1}
+      >
+        Your spot is confirmed. We&apos;ll reach out when Tyto launches.
+      </div>
+    );
+  }
 
   if (status === 'done') {
     return (
@@ -270,7 +297,7 @@ function WaitlistForm() {
         aria-live="polite"
         tabIndex={-1}
       >
-        Check your inbox — tap the link to confirm.
+        Check your inbox — tap the link to confirm your spot.
       </div>
     );
   }

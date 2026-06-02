@@ -175,7 +175,7 @@ const styles = StyleSheet.create({
   },
   wordmark: {
     ...TEXT_STYLES.hero,
-    color:         COLORS.cyan,
+    color:         COLORS.accent,
     letterSpacing: 8,
     textAlign:     'center',
     marginBottom:  4,
@@ -201,7 +201,7 @@ const styles = StyleSheet.create({
   },
   modeTabActive: {
     borderBottomWidth: 1,
-    borderBottomColor: COLORS.cyan,
+    borderBottomColor: COLORS.accent,
   },
   modeTabText: {
     fontFamily:    TYPOGRAPHY.regular,
@@ -210,7 +210,7 @@ const styles = StyleSheet.create({
     color:         COLORS.textDim,
   },
   modeTabTextActive: {
-    color: COLORS.cyan,
+    color: COLORS.accent,
   },
   fields: {
     gap: SPACING.md,
@@ -236,8 +236,8 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.canvasHigh,
   },
   underlineFocus: {
-    backgroundColor: COLORS.cyan,
-    shadowColor:     COLORS.cyan,
+    backgroundColor: COLORS.accent,
+    shadowColor:     COLORS.accent,
     shadowOffset:    { width: 0, height: 0 },
     shadowOpacity:   0.6,
     shadowRadius:    4,
@@ -257,7 +257,7 @@ const styles = StyleSheet.create({
     minHeight:       44,
   },
   ctaReady: {
-    borderColor: COLORS.cyan,
+    borderColor: COLORS.accent,
   },
   ctaPressed: {
     opacity: 0.7,
@@ -269,8 +269,8 @@ const styles = StyleSheet.create({
     color:         COLORS.textDim,
   },
   ctaTextReady: {
-    color:            COLORS.cyan,
-    textShadowColor:  `${COLORS.cyan}40`,
+    color:            COLORS.accent,
+    textShadowColor:  `${COLORS.accent}40`,
     textShadowOffset: { width: 0, height: 0 },
     textShadowRadius: 8,
   },

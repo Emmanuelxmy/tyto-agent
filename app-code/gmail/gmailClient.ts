@@ -96,22 +96,83 @@ function decodeBase64Url(str: string): string {
   }
 }
 
+// Recursively find the first part anywhere in the MIME tree matching the
+// given mimeType. Lets us prefer text/plain across nested multipart structures
+// (Apple Mail / Outlook often nest a plain alternative deeper than text/html).
+function findPart(payload: any, mimeType: string): any | null {
+  if (payload?.mimeType === mimeType && payload?.body?.data) return payload;
+  if (Array.isArray(payload?.parts)) {
+    for (const part of payload.parts) {
+      const found = findPart(part, mimeType);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 function extractBody(payload: any): string {
+  // 1. Always prefer text/plain anywhere in the tree.
+  const plain = findPart(payload, 'text/plain');
+  if (plain) return decodeBase64Url(plain.body.data);
+
+  // 2. Fall back to text/html, stripped to readable text. Many senders
+  //    (especially Apple Mail) only include text/html in replies — without
+  //    stripping, TTS reads raw <html> tags + &nbsp; entities out loud.
+  const html = findPart(payload, 'text/html');
+  if (html) return stripHtml(decodeBase64Url(html.body.data));
+
+  // 3. Last resort: any payload body at the top level (singlepart message).
   if (payload?.body?.data) {
-    return decodeBase64Url(payload.body.data);
+    const raw = decodeBase64Url(payload.body.data);
+    // If the singlepart body looks HTML-ish, strip it.
+    return /<\/?[a-z][\s\S]*?>/i.test(raw) ? stripHtml(raw) : raw;
   }
-  if (payload?.parts) {
-    for (const part of payload.parts) {
-      if (part.mimeType === 'text/plain' && part.body?.data) {
-        return decodeBase64Url(part.body.data);
-      }
-    }
-    for (const part of payload.parts) {
-      const nested = extractBody(part);
-      if (nested) return nested;
-    }
-  }
+
   return '';
+}
+
+// Convert HTML to readable plain text for TTS. Removes tags and common
+// entities while preserving paragraph + line breaks so the speech has
+// natural pauses.
+function stripHtml(html: string): string {
+  let s = html;
+  // Drop non-content blocks entirely
+  s = s.replace(/<script[\s\S]*?<\/script>/gi, '');
+  s = s.replace(/<style[\s\S]*?<\/style>/gi, '');
+  s = s.replace(/<head[\s\S]*?<\/head>/gi, '');
+  s = s.replace(/<!--[\s\S]*?-->/g, '');
+  // Block-level → newlines so the cleaned text reads with natural pauses
+  s = s.replace(/<br\s*\/?>/gi, '\n');
+  s = s.replace(/<\/(p|div|li|tr|h[1-6]|blockquote)>/gi, '\n');
+  s = s.replace(/<(p|div|li|tr|h[1-6]|blockquote)[^>]*>/gi, '\n');
+  // Strip remaining tags
+  s = s.replace(/<[^>]+>/g, '');
+  // Decode the most common HTML entities
+  s = s
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#39;/gi, "'")
+    .replace(/&hellip;/gi, '…')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&copy;/gi, '©')
+    .replace(/&reg;/gi, '®')
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = parseInt(n, 10);
+      return Number.isFinite(code) ? String.fromCharCode(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCharCode(code) : '';
+    })
+    // Strip anything else that looks like a named entity we missed
+    .replace(/&[a-z]+;/gi, '');
+  // Collapse whitespace runs but preserve paragraph breaks
+  s = s.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n');
+  return s.trim();
 }
 
 function cleanEmailBody(raw: string): string {

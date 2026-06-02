@@ -30,7 +30,11 @@ export function useAudioRecorder() {
       const durationMs = Date.now() - startTimeRef.current;
       await recorder.stop();
 
-      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false });
+      // Match useSpeech's PLAYBACK_MODE — duck others so any subsequent Tyto
+      // speech plays at full media volume and lowers VoiceOver. Without
+      // interruptionMode here, returning from a recording would leave the
+      // session in the default category and Tyto would speak quietly again.
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false, interruptionMode: 'duckOthers' });
 
       const uri = recorder.uri;
       if (!uri) return null;
@@ -41,7 +45,11 @@ export function useAudioRecorder() {
 
       return { base64, durationMs };
     } catch {
-      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false });
+      // Match useSpeech's PLAYBACK_MODE — duck others so any subsequent Tyto
+      // speech plays at full media volume and lowers VoiceOver. Without
+      // interruptionMode here, returning from a recording would leave the
+      // session in the default category and Tyto would speak quietly again.
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false, interruptionMode: 'duckOthers' });
       return null;
     }
   }, [recorder]);

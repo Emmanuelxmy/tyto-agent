@@ -10,36 +10,43 @@ export type AppState =
   | 'auth';
 
 // ─── Colors ───────────────────────────────────────────────────────────────────
+// Warm earth-tone palette — matte, not neon.
 export const COLORS = {
-  canvas:     '#0A0A0F',
-  canvasMid:  '#12121A',
-  canvasHigh: '#1C1C28',
+  canvas:     '#14110C',   // warm near-black (brown undertone)
+  canvasMid:  '#1A1612',   // surface
+  canvasHigh: '#2A231C',   // raised
 
-  cyan:       '#00F5FF',
-  cyanDim:    '#00C8D4',
-  amber:      '#FFB340',   // processing / AI — design system
-  amberDim:   '#CC8E30',
-  emerald:    '#00FF88',
-  emeraldDim: '#00CC6A',
-  violet:     '#7B2FFF',   // settings rings / accent
-  violetDim:  '#5A1FCC',
-  error:      '#FF3B6B',
+  // Earth tones — warm analogue of the original neon set
+  listening:    '#E8AF73',   // saturated terracotta-tan
+  listeningDim: '#B88A55',
+  processing:   '#6E9BD2',   // dusty cornflower (matte blue)
+  processingDim:'#5580B0',
+  speaking:     '#E18264',   // saturated rust
+  speakingDim:  '#C06A50',
+  idle:         '#D4A574',   // warm honey-tan
+  idleDim:      '#8B7650',
+  settings:     '#D4A574',   // same warm honey
+  error:        '#C46050',   // muted brick red
 
-  textPrimary:   '#F0F0FF',
-  textSecondary: '#6B6B8A',
-  textDim:       '#3A3A52',
+  textPrimary:   '#E8DCC7',  // warm off-white (parchment)
+  textSecondary: '#6B5D44',  // warm muted
+  textDim:       '#4A3F2F',  // barely-there warm
+
+  // Primary accent (used for buttons, links, auth screen accents)
+  accent:      '#D4A574',   // warm honey — primary brand accent
+  accentDim:   '#8B7650',
 } as const;
 
 // Per-state accent — drives orb glow, status label color
 export const STATE_COLORS: Record<AppState, string> = {
-  idle:       COLORS.textDim,       // silent / dim per design system
-  listening:  COLORS.cyan,
-  processing: COLORS.amber,
-  speaking:   COLORS.emerald,
-  settings:   COLORS.amber,
+  idle:       COLORS.textDim,
+  listening:  COLORS.listening,
+  processing: COLORS.processing,
+  speaking:   COLORS.speaking,
+  settings:   COLORS.settings,
   error:      COLORS.error,
-  onboarding: COLORS.cyan,
-  auth:       '#5540CC',            // design system auth state
+  onboarding: COLORS.listening,
+  auth:       '#5540CC',
 };
 
 // Status label copy — idle is intentionally empty (silent per design system)
@@ -133,24 +140,24 @@ export const MOTION = {
 
 // ─── Glow (React Native shadow props) ─────────────────────────────────────────
 export const GLOWS = {
-  cyan: {
-    shadowColor:   '#00F5FF',
+  listening: {
+    shadowColor:   COLORS.listening,
     shadowOffset:  { width: 0, height: 0 },
-    shadowOpacity: 0.6,
+    shadowOpacity: 0.5,
     shadowRadius:  12,
     elevation: 8,
   },
-  amber: {
-    shadowColor:   '#FFB340',
+  processing: {
+    shadowColor:   COLORS.processing,
     shadowOffset:  { width: 0, height: 0 },
-    shadowOpacity: 0.6,
+    shadowOpacity: 0.5,
     shadowRadius:  12,
     elevation: 8,
   },
-  emerald: {
-    shadowColor:   '#00FF88',
+  speaking: {
+    shadowColor:   COLORS.speaking,
     shadowOffset:  { width: 0, height: 0 },
-    shadowOpacity: 0.6,
+    shadowOpacity: 0.5,
     shadowRadius:  12,
     elevation: 8,
   },

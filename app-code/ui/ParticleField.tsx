@@ -1,196 +1,221 @@
 /**
- * ParticleField — SVG OrbEngine (Expo Go compatible).
- * 3D Fibonacci sphere particle system from the Iris Vision Design System.
- * Uses react-native-svg. Swap to @shopify/react-native-skia for production.
+ * ParticleField v4 — Full-screen Particle Ocean.
+ * Ported from Tyto Ocean.html design prototype.
+ *
+ * Low-angle 3D camera above a wave-displaced particle sheet.
+ * Voice states change wave function + color, never geometry.
+ * Tiered particle counts for graceful degradation.
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useMemo, MutableRefObject } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Svg, { Circle, Rect } from 'react-native-svg';
 import { AppState, COLORS } from '../design/tokens';
 
-// ─── Per-state orb configs ────────────────────────────────────────────────────
+// ─── Types ───────────────────────────────────────────────────────────────────
 
-type OrbConfig = {
-  R: number;
-  rotY: number;
-  colors: [number, number, number][];
-  glow: [number, number, number] | null;
-  surfaceAmp: number;
-  amp: (t: number) => number;
+type RGB = [number, number, number];
+interface OceanPalette { trough: RGB; crest: RGB; highlight: RGB; }
+
+// ─── State palettes (from design) ────────────────────────────────────────────
+
+const PALETTES: Record<string, OceanPalette> = {
+  idle:      { trough: [30,26,22],  crest: [120,105,85],  highlight: [200,175,135] },
+  listening: { trough: [40,30,22],  crest: [232,175,115], highlight: [255,220,170] },
+  thinking:  { trough: [22,32,48],  crest: [110,155,210], highlight: [205,225,250] },
+  speaking:  { trough: [44,28,22],  crest: [225,130,100], highlight: [255,195,155] },
 };
 
-const ORB_CONFIGS: Record<AppState, OrbConfig> = {
-  auth: {
-    R: 58, rotY: 0.003,
-    colors: [[45,28,180],[0,160,210],[100,60,200]],
-    glow: null, surfaceAmp: 3,
-    amp: (t) => 0.04 + Math.sin(t * 0.009) * 0.03,
-  },
-  idle: {
-    R: 90, rotY: 0.0035,
-    colors: [[40,24,150],[0,140,190],[80,44,170]],
-    glow: null, surfaceAmp: 4,
-    amp: (t) => 0.05 + Math.sin(t * 0.008) * 0.04,
-  },
-  onboarding: {
-    R: 90, rotY: 0.0035,
-    colors: [[40,24,150],[0,140,190],[80,44,170]],
-    glow: null, surfaceAmp: 4,
-    amp: (t) => 0.05 + Math.sin(t * 0.008) * 0.04,
-  },
-  listening: {
-    R: 96, rotY: 0.010,
-    colors: [[0,245,255],[20,210,240],[160,248,255]],
-    glow: [0,245,255], surfaceAmp: 22,
-    amp: (t) => Math.max(0, Math.min(1,
-      Math.pow(Math.abs(Math.sin(t*0.17 + Math.sin(t*0.07)*1.8)), 0.65)
-      + Math.sin(t*0.31+1.1)*0.2
-    )),
-  },
-  processing: {
-    R: 84, rotY: 0.022,
-    colors: [[255,175,60],[255,138,0],[255,208,80]],
-    glow: [255,170,55], surfaceAmp: 5,
-    amp: (t) => 0.28 + Math.sin(t * 0.045) * 0.12,
-  },
-  speaking: {
-    R: 102, rotY: 0.005,
-    colors: [[0,255,136],[0,198,100],[90,255,172]],
-    glow: [0,255,136], surfaceAmp: 26,
-    amp: (t) => Math.pow(Math.abs(Math.sin(t*0.11)) * Math.abs(Math.cos(t*0.085+0.8)), 0.55),
-  },
-  settings: {
-    R: 84, rotY: 0.015,
-    colors: [[255,179,64],[200,130,40],[255,210,80]],
-    glow: [255,179,64], surfaceAmp: 5,
-    amp: (t) => 0.20 + Math.sin(t * 0.030) * 0.10,
-  },
-  error: {
-    R: 80, rotY: 0.020,
-    colors: [[255,59,107],[200,32,80],[255,100,130]],
-    glow: [255,59,107], surfaceAmp: 15,
-    amp: (t) => 0.50 + Math.sin(t * 0.10) * 0.30,
-  },
+function paletteKey(s: AppState): string {
+  if (s === 'processing') return 'thinking';
+  if (s === 'auth' || s === 'onboarding' || s === 'settings') return 'idle';
+  if (s === 'error') return 'speaking';
+  return s;
+}
+
+// ─── Camera (from design — low angle above ocean surface) ────────────────────
+
+const CAM_H     = 0.55;
+const CAM_PITCH = 0.22;   // ~12.6° look-down
+const sinP = Math.sin(CAM_PITCH);
+const cosP = Math.cos(CAM_PITCH);
+const WORLD_NEAR_Z = 0.30;
+const WORLD_FAR_Z  = 14.0;
+const CENTER_Z     = 3.0;  // ripple epicenter
+
+// ─── Tier detection ──────────────────────────────────────────────────────────
+
+const TIER_CONFIG = {
+  high: { cols: 28, rows: 22, dust: 40 },
+  mid:  { cols: 22, rows: 17, dust: 25 },
+  low:  { cols: 16, rows: 12, dust: 15 },
 };
 
-// ─── Fibonacci sphere particles ───────────────────────────────────────────────
-
-interface OrbParticle {
-  nx: number; ny: number; nz: number;
-  rShell: number;
-  phase: number; phaseSlow: number;
-  size: number;
-  ci: number;
-  eR: number;
-  spd: number;
+function detectTier(w: number, h: number): 'high' | 'mid' | 'low' {
+  const px = w * h;
+  if (px >= 380000) return 'high';
+  if (px >= 280000) return 'mid';
+  return 'low';
 }
 
-const PARTICLE_COUNT = 200;
-const X_TILT = 0.22;
-const FL = 300;
+// ─── Particle types ──────────────────────────────────────────────────────────
 
-function buildParticles(): OrbParticle[] {
-  const phi = Math.PI * (Math.sqrt(5) - 1);
-  return Array.from({ length: PARTICLE_COUNT }, (_, i) => {
-    const yy = 1 - (i / (PARTICLE_COUNT - 1)) * 2;
-    const rr = Math.sqrt(Math.max(0, 1 - yy * yy));
-    const th = phi * i;
-    return {
-      nx: rr * Math.cos(th), ny: yy, nz: rr * Math.sin(th),
-      rShell:    0.82 + Math.random() * 0.18,
-      phase:     Math.random() * Math.PI * 2,
-      phaseSlow: Math.random() * Math.PI * 2,
-      size:      1.1 + Math.random() * 0.9,
-      ci:        Math.floor(Math.random() * 3),
-      eR: 0, spd: 0.6 + Math.random() * 0.8,
-    };
-  });
+interface SurfParticle {
+  kind: 'surf';
+  wx: number; wz: number;
+  baseSize: number;
+  phase: number;
 }
 
-// ─── Engine state ─────────────────────────────────────────────────────────────
-
-interface EngineState {
-  t: number; yAngle: number;
-  sR: number; sRotY: number; sVoice: number; dF: number;
-  simAmp: number; simTgt: number; simNxt: number;
+interface DustParticle {
+  kind: 'dust';
+  wx: number; wz: number; wy0: number;
+  baseSize: number;
+  phase: number;
+  drift: number;
 }
 
-function makeEngineState(): EngineState {
-  return { t: 0, yAngle: 0, sR: 90, sRotY: 0.0035, sVoice: 0, dF: 0, simAmp: 0, simTgt: 0, simNxt: 0 };
+type OceanParticle = SurfParticle | DustParticle;
+
+// ─── Grid builder ────────────────────────────────────────────────────────────
+
+function visibleHalfW(wz: number, focal: number, screenW: number) {
+  return (screenW * 0.5 + 24) * wz / focal;
 }
 
-interface DrawnParticle { sx: number; sy: number; sz: number; alpha: number; color: string; z: number; }
+function buildGrid(
+  cols: number, rows: number, dustCount: number,
+  focal: number, screenW: number,
+): OceanParticle[] {
+  const particles: OceanParticle[] = [];
 
-function computeFrame(
-  particles: OrbParticle[], eng: EngineState, cfg: OrbConfig,
-  state: AppState, held: boolean, cx: number, cy: number,
-): DrawnParticle[] {
-  eng.t++;
-  const t = eng.t;
-  eng.sR    += (cfg.R    - eng.sR)    * 0.035;
-  eng.sRotY += (cfg.rotY - eng.sRotY) * 0.040;
-
-  const isAmbient = state === 'idle' || state === 'auth' || state === 'onboarding';
-  let rawV: number;
-  if (isAmbient) {
-    rawV = cfg.amp(t);
-  } else {
-    if (t > eng.simNxt) {
-      eng.simTgt = Math.random() * 0.85 + 0.15;
-      eng.simNxt = t + 10 + Math.random() * 22;
+  for (let r = 0; r < rows; r++) {
+    const rf = r / (rows - 1);
+    const zCurve = Math.pow(rf, 1.8);
+    const wz = WORLD_NEAR_Z + zCurve * (WORLD_FAR_Z - WORLD_NEAR_Z);
+    const hw = visibleHalfW(wz, focal, screenW);
+    for (let c = 0; c < cols; c++) {
+      const cf = (c + 0.5) / cols;
+      const wx = (cf - 0.5) * 2 * hw;
+      particles.push({
+        kind: 'surf',
+        wx: wx + (Math.random() - 0.5) * (hw / cols) * 1.2,
+        wz: wz + (Math.random() - 0.5) * 0.04,
+        baseSize: 0.65 + Math.random() * 0.85,
+        phase: Math.random() * Math.PI * 2,
+      });
     }
-    eng.simTgt *= 0.92;
-    eng.simAmp += (eng.simTgt - eng.simAmp) * 0.16;
-    rawV = eng.simAmp;
   }
-  eng.sVoice += (rawV - eng.sVoice) * 0.10;
-  const vA = eng.sVoice;
 
-  const dTgt = held ? 1 : 0;
-  eng.dF += (dTgt - eng.dF) * (held ? 0.08 : 0.028);
-  const dF = eng.dF;
-
-  const R = eng.sR;
-  eng.yAngle += eng.sRotY * (1 + vA * 2.2 + dF * 5.0);
-  const cosY = Math.cos(eng.yAngle), sinY = Math.sin(eng.yAngle);
-  const cosX = Math.cos(X_TILT),    sinX = Math.sin(X_TILT);
-
-  const drawn: DrawnParticle[] = [];
-  for (const p of particles) {
-    const { nx, ny, nz } = p;
-    const wave = cfg.amp(t) * cfg.surfaceAmp
-      * Math.sin(nx*2.8 + ny*3.2 + t*0.10 + p.phase)
-      * Math.sin(nz*2.2 + t*0.07 + p.phaseSlow);
-    const rr = p.rShell * R + wave;
-    let x = nx*rr, y = ny*rr, z = nz*rr;
-
-    if (dF > 0) {
-      const ef = dF * dF;
-      p.eR += p.spd * R * 0.20 * dF;
-      if (p.eR > R * 3.8) p.eR = R * 3.8;
-      x += nx*p.eR*ef; y += ny*p.eR*ef; z += nz*p.eR*ef;
-    } else { p.eR *= 0.80; }
-
-    const x1 = x*cosY + z*sinY, z1 = -x*sinY + z*cosY;
-    const y2 = y*cosX - z1*sinX, z2 =  y*sinX + z1*cosX;
-    const sc = FL / (FL + z2 + R);
-    const sx = cx + x1*sc, sy = cy + y2*sc;
-
-    const depth = Math.max(0, Math.min(1, (z2 + R) / (2*R)));
-    let alpha = Math.pow(depth, 1.6) * 0.88 + 0.04;
-    if (dF > 0 && p.eR > 0) alpha *= Math.max(0, 1 - (p.eR / (R*3.2)) ** 2);
-    alpha = Math.min(1, alpha);
-    if (alpha < 0.02) continue;
-
-    const sz = Math.max(0.3, p.size * (0.5 + depth*0.7) * sc);
-    const [cr, cg, cb] = cfg.colors[p.ci];
-    drawn.push({ sx, sy, sz, alpha, color: `rgb(${cr},${cg},${cb})`, z: z2 });
+  for (let i = 0; i < dustCount; i++) {
+    const wz = WORLD_NEAR_Z + Math.random() * (WORLD_FAR_Z - WORLD_NEAR_Z);
+    const hw = visibleHalfW(wz, focal, screenW);
+    particles.push({
+      kind: 'dust',
+      wx: (Math.random() - 0.5) * 2 * hw,
+      wz,
+      wy0: 0.10 + Math.random() * 0.55,
+      baseSize: 0.4 + Math.random() * 0.6,
+      phase: Math.random() * Math.PI * 2,
+      drift: (Math.random() - 0.5) * 0.12,
+    });
   }
-  drawn.sort((a, b) => a.z - b.z);
-  return drawn;
+
+  return particles;
 }
 
-// ─── Component ────────────────────────────────────────────────────────────────
+// ─── Projection ──────────────────────────────────────────────────────────────
+
+interface ProjResult { x: number; y: number; invZ: number; cz: number; }
+
+function projectPoint(
+  wx: number, wy: number, wz: number,
+  focal: number, sw: number, sh: number,
+): ProjResult | null {
+  const ry = wy - CAM_H;
+  const cy = ry * cosP + wz * sinP;
+  const cz = -ry * sinP + wz * cosP;
+  if (cz < 0.05) return null;
+  const inv = 1 / cz;
+  return {
+    x: sw * 0.5 + focal * wx * inv,
+    y: sh * 0.5 - focal * cy * inv,
+    invZ: inv,
+    cz,
+  };
+}
+
+// ─── Wave function (exact port from design) ──────────────────────────────────
+
+function waveAt(
+  wx: number, wz: number, t: number, mode: string,
+  voiceAmp: number, ripplePhase: number, rippleEnergy: number,
+): number {
+  const ambient =
+      0.13 * Math.sin(wx * 1.05 + t * 0.45) * Math.cos(wz * 0.85 + t * 0.30)
+    + 0.10 * Math.sin(wx * 0.55 - wz * 0.40 + t * 0.22)
+    + 0.06 * Math.sin(wz * 1.55 - t * 0.32 + wx * 0.35);
+
+  if (mode === 'idle') return ambient * 0.65;
+
+  if (mode === 'listening') {
+    const dx = wx, dz = wz - CENTER_Z;
+    const d  = Math.sqrt(dx * dx + dz * dz);
+    const ring = Math.sin((d / 0.9 - ripplePhase * 2.2) * Math.PI * 2);
+    const decay = Math.exp(-d * 0.30);
+    const ripple = ring * decay * rippleEnergy * 0.75;
+    const bulge = voiceAmp * 0.22 * Math.exp(-d * 0.35);
+    return ambient + ripple + bulge;
+  }
+
+  if (mode === 'thinking') {
+    const sweep = 0.32 * Math.sin(wx * 0.95 + wz * 0.75 - t * 1.05);
+    const cross = 0.14 * Math.sin(wx * 1.5 - wz * 0.45 - t * 0.65 + 1.2);
+    const dx = wx, dz = wz - CENTER_Z;
+    const d  = Math.sqrt(dx * dx + dz * dz);
+    const centerPulse = (0.10 + voiceAmp * 0.18) * Math.sin(t * 1.6) * Math.exp(-d * 0.45);
+    return ambient * 0.45 + sweep + cross + centerPulse;
+  }
+
+  if (mode === 'speaking') {
+    const dx = wx, dz = wz - CENTER_Z;
+    const d  = Math.sqrt(dx * dx + dz * dz);
+    const bulge = (voiceAmp - 0.3) * 0.38 * Math.exp(-d * 0.35);
+    const ring  = Math.sin(d / 0.75 - ripplePhase * 2.8) * Math.exp(-d * 0.30);
+    const ringScaled = ring * (0.22 + voiceAmp * 0.55);
+    const sweep = 0.20 * Math.sin(wx * 0.85 - t * 1.75) * (0.4 + voiceAmp * 1.1);
+    return ambient * 0.55 + bulge + ringScaled + sweep;
+  }
+
+  return ambient;
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function lerp(a: number, b: number, t: number) { return a + (b - a) * t; }
+function lerpRGB(a: RGB, b: RGB, t: number): RGB {
+  return [lerp(a[0],b[0],t), lerp(a[1],b[1],t), lerp(a[2],b[2],t)];
+}
+function clamp(v: number, lo: number, hi: number) { return v < lo ? lo : v > hi ? hi : v; }
+function smoothstep(t: number) { const c = clamp(t, 0, 1); return c * c * (3 - 2 * c); }
+
+// ─── Drawn dot ───────────────────────────────────────────────────────────────
+
+interface DrawnDot { x: number; y: number; r: number; color: string; alpha: number; }
+
+// ─── Engine state ────────────────────────────────────────────────────────────
+
+interface OceanEngine {
+  frameT: number;
+  mode: string;
+  modePrev: string;
+  modeT: number;
+  voiceAmp: number;
+  voiceTgt: number;
+  ripplePhase: number;
+  rippleEnergy: number;
+}
+
+// ─── Component ───────────────────────────────────────────────────────────────
 
 interface Props {
   state: AppState;
@@ -198,46 +223,164 @@ interface Props {
   height: number;
   held?: boolean;
   authMode?: boolean;
+  voiceAmplitudeRef?: MutableRefObject<number>;
 }
 
 const TARGET_FPS = 30;
 const FRAME_MS   = 1000 / TARGET_FPS;
 
-export default function ParticleField({ state, width, height, held = false, authMode = false }: Props) {
-  const cx = width / 2;
-  const cy = authMode ? height * 0.295 : height * 0.435;
+export default function ParticleField({
+  state, width, height, voiceAmplitudeRef,
+}: Props) {
+  const FOCAL = width * 0.718;
+  const tier  = useMemo(() => detectTier(width, height), [width, height]);
+  const cfg   = TIER_CONFIG[tier];
 
-  const particlesRef = useRef<OrbParticle[]>(buildParticles());
-  const engRef       = useRef<EngineState>(makeEngineState());
+  const gridRef = useRef<OceanParticle[]>(
+    buildGrid(cfg.cols, cfg.rows, cfg.dust, FOCAL, width),
+  );
+  const engRef = useRef<OceanEngine>({
+    frameT: 0,
+    mode: paletteKey(state),
+    modePrev: paletteKey(state),
+    modeT: 1,
+    voiceAmp: 0, voiceTgt: 0,
+    ripplePhase: 0, rippleEnergy: 0,
+  });
+
   const lastFrameRef = useRef(0);
-  const stateRef     = useRef<AppState>(state);
-  const heldRef      = useRef(held);
+  const voiceAmpRef  = useRef(voiceAmplitudeRef);
+  useEffect(() => { voiceAmpRef.current = voiceAmplitudeRef; }, [voiceAmplitudeRef]);
 
-  useEffect(() => { stateRef.current = state; }, [state]);
-  useEffect(() => { heldRef.current  = held;  }, [held]);
+  // State change → start color/wave transition
+  useEffect(() => {
+    const eng = engRef.current;
+    const key = paletteKey(state);
+    if (key !== eng.mode) {
+      eng.modePrev = eng.mode;
+      eng.mode = key;
+      eng.modeT = 0;
+    }
+  }, [state]);
 
-  const [frame,   setFrame]   = useState<DrawnParticle[]>([]);
-  const [breathe, setBreathe] = useState(0);
+  const [frame, setFrame] = useState<DrawnDot[]>([]);
 
   useEffect(() => {
     let rafId: number;
+    let prevNow = performance.now();
+
     const loop = (now: number) => {
       rafId = requestAnimationFrame(loop);
       if (now - lastFrameRef.current < FRAME_MS) return;
       lastFrameRef.current = now;
 
-      const cfg   = ORB_CONFIGS[stateRef.current];
-      const drawn = computeFrame(particlesRef.current, engRef.current, cfg, stateRef.current, heldRef.current, cx, cy);
+      const dt = Math.min(0.06, (now - prevNow) / 1000);
+      prevNow = now;
+
+      const eng = engRef.current;
+      eng.frameT += dt;
+      const t    = eng.frameT;
+      const mode = eng.mode;
+
+      // ── Transition morph ──
+      eng.modeT = Math.min(1, eng.modeT + dt * 1.7);
+      const mE = smoothstep(eng.modeT);
+
+      // ── Voice amplitude — always read from external ref (pumped by useIrisLoop) ──
+      const extAmp = voiceAmpRef.current?.current ?? 0;
+      eng.voiceTgt = extAmp;
+      eng.voiceAmp += (eng.voiceTgt - eng.voiceAmp) * 0.22;
+
+      eng.ripplePhase += dt * (mode === 'speaking' ? 0.55 : 0.42);
+      const targetEnergy =
+        mode === 'listening' ? eng.voiceAmp
+        : mode === 'speaking' ? 0.35 + eng.voiceAmp * 0.7
+        : 0;
+      eng.rippleEnergy += (targetEnergy - eng.rippleEnergy) * 0.10;
+
+      // ── Palette interpolation ──
+      const P  = PALETTES[mode] || PALETTES.idle;
+      const Pp = PALETTES[eng.modePrev] || PALETTES.idle;
+      const trough    = lerpRGB(Pp.trough,    P.trough,    mE);
+      const crest     = lerpRGB(Pp.crest,     P.crest,     mE);
+      const highlight = lerpRGB(Pp.highlight, P.highlight, mE);
+
+      // ── Render surface (back → front) ──
+      const particles = gridRef.current;
+      const surfCount = cfg.cols * cfg.rows;
+      const drawn: DrawnDot[] = [];
+
+      for (let i = surfCount - 1; i >= 0; i--) {
+        const p = particles[i] as SurfParticle;
+
+        let wy: number;
+        if (eng.modeT < 1) {
+          const a = waveAt(p.wx, p.wz, t, eng.modePrev, eng.voiceAmp, eng.ripplePhase, eng.rippleEnergy);
+          const b = waveAt(p.wx, p.wz, t, mode, eng.voiceAmp, eng.ripplePhase, eng.rippleEnergy);
+          wy = lerp(a, b, mE);
+        } else {
+          wy = waveAt(p.wx, p.wz, t, mode, eng.voiceAmp, eng.ripplePhase, eng.rippleEnergy);
+        }
+        wy += Math.sin(t * 0.7 + p.phase) * 0.004;
+
+        const pr = projectPoint(p.wx, wy, p.wz, FOCAL, width, height);
+        if (!pr) continue;
+        if (pr.x < -10 || pr.x > width + 10 || pr.y < -10 || pr.y > height + 10) continue;
+
+        const peakness = clamp((wy + 0.25) / 0.70, 0, 1);
+
+        let tone: RGB;
+        if (peakness < 0.65) tone = lerpRGB(trough, crest, peakness / 0.65);
+        else tone = lerpRGB(crest, highlight, (peakness - 0.65) / 0.35);
+
+        const sz = p.baseSize * pr.invZ * 2.4;
+        if (sz < 0.20) continue;
+
+        const depthFade = clamp(
+          (WORLD_FAR_Z - pr.cz) / (WORLD_FAR_Z - WORLD_NEAR_Z), 0, 1,
+        );
+        const alpha = (0.25 + peakness * 0.75) * (0.18 + depthFade * 0.82);
+        if (alpha < 0.03) continue;
+
+        drawn.push({
+          x: pr.x, y: pr.y,
+          r: Math.max(0.3, sz),
+          color: `rgb(${tone[0]|0},${tone[1]|0},${tone[2]|0})`,
+          alpha: Math.min(1, alpha),
+        });
+      }
+
+      // ── Dust (floating above surface) ──
+      for (let i = surfCount; i < particles.length; i++) {
+        const p = particles[i] as DustParticle;
+        const wy = p.wy0 + Math.sin(t * 0.4 + p.phase) * 0.06;
+        const wx = p.wx + Math.sin(t * 0.18 + p.phase * 2) * p.drift;
+        const pr = projectPoint(wx, wy, p.wz, FOCAL, width, height);
+        if (!pr) continue;
+        if (pr.x < -6 || pr.x > width + 6 || pr.y < -6 || pr.y > height + 6) continue;
+
+        const sz = p.baseSize * pr.invZ * 1.8;
+        if (sz < 0.15) continue;
+        const depthFade = clamp(
+          (WORLD_FAR_Z - pr.cz) / (WORLD_FAR_Z - WORLD_NEAR_Z), 0, 1,
+        );
+        const baseDust = mode === 'idle' ? 0.10
+                       : mode === 'thinking' ? 0.13 : 0.18;
+
+        drawn.push({
+          x: pr.x, y: pr.y,
+          r: Math.max(0.3, sz),
+          color: `rgb(${crest[0]|0},${crest[1]|0},${crest[2]|0})`,
+          alpha: Math.min(1, baseDust * depthFade),
+        });
+      }
+
       setFrame(drawn);
-      setBreathe(Math.sin(engRef.current.t * 0.009) * 0.5 + 0.5);
     };
+
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [cx, cy]);
-
-  const cfg       = ORB_CONFIGS[state];
-  const isAmbient = state === 'idle' || state === 'auth' || state === 'onboarding';
-  const R         = engRef.current.sR || cfg.R;
+  }, [FOCAL, width, height, cfg]);
 
   return (
     <View
@@ -247,34 +390,13 @@ export default function ParticleField({ state, width, height, held = false, auth
       importantForAccessibility="no-hide-descendants"
     >
       <Svg width={width} height={height}>
-        {/* Background */}
-        <Rect x={0} y={0} width={width} height={height} fill={COLORS.canvas} />
-
-        {/* Idle / auth ambient breathe glow */}
-        {isAmbient && (
-          <Circle
-            cx={cx} cy={cy}
-            r={R * 0.7}
-            fill={`rgba(50,30,180,${(0.10 + breathe * 0.06).toFixed(3)})`}
-          />
-        )}
-
-        {/* Active state glow halo */}
-        {cfg.glow && (
-          <Circle
-            cx={cx} cy={cy}
-            r={R * 2.0}
-            fill={`rgba(${cfg.glow[0]},${cfg.glow[1]},${cfg.glow[2]},0.08)`}
-          />
-        )}
-
-        {/* Depth-sorted sphere particles */}
-        {frame.map((p, i) => (
+        <Rect x={0} y={0} width={width} height={height} fill="#0E0B07" />
+        {frame.map((d, i) => (
           <Circle
             key={i}
-            cx={p.sx} cy={p.sy} r={p.sz}
-            fill={p.color}
-            fillOpacity={p.alpha}
+            cx={d.x} cy={d.y} r={d.r}
+            fill={d.color}
+            fillOpacity={d.alpha}
           />
         ))}
       </Svg>

@@ -9,12 +9,21 @@ import {
   GmailApiError,
   EmailSummary,
 } from './gmailClient';
-import { summarizeEmail } from '../ai/intentParser';
+// Spoken-message shape for a single email read. `message` is the full spoken
+// readback (header + whole body); `fullBody` is the cleaned body alone so
+// "read it in full" can replay it from cache without re-fetching. We read the
+// whole email on open — the inbox scan is where summaries live now.
+export interface EmailReadResult {
+  message: string;
+  fullBody?: string;
+  from?: string;
+  subject?: string;
+}
 
 export interface GmailActions {
-  readEmails: (filter?: string) => Promise<{ message: string; emails: EmailSummary[]; total: number }>;
-  readEmailThread: (threadId: string) => Promise<{ message: string }>;
-  readLatest: (opts?: { from?: string }) => Promise<{ message: string; email?: EmailSummary }>;
+  readEmails: (filter?: string, maxResults?: number) => Promise<{ message: string; emails: EmailSummary[]; total: number }>;
+  readEmailThread: (threadId: string) => Promise<EmailReadResult>;
+  readLatest: (opts?: { from?: string }) => Promise<EmailReadResult & { email?: EmailSummary }>;
   sendNewEmail: (to: string, subject: string, body: string, label?: string) => Promise<{ message: string }>;
   replyToLatest: (from: string, body: string) => Promise<{ message: string }>;
   // Reply to a known email directly via its cached metadata. Used by triage
@@ -44,7 +53,7 @@ function speakableError(label: string, err: unknown): string {
 }
 
 export function useGmail(): GmailActions {
-  const readEmails = useCallback(async (filter = 'unread') => {
+  const readEmails = useCallback(async (filter = 'unread', maxResults?: number) => {
     const token = await getValidAccessToken();
     if (!token) {
       return {
@@ -54,7 +63,7 @@ export function useGmail(): GmailActions {
       };
     }
     try {
-      const emails = await listEmails(token, filter);
+      const emails = await listEmails(token, filter, maxResults ?? 5);
       // True unread total — the fetched list is capped for speed, so without
       // this we'd tell the user "5 unread" when they have 40. Floor at the
       // fetched length so we never under-report what we're about to read.
@@ -76,14 +85,15 @@ export function useGmail(): GmailActions {
       const thread = await getThread(token, threadId);
       const latest = thread.messages[thread.messages.length - 1];
       const from = latest.from.replace(/<.*>/, '').trim() || latest.from;
-      const rawBody = latest.body || '';
-      if (!rawBody) {
-        return { message: `From ${from}, subject "${latest.subject}". This email has no readable text.` };
-      }
-      // Haiku summary if substantial; verbatim for short/transactional emails.
-      const summary = await summarizeEmail(latest.subject, rawBody);
+      // getThread already substitutes an image-only fallback string for an empty
+      // body, so rawBody is always speakable. Read the whole thing — the inbox
+      // scan gave the summary, so opening an email means "read it to me".
+      const rawBody = latest.body || 'This email has no readable text.';
       return {
-        message: `From ${from}, subject "${latest.subject}". ${summary}`,
+        message: `From ${from}, subject "${latest.subject}". ${rawBody}`,
+        fullBody: rawBody,
+        from,
+        subject: latest.subject,
       };
     } catch (e) {
       return { message: speakableError('useGmail.readEmailThread', e) };
@@ -112,13 +122,13 @@ export function useGmail(): GmailActions {
       const thread = await getThread(token, top.threadId);
       const latest = thread.messages[thread.messages.length - 1];
       const from = latest.from.replace(/<.*>/, '').trim() || latest.from;
-      const rawBody = latest.body || '';
-      const summary = rawBody
-        ? await summarizeEmail(latest.subject, rawBody)
-        : 'No readable text.';
+      const rawBody = latest.body || 'This email has no readable text.';
       return {
-        message: `From ${from}, subject "${latest.subject}". ${summary}`,
+        message: `From ${from}, subject "${latest.subject}". ${rawBody}`,
         email: top,
+        fullBody: rawBody,
+        from,
+        subject: latest.subject,
       };
     } catch (e) {
       return { message: speakableError('useGmail.readLatest', e) };

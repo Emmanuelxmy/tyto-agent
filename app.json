@@ -1,8 +1,9 @@
 {
   "expo": {
     "name": "Tyto",
-    "slug": "tyto",
+    "slug": "iris-agent",
     "version": "1.0.0",
+    "scheme": "com.emmanuelxmy.tyto",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -10,7 +11,7 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0A0A0F"
+      "backgroundColor": "#14110C"
     },
     "ios": {
       "supportsTablet": false,
@@ -18,7 +19,8 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSMicrophoneUsageDescription": "Tyto uses the microphone to hear your voice commands and compose emails by dictation.",
-        "NSSpeechRecognitionUsageDescription": "Tyto uses speech recognition to transcribe your voice commands."
+        "NSSpeechRecognitionUsageDescription": "Tyto uses speech recognition to transcribe your voice commands.",
+        "NSPhotoLibraryUsageDescription": "Tyto does not access your photos. This permission is required by a system library."
       }
     },
     "android": {
@@ -27,7 +29,13 @@
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -37,12 +45,19 @@
       "expo-secure-store",
       "expo-speech-recognition",
       "expo-web-browser",
-      "expo-audio"
+      "expo-audio",
+      "expo-asset"
     ],
     "extra": {
       "eas": {
         "projectId": "6f204bfc-f2de-4807-b050-b16bb7a90f24"
       }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/6f204bfc-f2de-4807-b050-b16bb7a90f24"
     }
   }
 }

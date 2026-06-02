@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo } from 'react-native';
+import { safeEffect } from '../ui/ErrorBoundary';
 
 export function useVoiceOver() {
   const [isActive, setIsActive] = useState(false);
   const isActiveRef = useRef(false);
 
-  useEffect(() => {
+  useEffect(() => safeEffect('useVoiceOver.init', () => {
     AccessibilityInfo.isScreenReaderEnabled().then(enabled => {
       setIsActive(enabled);
       isActiveRef.current = enabled;
@@ -17,7 +18,7 @@ export function useVoiceOver() {
     });
 
     return () => sub.remove();
-  }, []);
+  }), []);
 
   return { isActive, isActiveRef };
 }

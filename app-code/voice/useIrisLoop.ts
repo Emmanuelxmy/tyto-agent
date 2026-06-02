@@ -16,6 +16,11 @@ import { track } from '../analytics/analytics';
 import { safeEffect } from '../ui/ErrorBoundary';
 import { restartOnboarding } from '../ui/OnboardingFlow';
 
+// How many unread we fetch + read out in the inbox scan. "Read my emails" goes
+// through all unread, but a huge inbox would turn into a multi-minute monologue,
+// so we cap the spoken list here and tell the user how many more are waiting.
+const SCAN_MAX = 25;
+
 export interface TytoLoopState {
   appState: AppState;
   transcript: string;
@@ -97,6 +102,11 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
 
   const lastEmailsRef = useRef<EmailSummary[]>([]);
   const currentEmailIdxRef = useRef(0);
+  // Full (un-summarized) body of the email last read aloud, plus its sender, so
+  // "read it in full" can replay the whole thing without re-fetching the thread.
+  // Cleared implicitly by being overwritten on the next read.
+  const lastFullBodyRef = useRef('');
+  const lastFullMetaRef = useRef<{ from: string; subject: string } | null>(null);
   // True unread total from the last "read my emails" — the fetched list is
   // capped, so we keep the real count to stay honest in the overview and at
   // the end of triage navigation.
@@ -292,33 +302,37 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
     return `From ${name}. ${shortSubject(email.subject)}.`;
   };
 
-  // Multi-email overview — speak the count + top 3 sender/subject/snippet
-  // pairs in one breath. Used when entering triage so the user has the gist
-  // before they decide which to open. Faster than "next, next, next" through
-  // each in turn.
-  const buildInboxOverview = (emails: EmailSummary[], total?: number): string => {
+  // Inbox scan — summarize the first 3 unread (position, sender, subject), then
+  // tell the user how many more are waiting and offer "continue" (hear the next
+  // one) or "open" (read one in full). Reading all 25 fetched at once turned
+  // into a long monologue; 3 is the breath-sized batch.
+  const PREVIEW_COUNT = 3;
+  const buildInboxScan = (emails: EmailSummary[], total?: number): string => {
     if (emails.length === 0) return "You're all caught up.";
+    const fetched = emails.length;
     // Headline count is the true unread total; `emails` is just the slice we
-    // fetched for the readback, so its length under-reports a large inbox.
-    const count = total && total > emails.length ? total : emails.length;
-    const top = emails.slice(0, 3);
-    const intro = count === 1
-      ? '1 unread.'
-      : count > 3
-        ? `${count} unread. Top 3:`
-        : `${count} unread.`;
-    const lines = top.map((e, i) => {
-      const name = parseFromName(e.from);
-      const subj = shortSubject(e.subject);
-      // Trim snippet to ~14 words so the overview doesn't drag on.
-      const snippetRaw = (e.snippet ?? '').trim();
-      const snippetWords = snippetRaw.split(/\s+/).slice(0, 14).join(' ').replace(/[\s.]+$/, '');
-      const snippet = snippetWords ? `: "${snippetWords}…"` : '';
-      const lead = i === 0 ? `First, from ${name} about ${subj}${snippet}.` : `Then ${name} about ${subj}${snippet}.`;
-      return lead;
-    });
-    const tail = ' Say "open" for the first, "next" to skip, or "open the second" to jump.';
-    return `${intro} ${lines.join(' ')}${tail}`;
+    // fetched, so its length can under-report a large inbox.
+    const count = total && total > fetched ? total : fetched;
+    const intro = count === 1 ? 'You have 1 unread email.' : `You have ${count} unread emails.`;
+    const top = emails.slice(0, PREVIEW_COUNT);
+    const lines = top.map(
+      (e, i) => `${i + 1}, from ${parseFromName(e.from)}, ${shortSubject(e.subject)}.`,
+    );
+    const remaining = count - top.length;
+    const overflow = remaining > 0
+      ? remaining === 1
+        ? ' 1 more waiting.'
+        : ` ${remaining} more waiting.`
+      : '';
+    let tail: string;
+    if (top.length === 1) {
+      tail = ' Say "open" to read it in full.';
+    } else if (remaining > 0) {
+      tail = ' Say "continue" to hear more, or a number to open one — like "open the second."';
+    } else {
+      tail = ' Say a number to open one — like "open the second."';
+    }
+    return `${intro} ${lines.join(' ')}${overflow}${tail}`;
   };
 
   // Announce the email at currentEmailIdxRef as a single triage line,
@@ -344,6 +358,20 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
     tyto(triageLine(email), 'idle', undefined, { autoListen: true });
   }, [tyto]);
 
+  // Cache the full body + sender of the email just read so "read it in full"
+  // can replay it without re-fetching, and return the spoken readback (which is
+  // already the whole email).
+  const stashFullRead = (res: {
+    message: string;
+    fullBody?: string;
+    from?: string;
+    subject?: string;
+  }): string => {
+    lastFullBodyRef.current = res.fullBody ?? '';
+    lastFullMetaRef.current = res.from ? { from: res.from, subject: res.subject ?? '' } : null;
+    return res.message;
+  };
+
   // ─── Read a single email by index ────────────────────────────────────────
   const readEmailAtIndex = useCallback(async (idx: number) => {
     const emails = lastEmailsRef.current;
@@ -361,9 +389,9 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
     }
     currentEmailIdxRef.current = idx;
     thinkingPulse();
-    const { message } = await readEmailThread(emails[idx].threadId);
-    // After a full read, stay in triage mode so "next"/"reply" still work.
-    tyto(message, 'idle', undefined, { autoListen: triagingRef.current });
+    const res = await readEmailThread(emails[idx].threadId);
+    // Reads the whole email. Stay in triage so "next"/"reply"/another pick work.
+    tyto(stashFullRead(res), 'idle', undefined, { autoListen: triagingRef.current });
   }, [readEmailThread, tyto]);
 
   // ─── Intent executor ─────────────────────────────────────────────────────
@@ -381,7 +409,7 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
 
         case 'help':
           tyto(
-            "I can scan your inbox — try 'read my emails' to go through them, 'open it' to hear the full one, or 'reply saying' whatever you want. To compose, try 'send manu an email about Thursday'. I'll draft it and you can say 'send', 'edit', or 'cancel'. Say 'faster' or 'slower' for speech speed, 'change voice' to switch voices, or 'goodbye' when you're done.",
+            "Say 'read my emails' and I'll go through your unread, then you pick one to hear — by number, like 'the third one,' or by name, like 'the one from Sarah' — and I'll read the whole thing. Say 'reply saying' whatever you want. To compose, try 'send manu an email about Thursday'. I'll draft it and you can say 'send', 'edit', or 'cancel'. Say 'faster' or 'slower' for speech speed, 'change voice' to switch voices, or 'goodbye' when you're done.",
           );
           break;
 
@@ -406,7 +434,7 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
         case 'read_emails': {
           const filter = intent.params.filter ?? 'unread';
           thinkingPulse();
-          const { emails, total } = await readEmails(filter);
+          const { emails, total } = await readEmails(filter, SCAN_MAX);
           lastEmailsRef.current = emails;
           lastUnreadTotalRef.current = total;
           currentEmailIdxRef.current = 0;
@@ -415,10 +443,10 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
             tyto("You're all caught up.");
             break;
           }
-          // Enter triage mode and speak a quick overview of the top 3 so the
-          // user has the gist before deciding what to open.
+          // Enter triage mode: read the whole unread list as a numbered scan,
+          // then ask which to read in full.
           triagingRef.current = true;
-          tyto(buildInboxOverview(emails, total), 'idle', undefined, { autoListen: true });
+          tyto(buildInboxScan(emails, total), 'idle', undefined, { autoListen: true });
           break;
         }
 
@@ -503,19 +531,38 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
           //   {}                 → open the CURRENT triage email (full body)
           if (intent.params.from || intent.params.latest === 'true') {
             thinkingPulse();
-            const { message, email } = await readLatest({ from: intent.params.from });
-            if (email) {
-              lastEmailsRef.current = [email];
+            const res = await readLatest({ from: intent.params.from });
+            if (res.email) {
+              lastEmailsRef.current = [res.email];
               currentEmailIdxRef.current = 0;
               triagingRef.current = true; // one-email "list" you can reply to
             }
-            tyto(message, 'idle', undefined, { autoListen: true });
+            tyto(stashFullRead(res), 'idle', undefined, { autoListen: true });
           } else if (intent.params.index !== undefined) {
             await readEmailAtIndex(parseInt(intent.params.index, 10));
           } else {
-            // "open it" — read the CURRENT triage email in full
+            // "open it" / bare "yes" — read the CURRENT email in full
             await readEmailAtIndex(currentEmailIdxRef.current);
           }
+          break;
+        }
+
+        case 'read_full': {
+          // Replay the last-read email verbatim. We stash the cleaned full body
+          // at read time, so this never re-hits the network.
+          const body = lastFullBodyRef.current;
+          if (!body) {
+            tyto(
+              "I don't have an email open to read. Say 'read my emails' first.",
+              'idle',
+              undefined,
+              { autoListen: triagingRef.current },
+            );
+            break;
+          }
+          const meta = lastFullMetaRef.current;
+          const lead = meta ? `Here's the full email from ${meta.from}. ` : "Here it is in full. ";
+          tyto(`${lead}${body}`, 'idle', undefined, { autoListen: triagingRef.current });
           break;
         }
 

@@ -60,6 +60,18 @@ export function useVoiceSettings() {
     return { speed: next, message: `Speed set to ${next}x.` };
   }, [speed]);
 
+  // Step to the next speed, wrapping from the fastest back to the slowest.
+  // Used by the onboarding speed picker, where each tap auditions the next
+  // option and looping lets the user get back to a slower pace without a
+  // separate "slower" control.
+  const cycleSpeed = useCallback(async (): Promise<{ speed: SpeedStop; message: string }> => {
+    const idx = SPEED_STOPS.indexOf(speed);
+    const next = SPEED_STOPS[(idx + 1) % SPEED_STOPS.length];
+    setSpeedState(next);
+    await SecureStore.setItemAsync(SPEED_KEY, String(next));
+    return { speed: next, message: `${next}x.` };
+  }, [speed]);
+
   const setVoice = useCallback(async (id: string) => {
     setVoiceIdState(id);
     await SecureStore.setItemAsync(VOICE_KEY, id);
@@ -77,5 +89,5 @@ export function useVoiceSettings() {
     return { message: `Voice changed to ${name}.` };
   }, [availableVoices, voiceId, setVoice]);
 
-  return { speed, voiceId, loaded, slower, faster, setVoice, cycleVoice };
+  return { speed, voiceId, loaded, slower, faster, cycleSpeed, setVoice, cycleVoice };
 }

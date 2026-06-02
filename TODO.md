@@ -140,9 +140,15 @@ Current `OnboardingFlow.tsx` covers all 7 moments structurally. Visual layer nee
 ## Remaining audit fixes (no dependencies)
 
 ### P3 — Core features
-- [ ] Full email body reading — "read email" intent should call `getThread()` and read full body, not just inbox summary
+- [x] Full email body reading — "read my emails" now reads all unread as a
+  numbered scan (sender + subject), then asks which to read. Picking one (by
+  number or sender name) reads the whole cleaned `getThread()` body verbatim;
+  `read_full` ("read it in full") replays it from cache with no re-fetch.
+  Summaries live only in the scan — individual reads are always full.
+- [x] Long email truncation — superseded: opening an email reads the full body
+  by design (the scan is the summary), so there's no summary/full toggle to
+  offer per-email anymore.
 - [ ] Next / previous email navigation — add `navigate_email` intent to `intentParser.ts` + state in `useGmail.ts`
-- [ ] Long email truncation — check body length, offer "summarise or read in full?" if > ~800 chars
 - [ ] Emoji-to-text in email body — replace emoji characters with spoken descriptions before reading
 
 ### P4 — Polish

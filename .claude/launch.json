@@ -30,6 +30,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev", "--prefix", "landing"],
       "port": 3000
+    },
+    {
+      "name": "icon-check",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["serve", ".", "--listen", "3333", "--no-clipboard"],
+      "port": 3333
     }
   ]
 }
