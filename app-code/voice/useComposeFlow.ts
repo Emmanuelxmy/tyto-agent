@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
 import { resolveContact, GmailContact, EmailSummary } from '../gmail/gmailClient';
+import { getCachedContact, setCachedContact } from '../gmail/contactCache';
 import { getValidAccessToken } from '../auth/googleAuth';
 import { draftEmail, editDraft, localMatch } from '../ai/intentParser';
 
@@ -166,6 +167,12 @@ export function useComposeFlow(): ComposeFlowResult {
     if (looksLikeEmail(trimmed)) {
       return enterTopicOrDraft(trimmed, '', pendingTopic, setState);
     }
+    // Cache check first — repeat sends to the same person skip the Gmail
+    // roundtrip entirely. ~300ms saved per name → instant feels native.
+    const cached = await getCachedContact(trimmed);
+    if (cached) {
+      return enterTopicOrDraft(cached.email, cached.name || trimmed, pendingTopic, setState);
+    }
     const token = await getValidAccessToken();
     if (!token) {
       // Don't ask for an email address — send would still fail without a valid
@@ -181,10 +188,28 @@ export function useComposeFlow(): ComposeFlowResult {
       // Friendlier message — doesn't dead-end. Hint at saying the email,
       // OR re-saying the name more clearly (in case STT got it wrong),
       // OR cancelling.
-      return `I couldn't find anyone named ${trimmed} in your recent emails. Say their email address, or say 'cancel' to start over.`;
+      return `I couldn't find anyone named ${trimmed} in your emails. Say their email address, or say 'cancel' to start over.`;
     }
+    // Single match — obvious pick. Cache it and proceed.
     if (matches.length === 1) {
+      setCachedContact(trimmed, matches[0]).catch(() => {});
       return enterTopicOrDraft(matches[0].email, matches[0].name || trimmed, pendingTopic, setState);
+    }
+    // Multiple matches — auto-pick when there's a clear frequency winner so
+    // we don't make a blind user answer "which Sarah?" if there's an obvious
+    // answer. resolveContact returns sorted by message count desc, so
+    // matches[0] is the most-corresponded-with. We require count >= 2 AND
+    // strictly more than the runner-up — otherwise (e.g. 1 message from each
+    // of 3 Sarahs) we still disambiguate to avoid a coin flip. The recipient
+    // readback ("Sending to Sarah at s@example.com — what's the email about?")
+    // is the user's confirmation step; they say 'cancel' if wrong.
+    const top = matches[0];
+    const next = matches[1];
+    const topCount = top.count ?? 0;
+    const nextCount = next?.count ?? 0;
+    if (topCount >= 2 && topCount > nextCount) {
+      setCachedContact(trimmed, top).catch(() => {});
+      return enterTopicOrDraft(top.email, top.name || trimmed, pendingTopic, setState);
     }
     // Carry pendingTopic through disambiguation so it's still there when they pick one.
     setState({ step: 'disambiguate', to: '', toName: '', subject: '', body: '', candidates: matches, pendingTopic, replyTo: null });

@@ -377,6 +377,13 @@ export async function sendEmail(
 export interface GmailContact {
   name: string;
   email: string;
+  // Populated by resolveContact: how many distinct messages this contact
+  // appeared in for the matched name query. Drives auto-pick — the
+  // most-corresponded-with person for a name wins disambiguation,
+  // and a "clear winner" (count >= 2 with strictly more than the runner-up)
+  // skips the "which one?" question entirely. Optional so older callers
+  // / cached entries without it still type-check.
+  count?: number;
 }
 
 // Filter out relay / notification / automated senders that pretend to be a
@@ -417,9 +424,13 @@ async function searchMessages(
   return data.messages ?? [];
 }
 
-// Resolve a name like "emmanuel" to all distinct contacts in the user's recent
-// email history matching it. Uses Gmail's `q` search across From and To.
-// Returns: { name, email } unique per email address.
+// Resolve a name like "Sarah" to all distinct contacts across the user's FULL
+// Gmail history (sent + received) matching it. Uses Gmail's `q` search across
+// From and To — no time window, so a contact you exchanged with two years ago
+// still resolves. Returns contacts sorted by message frequency descending, so
+// matches[0] is the most-corresponded-with person for that name (drives
+// auto-pick in the compose flow — Mike Fish flagged that the old 20-result
+// cap surfaced random unrelated Sarahs and missed the one he meant).
 export async function resolveContact(
   accessToken: string,
   name: string,
@@ -428,13 +439,22 @@ export async function resolveContact(
   if (!cleaned) return [];
   // Gmail's search is case-insensitive and matches substrings in From/To.
   const query = `from:${cleaned} OR to:${cleaned}`;
-  const messages = await searchMessages(accessToken, query, 20);
+  // Was 20 — too low for common first names; 20 unrelated hits would push the
+  // real target out of the window for someone like "Mike" or "Sarah". 100
+  // keeps per-call latency reasonable (one ~250-400ms search) while giving
+  // frequency ranking enough signal to converge on the right person.
+  const messages = await searchMessages(accessToken, query, 100);
   if (messages.length === 0) return [];
 
   const detailHeaders = ['From', 'To'];
   const headerQuery = detailHeaders.map((h) => `metadataHeaders=${h}`).join('&');
 
-  const contacts = new Map<string, GmailContact>();
+  // Bucket per email: keep the best display name we saw + a count of
+  // distinct messages this contact appeared in. Frequency wins ranking.
+  type Bucket = { contact: GmailContact; count: number };
+  const buckets = new Map<string, Bucket>();
+  const lowerQuery = cleaned.toLowerCase();
+
   await Promise.all(
     messages.map(async (m) => {
       try {
@@ -444,23 +464,34 @@ export async function resolveContact(
         );
         const data = await res.json();
         const headers: { name: string; value: string }[] = data.payload?.headers ?? [];
+        // Same contact appearing in BOTH From and To of one message (group
+        // threads) should still count as +1, not +2.
+        const seenInMessage = new Set<string>();
         for (const h of headers) {
           if (h.name.toLowerCase() !== 'from' && h.name.toLowerCase() !== 'to') continue;
-          // To: can have multiple addresses
           for (const part of h.value.split(/[,;]/)) {
             const parsed = parseEmailHeader(part);
             if (!parsed) continue;
-            // Skip relay / notification senders that fake a real person's name.
             if (isLikelySystemEmail(parsed.email, parsed.name)) continue;
-            // Filter to those whose name OR email local-part matches the query.
             const localPart = parsed.email.split('@')[0];
             const lowerName = parsed.name.toLowerCase();
-            const lowerQuery = cleaned.toLowerCase();
             if (lowerName.includes(lowerQuery) || localPart.includes(lowerQuery)) {
-              if (!contacts.has(parsed.email)) {
-                contacts.set(parsed.email, {
-                  name: parsed.name || parseFromName(part),
-                  email: parsed.email,
+              if (seenInMessage.has(parsed.email)) continue;
+              seenInMessage.add(parsed.email);
+              const existing = buckets.get(parsed.email);
+              if (existing) {
+                existing.count += 1;
+                // Upgrade an empty display name if we now have one.
+                if (!existing.contact.name && parsed.name) {
+                  existing.contact.name = parsed.name;
+                }
+              } else {
+                buckets.set(parsed.email, {
+                  contact: {
+                    name: parsed.name || parseFromName(part),
+                    email: parsed.email,
+                  },
+                  count: 1,
                 });
               }
             }
@@ -472,7 +503,9 @@ export async function resolveContact(
     }),
   );
 
-  return Array.from(contacts.values());
+  return Array.from(buckets.values())
+    .sort((a, b) => b.count - a.count)
+    .map((b) => ({ ...b.contact, count: b.count }));
 }
 
 // ─── Voice response builder ───────────────────────────────────────────────────
