@@ -91,6 +91,30 @@ export async function restartOnboarding(): Promise<void> {
 
 const TRIPLE_TAP_WINDOW_MS = 800;
 
+// VoiceOver users activate elements with a double-tap. Single-tap focuses but
+// does NOT fire onPress, so spoken prompts that say "tap to continue" leave the
+// user single-tapping in confusion — Mike Fish raised exactly this on the
+// cohort-1 beta. When VoiceOver is active, swap standalone "tap" → "double tap"
+// in narration (leave compounds like "triple-tap" alone).
+function forVO(text: string, voiceOverActive: boolean): string {
+  if (!voiceOverActive) return text;
+  return text
+    .replace(/(?<!(?:triple|double)-)\bTap\b/g, 'Double tap')
+    .replace(/(?<!(?:triple|double)-)\btap\b/g, 'double tap');
+}
+
+// Friendly relative-speed label for the speed-picker sample. Speaking "1.25x"
+// through TTS sounds robotic; descriptive labels give the blind user a sense
+// of where they are in the loop without having to count taps.
+const SPEED_LABEL: Record<number, string> = {
+  0.75: 'slow',
+  1.0: 'normal',
+  1.25: 'a bit faster',
+  1.5: 'medium fast',
+  1.75: 'fast',
+  2.0: 'very fast',
+};
+
 // Short verb-targets — VoiceOver appends "button, double-tap to activate"
 // automatically. Avoid the word "tap" since that implies single-tap to a
 // sighted user but VoiceOver users actually need double-tap.
@@ -168,34 +192,38 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
     if (spokenRef.current.has(step)) return;
     spokenRef.current.add(step);
 
+    // Helper: localize narration for VoiceOver users right before speaking.
+    const say = (text: string, onDone?: () => void, speedOverride?: SpeedStop) =>
+      iris(forVO(text, voiceOverActive), onDone, speedOverride);
+
     switch (step) {
       case 'moment_0_welcome':
         track('onboarding_started');
-        iris("Welcome to Tyto — your voice-first email assistant. Tap anywhere on the screen to get started.");
+        say("Welcome to Tyto — your voice-first email assistant. Tap anywhere on the screen to get started.");
         break;
       case 'step_1_what_is_tyto':
-        iris("Tyto reads your emails and lets you send them by voice. There's no menu to navigate — tap the screen to start a conversation, then just talk. I'll listen, respond, and keep the mic open between turns so you can keep going. Say 'goodbye' when you're done. Tap to continue.");
+        say("Tyto reads your emails and lets you send them by voice. There's no menu to navigate — tap the screen to start a conversation, then just talk. I'll listen, respond, and keep the mic open between turns so you can keep going. Say 'goodbye' when you're done. Tap to continue.");
         break;
       case 'step_voice_speed':
         // Tap = audition the next speed (looping); settle by waiting. The intro
         // is spoken at the current speed; samples at the newly-selected one.
-        iris(
+        say(
           "Let's set how fast I speak. Each time you tap the screen, I'll talk a little faster, and loop back to slow once I reach the top. When a pace feels right, just stop tapping and we'll move on. You can also say 'faster' or 'slower' anytime later.",
           () => armSpeedAdvance(),
         );
         break;
       case 'step_2_mic_pre':
-        iris("I need access to your microphone so you can talk to me. iOS will ask you in a moment — please tap Allow.");
+        say("I need access to your microphone so you can talk to me. iOS will ask you in a moment — please tap Allow.");
         break;
       case 'step_2_mic_denied':
-        iris(
+        say(
           denialCountRef.current > 1
             ? "Still no microphone access. Triple-tap to open Settings, then come back when it's enabled."
             : "Without microphone access, I can't hear you. Tap the screen to try again, or triple-tap to open Settings.",
         );
         break;
       case 'step_privacy':
-        iris(
+        say(
           "Before we connect your Gmail, here's what Tyto can and can't see. " +
           "I can read your unread emails so I can read them aloud to you, and I can send emails on your behalf when you explicitly ask. " +
           "I cannot read your older read mail, I cannot delete anything, and I do not share your data with anyone else. " +
@@ -210,19 +238,23 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
           setStep('step_4_done');
           return;
         }
-        iris("Last step — sign in with Google. This creates your account and connects your Gmail in one go. Tap the screen when you're ready, and tap Allow when Google asks.");
+        say("Last step — sign in with Google. This creates your account and connects your Gmail in one go. Tap the screen when you're ready, and tap Allow when Google asks.");
         break;
       case 'step_3_google_failed':
-        iris("Sign-in didn't complete. Tap the screen to try again.");
+        say("Sign-in didn't complete. Tap the screen to try again.");
         break;
       case 'step_4_done':
         track('onboarding_completed');
-        iris(
+        // Pre-mark onboarded BEFORE narration. The spoken intro is long; if
+        // speech onDone never fires (iOS Speech.speak callback is flaky) AND
+        // the user can't figure out double-tap, force-quitting at least
+        // doesn't trap them back at the welcome step — next launch goes
+        // straight to MainApp because the flag is persisted. handleTap still
+        // calls onComplete to advance mid-narration if they tap.
+        markOnboarded().catch(() => {});
+        say(
           "You're signed in. Tap the screen to start a conversation, then just talk — I'll keep the mic open between turns. Try things like 'read my latest email,' 'read the last email from alex,' or 'send alex an email saying you'll be late.' Use a name from your actual contacts so I can find them. Say 'send' to confirm, 'edit' to change something, or 'cancel' to discard. Say 'goodbye' when you're done. Tap when you're ready.",
-          async () => {
-            await markOnboarded();
-            onComplete();
-          },
+          () => onComplete(),
         );
         break;
     }
@@ -283,10 +315,13 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
       case 'step_voice_speed': {
         // Audition the next speed and re-arm the idle auto-advance. A new sample
         // interrupts any sample still playing (useSpeech stops before speaking),
-        // so rapid taps just walk through the speeds.
+        // so rapid taps just walk through the speeds. We announce the new speed
+        // by name ("normal", "a bit faster", "very fast", …) so blind users
+        // know where they are in the 6-stop loop without counting taps.
         clearSpeedAdvance();
         const { speed: next } = await cycleSpeed();
-        iris("Here's how I'll sound at this speed.", () => armSpeedAdvance(), next);
+        const label = SPEED_LABEL[next] ?? 'this speed';
+        iris(forVO(`Now ${label}. Here's how I sound.`, voiceOverActive), () => armSpeedAdvance(), next);
         return;
       }
       case 'step_2_mic_pre': {
@@ -319,9 +354,12 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
           } else {
             denialCountRef.current += 1;
             iris(
-              denialCountRef.current > 1
-                ? "Still no microphone access. Triple-tap to open Settings, then come back when it's enabled."
-                : "Without microphone access, I can't hear you. Tap the screen to try again, or triple-tap to open Settings.",
+              forVO(
+                denialCountRef.current > 1
+                  ? "Still no microphone access. Triple-tap to open Settings, then come back when it's enabled."
+                  : "Without microphone access, I can't hear you. Tap the screen to try again, or triple-tap to open Settings.",
+                voiceOverActive,
+              ),
             );
           }
         }, TRIPLE_TAP_WINDOW_MS);

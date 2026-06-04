@@ -1,4 +1,24 @@
-const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
+// AI calls go through our Vercel proxy — the real Anthropic / Gemini keys never
+// leave the server, so they can't be extracted from the shipped iOS bundle the
+// way an EXPO_PUBLIC_* key would be. The proxy is a transparent passthrough:
+// same body, same response shape, just a different URL + a shared-secret header
+// (x-tyto-proxy-key) so the proxy can refuse anonymous callers. The shared
+// secret IS in the bundle, but rotating it is cheap (one Vercel env var + one
+// OTA) whereas rotating an Anthropic key required ops on every direct caller.
+const PROXY_BASE = process.env.EXPO_PUBLIC_AI_PROXY_URL ?? 'https://tyto-landing.vercel.app';
+const PROXY_KEY = process.env.EXPO_PUBLIC_PROXY_KEY ?? '';
+const ANTHROPIC_URL = `${PROXY_BASE}/api/ai/anthropic`;
+const GEMINI_AUDIO_URL = `${PROXY_BASE}/api/ai/gemini-audio`;
+// Headers every Anthropic call sends — anthropic-version is no longer needed
+// here (the proxy adds it server-side), only the shared secret.
+const ANTHROPIC_HEADERS = {
+  'Content-Type': 'application/json',
+  'x-tyto-proxy-key': PROXY_KEY,
+};
+const GEMINI_HEADERS = {
+  'Content-Type': 'application/json',
+  'x-tyto-proxy-key': PROXY_KEY,
+};
 // Model split per task:
 //   Haiku  — structured JSON tasks (intent parsing) + cheap edits + summaries
 //   Sonnet — email drafting, where the user judges output harshly
@@ -6,7 +26,6 @@ const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 // https://docs.claude.com/en/about-claude/models/overview.
 const HAIKU_MODEL = 'claude-haiku-4-5-20251001';
 const SONNET_MODEL = 'claude-sonnet-4-6';
-const GEMINI_AUDIO_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${process.env.EXPO_PUBLIC_GEMINI_API_KEY}`;
 
 // ─── Session cost guard ──────────────────────────────────────────────────────
 // Hard cap on Sonnet calls per conversation. After the cap, draft calls fall
@@ -367,11 +386,7 @@ export async function parseIntent(
   try {
     const res = await fetch(ANTHROPIC_URL, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': process.env.EXPO_PUBLIC_ANTHROPIC_API_KEY ?? '',
-        'anthropic-version': '2023-06-01',
-      },
+      headers: ANTHROPIC_HEADERS,
       body: JSON.stringify({
         model: HAIKU_MODEL,
         max_tokens: 256,
@@ -475,11 +490,7 @@ export async function summarizeEmail(
   try {
     const res = await fetch(ANTHROPIC_URL, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': process.env.EXPO_PUBLIC_ANTHROPIC_API_KEY ?? '',
-        'anthropic-version': '2023-06-01',
-      },
+      headers: ANTHROPIC_HEADERS,
       body: JSON.stringify({
         // Haiku here on purpose: summarization is high-volume (every email read),
         // and the quality gap vs Sonnet is small for rote distillation tasks.
@@ -602,11 +613,7 @@ export async function draftEmail(opts: {
   try {
     const res = await fetch(ANTHROPIC_URL, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': process.env.EXPO_PUBLIC_ANTHROPIC_API_KEY ?? '',
-        'anthropic-version': '2023-06-01',
-      },
+      headers: ANTHROPIC_HEADERS,
       body: JSON.stringify({
         // Sonnet for drafts (user-judged output) up to the per-session cap,
         // then Haiku fallback so cost-per-conversation stays bounded.
@@ -637,11 +644,7 @@ export async function editDraft(
   try {
     const res = await fetch(ANTHROPIC_URL, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': process.env.EXPO_PUBLIC_ANTHROPIC_API_KEY ?? '',
-        'anthropic-version': '2023-06-01',
-      },
+      headers: ANTHROPIC_HEADERS,
       body: JSON.stringify({
         // Haiku here too — applying a targeted edit ("make it shorter", "change time to 4pm")
         // is rote, not creative. Sonnet doesn't add value worth its 3x cost.
@@ -673,7 +676,7 @@ export async function parseIntentFromAudio(
   try {
     const res = await fetch(GEMINI_AUDIO_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: GEMINI_HEADERS,
       body: JSON.stringify({
         contents: [{
           parts: [

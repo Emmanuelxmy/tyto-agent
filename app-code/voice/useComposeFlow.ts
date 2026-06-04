@@ -5,11 +5,13 @@ import { draftEmail, editDraft, localMatch } from '../ai/intentParser';
 
 export type ComposeStep =
   | 'idle'
-  | 'to'           // need recipient (email or name)
-  | 'disambiguate' // multiple matches — user picks one
-  | 'topic'        // recipient locked; ask user what the email is about
-  | 'editing'      // user said "edit" at confirm; awaiting their change instruction
-  | 'confirm';     // draft is ready; awaiting send/edit/redo/cancel
+  | 'to'                // need recipient (email or name)
+  | 'disambiguate'      // multiple matches — user picks one
+  | 'topic'             // recipient locked; ask user what the email is about
+  | 'editing'           // user said "edit" at confirm; awaiting subject/body choice or free instruction
+  | 'editing_subject'   // user picked "subject"; awaiting new subject (verbatim replace)
+  | 'editing_body'      // user picked "body"; awaiting new body (verbatim replace)
+  | 'confirm';          // draft is ready; awaiting send/edit/redo/cancel
 
 export interface ComposeState {
   step: ComposeStep;
@@ -325,17 +327,58 @@ export function useComposeFlow(): ComposeFlowResult {
         }
 
         case 'editing': {
-          if (!trimmed) return { done: false, prompt: 'What would you like to change?' };
+          if (!trimmed) {
+            // Re-ask if user said nothing — accessible re-prompt.
+            const subjectClause = current.replyTo
+              ? "I can change the body — the subject stays the same for replies."
+              : 'Say "subject" or "body" — or describe a specific change.';
+            return { done: false, prompt: `What would you like to change? ${subjectClause}` };
+          }
+          // Mike Fish (AppleVis tester) flagged that the old free-form prompt
+          // confused him — saying "the subject" did nothing because the AI
+          // edit path couldn't act on a target name alone. New structure:
+          //   - "subject" / "body" → deterministic verbatim replace path
+          //   - anything else      → AI edit (the old free-form behavior)
+          const wantsSubject = /^(the )?subject( line)?$|^edit (the )?subject$|^change (the )?subject$/i.test(trimmed);
+          const wantsBody = /^(the )?body$|^(the )?message( body)?$|^edit (the )?body$|^change (the )?body$/i.test(trimmed);
+          if (wantsSubject) {
+            if (current.replyTo) {
+              return {
+                done: false,
+                prompt: `The subject stays "${current.subject}" because this is a reply. Say "body" to edit the body, or describe a specific change.`,
+              };
+            }
+            setComposeState({ ...current, step: 'editing_subject' });
+            return { done: false, prompt: 'Say the new subject.' };
+          }
+          if (wantsBody) {
+            setComposeState({ ...current, step: 'editing_body' });
+            return { done: false, prompt: 'Say the new body — the whole thing.' };
+          }
+          // Free-form AI edit (the original path) for instructions like
+          // "make it shorter" or "change Thursday to Friday".
           const revised = await editDraft(current.subject, current.body, trimmed);
           if (!revised) {
             return {
               done: false,
-              prompt: "I couldn't apply that. Say it differently, or say 'send' to send the current version.",
+              prompt: "I couldn't apply that. Say \"subject\" or \"body\" to replace just that part, or try a different instruction.",
             };
           }
           const revisedSubject = current.replyTo ? replySubject(current.replyTo.subject) : revised.subject;
           setComposeState({ ...current, step: 'confirm', subject: revisedSubject, body: revised.body });
           return { done: false, prompt: `Updated. ${draftReadback(revisedSubject, revised.body)} Send, edit again, or cancel?` };
+        }
+
+        case 'editing_subject': {
+          if (!trimmed) return { done: false, prompt: 'Say the new subject.' };
+          setComposeState({ ...current, step: 'confirm', subject: trimmed });
+          return { done: false, prompt: `Subject changed. ${draftReadback(trimmed, current.body)} Send, edit again, or cancel?` };
+        }
+
+        case 'editing_body': {
+          if (!trimmed) return { done: false, prompt: 'Say the new body.' };
+          setComposeState({ ...current, step: 'confirm', body: trimmed });
+          return { done: false, prompt: `Body changed. ${draftReadback(current.subject, trimmed)} Send, edit again, or cancel?` };
         }
 
         case 'confirm': {
@@ -346,7 +389,13 @@ export function useComposeFlow(): ComposeFlowResult {
           }
           if (firstHit(lower, EDIT_WORDS)) {
             setComposeState({ ...current, step: 'editing' });
-            return { done: false, prompt: 'What would you like to change?' };
+            // Discoverable structure for blind users: name the two targets
+            // explicitly so they don't have to guess what counts as an
+            // editable thing. Free-form instructions still work.
+            const prompt = current.replyTo
+              ? 'I can change the body — the subject stays the same for replies. Say the new body, or describe a specific change.'
+              : 'Do you want to change the subject or the body? Say "subject", "body", or describe a specific change like "make it shorter".';
+            return { done: false, prompt };
           }
           if (firstHit(lower, REDO_WORDS)) {
             setComposeState({ ...INITIAL, step: 'to' });

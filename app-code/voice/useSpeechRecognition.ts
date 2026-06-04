@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
+import { setAudioModeAsync } from 'expo-audio';
 
 // expo-speech-recognition is a native module — not available in Expo Go.
 // Top-level import crashes the JS bundle before the app registers.
@@ -7,6 +8,23 @@ let mod: any = null;
 try {
   mod = require('expo-speech-recognition');
 } catch {}
+
+// Audio session settings. iOS defaults .playAndRecord output to the receiver
+// (earpiece) when VoiceOver is also active — Mike Fish reported exactly this:
+// the mic-listening audio came out his earpiece, not the speaker. We force
+// `shouldRouteThroughEarpiece: false` right before STT starts and right after
+// it stops so the route stays on the speaker through the whole turn,
+// regardless of what expo-speech-recognition does to the session internally.
+const RECORDING_MODE = {
+  allowsRecording: true,
+  playsInSilentMode: true,
+  shouldRouteThroughEarpiece: false,
+} as const;
+const PLAYBACK_MODE = {
+  allowsRecording: false,
+  playsInSilentMode: true,
+  shouldRouteThroughEarpiece: false,
+} as const;
 
 export function useSpeechRecognition(
   onResult: (transcript: string) => void,
@@ -61,6 +79,9 @@ export function useSpeechRecognition(
     try {
       const { granted } = await mod.ExpoSpeechRecognitionModule.requestPermissionsAsync();
       if (!granted) return false;
+      // Force speaker output BEFORE STT initialises its session. Without this,
+      // iOS with VoiceOver routes the live audio to the earpiece.
+      try { await setAudioModeAsync(RECORDING_MODE); } catch {}
       volumeRef.current = 0;
       setListening(true);
       mod.ExpoSpeechRecognitionModule.start({
@@ -78,6 +99,9 @@ export function useSpeechRecognition(
 
   const stop = useCallback(() => {
     try { mod?.ExpoSpeechRecognitionModule?.stop(); } catch {}
+    // Drop back to playback-only mode so the orange recording dot doesn't
+    // linger and TTS still routes through the speaker.
+    setAudioModeAsync(PLAYBACK_MODE).catch(() => {});
     volumeRef.current = 0;
     setListening(false);
   }, []);

@@ -249,7 +249,10 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
         onDone: () => {
           if (!sayHint) { finish(); return; }
           setTimeout(() => {
-            speak('Tap to start a conversation.', { speed, voice: voiceId, onDone: finish });
+            const hint = voiceOverRef.current
+              ? 'Double tap to start a conversation.'
+              : 'Tap to start a conversation.';
+            speak(hint, { speed, voice: voiceId, onDone: finish });
           }, 600);
         },
       });
@@ -263,7 +266,10 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
     const timer = setTimeout(() => {
       // The greeting already says "Tap to start a conversation," so suppress the
       // auto-appended hint — otherwise the CTA is spoken twice, ~600ms apart.
-      tyto("Hey, I'm Tyto. Tap to start a conversation.", 'idle', undefined, { suppressHint: true });
+      const opener = voiceOverRef.current
+        ? "Hey, I'm Tyto. Double tap to start a conversation."
+        : "Hey, I'm Tyto. Tap to start a conversation.";
+      tyto(opener, 'idle', undefined, { suppressHint: true });
     }, 800);
     return () => clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
