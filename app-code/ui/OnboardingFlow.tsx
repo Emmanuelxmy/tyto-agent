@@ -164,12 +164,15 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
   }, [onComplete]);
 
   // Safety net for the finish screen: iOS Speech.speak's onDone is flaky and
-  // the closing line is long. If onDone never fires AND the user doesn't tap,
-  // finish anyway after a generous delay so "Get started" can't freeze (the
-  // exact symptom Mike Fish reported after Gmail sign-in).
+  // the closing line is long (~90 words ≈ 30s at 1.0x, ~40s at 0.75x). This is
+  // a pure BACKSTOP — normal completion is onDone or a (double-)tap, both far
+  // sooner. It MUST outlast the narration at any speed, or it would cut Tyto
+  // off mid-sentence and yank the user into MainApp. 60s clears the slowest
+  // case with margin while still guaranteeing the finish screen can't freeze
+  // permanently (the symptom Mike Fish reported after Gmail sign-in).
   useEffect(() => {
     if (step !== 'step_4_done') return;
-    const t = setTimeout(() => finishOnboarding(), 20000);
+    const t = setTimeout(() => finishOnboarding(), 60000);
     return () => clearTimeout(t);
   }, [step, finishOnboarding]);
 
