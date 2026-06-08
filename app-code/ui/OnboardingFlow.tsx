@@ -11,7 +11,7 @@ import * as Haptics from 'expo-haptics';
 import * as SecureStore from 'expo-secure-store';
 import ParticleField from './ParticleField';
 import StatusLayer from './StatusLayer';
-import { useSpeech, SpeedStop } from '../voice/useSpeech';
+import { useSpeech } from '../voice/useSpeech';
 import { useVoiceSettings } from '../voice/useVoiceSettings';
 import { useSpeechRecognition } from '../voice/useSpeechRecognition';
 import { useVoiceOver } from '../voice/useVoiceOver';
@@ -25,7 +25,6 @@ export const ONBOARDED_KEY = 'tyto_onboarded';
 export type Step =
   | 'moment_0_welcome'
   | 'step_1_what_is_tyto'
-  | 'step_voice_speed'
   | 'step_2_mic_pre'
   | 'step_2_mic_denied'
   | 'step_privacy'
@@ -103,25 +102,12 @@ function forVO(text: string, voiceOverActive: boolean): string {
     .replace(/(?<!(?:triple|double)-)\btap\b/g, 'double tap');
 }
 
-// Friendly relative-speed label for the speed-picker sample. Speaking "1.25x"
-// through TTS sounds robotic; descriptive labels give the blind user a sense
-// of where they are in the loop without having to count taps.
-const SPEED_LABEL: Record<number, string> = {
-  0.75: 'slow',
-  1.0: 'normal',
-  1.25: 'a bit faster',
-  1.5: 'medium fast',
-  1.75: 'fast',
-  2.0: 'very fast',
-};
-
 // Short verb-targets — VoiceOver appends "button, double-tap to activate"
 // automatically. Avoid the word "tap" since that implies single-tap to a
 // sighted user but VoiceOver users actually need double-tap.
 const ACCESSIBILITY_LABELS: Record<Step, string> = {
   moment_0_welcome:     'Continue',
   step_1_what_is_tyto:  'Continue',
-  step_voice_speed:     'Change speaking speed',
   step_2_mic_pre:       'Allow microphone',
   step_2_mic_denied:    'Retry microphone',
   step_privacy:         'Continue to Google sign-in',
@@ -137,7 +123,7 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
   const [responseText, setResponseText] = useState('');
 
   const { speak } = useSpeech();
-  const { speed, cycleSpeed } = useVoiceSettings();
+  const { speed } = useVoiceSettings();
   const { isActive: voiceOverActive } = useVoiceOver();
   const { requestPermissions: requestMicPermission } = useSpeechRecognition(() => {});
   const { status: gmailStatus, connect: connectGoogle, response: googleResponse } = useGoogleAuth();
@@ -146,16 +132,16 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
   const speakingRef    = useRef(false);
   const denialCountRef = useRef(0);
 
-  // Every narration line is spoken at the user's chosen speed (default 1.0
-  // until they set it on the speed step), so the rest of onboarding — including
-  // the long privacy disclosure — plays back at their pace. A per-utterance
-  // override lets the speed picker audition a faster rate before it's saved.
-  const iris = useCallback((text: string, onDone?: () => void, speedOverride?: SpeedStop) => {
+  // Every narration line is spoken at the user's persisted speed (default 1.0),
+  // so the whole flow — including the long privacy disclosure — plays at their
+  // pace. They tune it by voice ("faster" / "slower" / "change voice") once
+  // they're in the app; there's no speed step in onboarding anymore.
+  const iris = useCallback((text: string, onDone?: () => void) => {
     setResponseText(text);
     setParticleState('speaking');
     speakingRef.current = true;
     speak(text, {
-      speed: speedOverride ?? speed,
+      speed,
       onDone: () => {
         setParticleState('onboarding');
         speakingRef.current = false;
@@ -164,28 +150,28 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
     });
   }, [speak, speed]);
 
-  // ─── Speed-step auto-advance ─────────────────────────────────────────────
-  // The speed step has no separate "continue" target — once a sample finishes
-  // and the user stops tapping for a moment, we move on. Each tap auditions the
-  // next speed and re-arms this timer; settling on a pace means doing nothing.
-  const SPEED_STEP_IDLE_MS = 4500;
-  const speedAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const clearSpeedAdvance = useCallback(() => {
-    if (speedAdvanceTimerRef.current) {
-      clearTimeout(speedAdvanceTimerRef.current);
-      speedAdvanceTimerRef.current = null;
-    }
-  }, []);
-  const armSpeedAdvance = useCallback(() => {
-    clearSpeedAdvance();
-    speedAdvanceTimerRef.current = setTimeout(() => setStep('step_2_mic_pre'), SPEED_STEP_IDLE_MS);
-  }, [clearSpeedAdvance]);
+  // ─── Onboarding completion (guarded) ─────────────────────────────────────
+  // Single funnel so speech-onDone, a tap, and the safety watchdog below can't
+  // double-fire onComplete. markOnboarded() is also called before the long
+  // closing line plays (see step_4_done), so a force-quit still lands the user
+  // in the app rather than back at the welcome screen.
+  const completedRef = useRef(false);
+  const finishOnboarding = useCallback(() => {
+    if (completedRef.current) return;
+    completedRef.current = true;
+    markOnboarded().catch(() => {});
+    onComplete();
+  }, [onComplete]);
 
-  // Drop any pending speed-advance timer whenever we leave the speed step.
+  // Safety net for the finish screen: iOS Speech.speak's onDone is flaky and
+  // the closing line is long. If onDone never fires AND the user doesn't tap,
+  // finish anyway after a generous delay so "Get started" can't freeze (the
+  // exact symptom Mike Fish reported after Gmail sign-in).
   useEffect(() => {
-    if (step !== 'step_voice_speed') clearSpeedAdvance();
-    return clearSpeedAdvance;
-  }, [step, clearSpeedAdvance]);
+    if (step !== 'step_4_done') return;
+    const t = setTimeout(() => finishOnboarding(), 20000);
+    return () => clearTimeout(t);
+  }, [step, finishOnboarding]);
 
   // ─── Step narration ─────────────────────────────────────────────────────
   useEffect(() => safeEffect(`OnboardingFlow.stepNarration.${step}`, () => {
@@ -193,8 +179,8 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
     spokenRef.current.add(step);
 
     // Helper: localize narration for VoiceOver users right before speaking.
-    const say = (text: string, onDone?: () => void, speedOverride?: SpeedStop) =>
-      iris(forVO(text, voiceOverActive), onDone, speedOverride);
+    const say = (text: string, onDone?: () => void) =>
+      iris(forVO(text, voiceOverActive), onDone);
 
     switch (step) {
       case 'moment_0_welcome':
@@ -203,14 +189,6 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
         break;
       case 'step_1_what_is_tyto':
         say("Tyto reads your emails and lets you send them by voice. There's no menu to navigate — tap the screen to start a conversation, then just talk. I'll listen, respond, and keep the mic open between turns so you can keep going. Say 'goodbye' when you're done. Tap to continue.");
-        break;
-      case 'step_voice_speed':
-        // Tap = audition the next speed (looping); settle by waiting. The intro
-        // is spoken at the current speed; samples at the newly-selected one.
-        say(
-          "Let's set how fast I speak. Each time you tap the screen, I'll talk a little faster, and loop back to slow once I reach the top. When a pace feels right, just stop tapping and we'll move on. You can also say 'faster' or 'slower' anytime later.",
-          () => armSpeedAdvance(),
-        );
         break;
       case 'step_2_mic_pre':
         say("I need access to your microphone so you can talk to me. iOS will ask you in a moment — please tap Allow.");
@@ -245,16 +223,12 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
         break;
       case 'step_4_done':
         track('onboarding_completed');
-        // Pre-mark onboarded BEFORE narration. The spoken intro is long; if
-        // speech onDone never fires (iOS Speech.speak callback is flaky) AND
-        // the user can't figure out double-tap, force-quitting at least
-        // doesn't trap them back at the welcome step — next launch goes
-        // straight to MainApp because the flag is persisted. handleTap still
-        // calls onComplete to advance mid-narration if they tap.
+        // markOnboarded persists BEFORE the long closing line. Flaky iOS speech
+        // onDone + the finish watchdog above are the backstops against a freeze.
         markOnboarded().catch(() => {});
         say(
-          "You're signed in. Tap the screen to start a conversation, then just talk — I'll keep the mic open between turns. Try things like 'read my latest email,' 'read the last email from alex,' or 'send alex an email saying you'll be late.' Use a name from your actual contacts so I can find them. Say 'send' to confirm, 'edit' to change something, or 'cancel' to discard. Say 'goodbye' when you're done. Tap when you're ready.",
-          () => onComplete(),
+          "You're signed in. Tap the screen to start a conversation, then just talk — I'll keep the mic open between turns. Try things like 'read my latest email,' 'read the last email from alex,' or 'send alex an email saying you'll be late.' Use a name from your actual contacts so I can find them. Say 'send' to confirm, 'edit' to change something, or 'cancel' to discard. You can say 'faster,' 'slower,' or 'change voice' anytime to tune how I sound. Say 'goodbye' when you're done. Tap when you're ready.",
+          () => finishOnboarding(),
         );
         break;
     }
@@ -296,12 +270,9 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
   const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handleTap = useCallback(async () => {
-    // Step 4 and the speed step must always be tappable so a stuck speech onDone
-    // never strands the user: step 4 is the final screen, and the speed step
-    // would otherwise trap a user whose intro narration's onDone never fired
-    // (no tap accepted → no auto-advance armed). Tapping there interrupts the
-    // current sample and plays the next speed, which is the intended gesture.
-    if (speakingRef.current && step !== 'step_4_done' && step !== 'step_voice_speed') return;
+    // Step 4 must always be tappable so a stuck speech onDone never strands the
+    // user on the final screen.
+    if (speakingRef.current && step !== 'step_4_done') return;
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
@@ -310,20 +281,8 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
         setStep('step_1_what_is_tyto');
         return;
       case 'step_1_what_is_tyto':
-        setStep('step_voice_speed');
+        setStep('step_2_mic_pre');
         return;
-      case 'step_voice_speed': {
-        // Audition the next speed and re-arm the idle auto-advance. A new sample
-        // interrupts any sample still playing (useSpeech stops before speaking),
-        // so rapid taps just walk through the speeds. We announce the new speed
-        // by name ("normal", "a bit faster", "very fast", …) so blind users
-        // know where they are in the 6-stop loop without counting taps.
-        clearSpeedAdvance();
-        const { speed: next } = await cycleSpeed();
-        const label = SPEED_LABEL[next] ?? 'this speed';
-        iris(forVO(`Now ${label}. Here's how I sound.`, voiceOverActive), () => armSpeedAdvance(), next);
-        return;
-      }
       case 'step_2_mic_pre': {
         const granted = await requestMicPermission();
         track(granted ? 'mic_granted' : 'mic_denied', { attempt: 1 });
@@ -379,13 +338,12 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
       case 'step_4_done':
         // Fallback: speech onDone (which normally completes onboarding) is
         // flaky on iOS — let a tap finish the flow if the user is waiting.
-        await markOnboarded();
-        onComplete();
+        finishOnboarding();
         return;
       default:
         return;
     }
-  }, [step, requestMicPermission, connectGoogle, iris, onComplete, cycleSpeed, clearSpeedAdvance, armSpeedAdvance]);
+  }, [step, requestMicPermission, connectGoogle, iris, finishOnboarding]);
 
   return (
     <View style={styles.root}>

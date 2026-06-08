@@ -65,6 +65,14 @@ const REDO_WORDS = new Set([
 const CANCEL_WORDS = new Set([
   'cancel', 'cancel email', 'cancel the email', 'never mind', 'nevermind', 'stop', 'forget it',
 ]);
+// Read-back: re-read the current draft aloud, then stay at confirm. Mike Fish
+// asked for this — saying "read it" used to fall through to the catch-all and
+// trap the user in the send/edit/cancel loop with no way to hear the draft.
+const READ_WORDS = new Set([
+  'read it', 'read it back', 'read that', 'read that back', 'read the draft',
+  'read back', 'read it to me', 'read', 'read again', 'say it again',
+  'what does it say', 'repeat', 'repeat it',
+]);
 
 function looksLikeEmail(s: string): boolean {
   return /\S+@\S+\.\S+/.test(s);
@@ -407,10 +415,35 @@ export function useComposeFlow(): ComposeFlowResult {
         }
 
         case 'confirm': {
+          const bare = lower.replace(/[.!,?;:]+$/, '').trim();
           if (firstHit(lower, SEND_WORDS)) {
             const { to, toName, subject, body, replyTo } = current;
             setComposeState(INITIAL);
             return { done: true, to, toLabel: toName || to, subject, body, replyTo };
+          }
+          // Read the draft back, then stay at confirm (item 3 — Mike Fish).
+          if (READ_WORDS.has(bare)) {
+            return {
+              done: false,
+              prompt: `${draftReadback(current.subject, current.body)} Send, edit, or cancel?`,
+            };
+          }
+          // Direct "edit subject" / "edit body" — jump straight to the verbatim
+          // replace path without the intermediate "subject or body?" question
+          // (Mike asked for explicit commands).
+          if (/^(edit|change|fix|update|redo)\s+(the\s+)?subject(\s+line)?$/.test(bare)) {
+            if (current.replyTo) {
+              return {
+                done: false,
+                prompt: `The subject stays "${current.subject}" on a reply. Say "edit body", "read it back", "send", or "cancel".`,
+              };
+            }
+            setComposeState({ ...current, step: 'editing_subject' });
+            return { done: false, prompt: 'Say the new subject.' };
+          }
+          if (/^(edit|change|fix|update|redo)\s+(the\s+)?(body|message|email|content)$/.test(bare)) {
+            setComposeState({ ...current, step: 'editing_body' });
+            return { done: false, prompt: 'Say the new body — the whole thing.' };
           }
           if (firstHit(lower, EDIT_WORDS)) {
             setComposeState({ ...current, step: 'editing' });
@@ -428,7 +461,7 @@ export function useComposeFlow(): ComposeFlowResult {
           }
           return {
             done: false,
-            prompt: `Say "send", "edit" to revise, "redo" to start over, or "cancel" to discard.`,
+            prompt: `Say "send", "read it back" to hear it again, "edit" to change it, "redo" to start over, or "cancel".`,
           };
         }
 

@@ -1,5 +1,4 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { setAudioModeAsync } from 'expo-audio';
 
 // expo-speech-recognition is a native module — not available in Expo Go.
 // Top-level import crashes the JS bundle before the app registers.
@@ -9,21 +8,21 @@ try {
   mod = require('expo-speech-recognition');
 } catch {}
 
-// Audio session settings. iOS defaults .playAndRecord output to the receiver
-// (earpiece) when VoiceOver is also active — Mike Fish reported exactly this:
-// the mic-listening audio came out his earpiece, not the speaker. We force
-// `shouldRouteThroughEarpiece: false` right before STT starts and right after
-// it stops so the route stays on the speaker through the whole turn,
-// regardless of what expo-speech-recognition does to the session internally.
-const RECORDING_MODE = {
-  allowsRecording: true,
-  playsInSilentMode: true,
-  shouldRouteThroughEarpiece: false,
-} as const;
-const PLAYBACK_MODE = {
-  allowsRecording: false,
-  playsInSilentMode: true,
-  shouldRouteThroughEarpiece: false,
+// Audio-session category we hand to expo-speech-recognition's own start().
+//
+// THE EARPIECE BUG (Mike Fish, cohort 1): with VoiceOver on, Tyto's audio
+// came out the earpiece, not the loudspeaker — inaudible at arm's length.
+// An earlier fix tried to force this with expo-audio's setAudioModeAsync(),
+// but that fights expo-speech-recognition for the same AVAudioSession and the
+// library's own session setup wins. The library's README is explicit: pass
+// the category THROUGH its start() via `iosCategory`. `defaultToSpeaker` is
+// the option that keeps playAndRecord output on the loudspeaker instead of
+// the receiver. We set it explicitly (it matches the library default) so a
+// prior playback session can never leave us routed to the earpiece.
+const STT_IOS_CATEGORY = {
+  category: 'playAndRecord',
+  categoryOptions: ['defaultToSpeaker', 'allowBluetooth'],
+  mode: 'measurement',
 } as const;
 
 export function useSpeechRecognition(
@@ -50,6 +49,17 @@ export function useSpeechRecognition(
     }
   }, []);
 
+  // Hand the recognition audio session back so a lingering playAndRecord
+  // session doesn't route Tyto's following TTS to the earpiece. Best-effort:
+  // the API only exists on iOS native builds.
+  const releaseAudioSession = useCallback(() => {
+    try {
+      mod?.ExpoSpeechRecognitionModule?.setAudioSessionActiveIOS?.(false, {
+        notifyOthersOnDeactivation: true,
+      });
+    } catch {}
+  }, []);
+
   // Wire up events only if the native module loaded
   const noop = useCallback(() => {}, []);
   const useEvent = mod?.useSpeechRecognitionEvent ?? noop;
@@ -63,8 +73,20 @@ export function useSpeechRecognition(
     }
   });
 
-  useEvent('error', () => { setListening(false); volumeRef.current = 0; onError?.(); });
-  useEvent('end', () => { setListening(false); volumeRef.current = 0; });
+  useEvent('error', () => {
+    setListening(false);
+    volumeRef.current = 0;
+    releaseAudioSession();
+    onError?.();
+  });
+  useEvent('end', () => {
+    setListening(false);
+    volumeRef.current = 0;
+    // Recognition fully ended → release its playAndRecord session so it can't
+    // linger and capture Tyto's TTS (which would then play out the earpiece).
+    // useSpeech re-activates a playback+speaker session before each utterance.
+    releaseAudioSession();
+  });
 
   // Native STT fires volume in dBFS roughly -2 to 10 dB.
   // Per the library docs, anything below 0 dB is inaudible — map 0..10 to 0..1
@@ -79,9 +101,6 @@ export function useSpeechRecognition(
     try {
       const { granted } = await mod.ExpoSpeechRecognitionModule.requestPermissionsAsync();
       if (!granted) return false;
-      // Force speaker output BEFORE STT initialises its session. Without this,
-      // iOS with VoiceOver routes the live audio to the earpiece.
-      try { await setAudioModeAsync(RECORDING_MODE); } catch {}
       volumeRef.current = 0;
       setListening(true);
       mod.ExpoSpeechRecognitionModule.start({
@@ -89,6 +108,9 @@ export function useSpeechRecognition(
         interimResults: false,
         // Volume metering defaults off — must enable explicitly for the orb to react to mic input
         volumeChangeEventOptions: { enabled: true, intervalMillis: 100 },
+        // Keep listening + subsequent playback on the loudspeaker (see note
+        // on STT_IOS_CATEGORY). This is the real earpiece fix.
+        iosCategory: STT_IOS_CATEGORY,
       });
       return true;
     } catch {
@@ -98,10 +120,9 @@ export function useSpeechRecognition(
   }, [isAvailable]);
 
   const stop = useCallback(() => {
+    // Session release happens on the 'end'/'error' events (after the final
+    // result is delivered) so we don't tear the session down mid-result.
     try { mod?.ExpoSpeechRecognitionModule?.stop(); } catch {}
-    // Drop back to playback-only mode so the orange recording dot doesn't
-    // linger and TTS still routes through the speaker.
-    setAudioModeAsync(PLAYBACK_MODE).catch(() => {});
     volumeRef.current = 0;
     setListening(false);
   }, []);
