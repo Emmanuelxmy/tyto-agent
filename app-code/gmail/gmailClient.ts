@@ -1,3 +1,5 @@
+import * as SecureStore from 'expo-secure-store';
+
 const BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
 export class GmailApiError extends Error {
@@ -339,35 +341,108 @@ export interface SendEmailParams {
   threadId?: string;
 }
 
+// UTF-8 → base64 (standard). The RN runtime's btoa is Latin1-only, so we
+// round-trip through encodeURIComponent/unescape to turn UTF-8 into a byte
+// string first. Shared by the body encoder and the RFC 2047 header encoder.
+function utf8ToBase64(s: string): string {
+  return btoa(unescape(encodeURIComponent(s)));
+}
+
+// A header value must be a single line of ASCII. Strip CR/LF (also closes a
+// header-injection hole) and collapse whitespace.
+function sanitizeHeader(v: string): string {
+  return (v ?? '').replace(/[\r\n\t]+/g, ' ').trim();
+}
+
+// RFC 2047 "encoded-word" for header values that contain non-ASCII. Gmail
+// rejects raw non-ASCII bytes in headers as a malformed message — and
+// AI-drafted subjects routinely include em-dashes (—) and curly quotes (’ “ ”),
+// while real contacts have accented names. Pure-ASCII values pass through
+// untouched so normal subjects stay human-readable on the wire.
+function encodeHeaderWord(v: string): string {
+  const clean = sanitizeHeader(v);
+  // eslint-disable-next-line no-control-regex
+  if (/^[\x00-\x7F]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${utf8ToBase64(clean)}?=`;
+}
+
+// Reduce any recipient string to a single deliverable, bare address. Accepts
+// "Name <a@b.com>", "a@b.com", stray quotes/whitespace, or a raw From header
+// (the reply path uses the original sender verbatim, and the full-history
+// contact search can surface display-name-laden values). Guarantees the To
+// header is a clean address Gmail will accept.
+function bareAddress(to: string): string {
+  const angled = to.match(/<([^>]+)>/);
+  const candidate = (angled ? angled[1] : to).trim();
+  const m = candidate.match(/[^\s,;<>"]+@[^\s,;<>"]+/);
+  return (m ? m[0] : candidate).trim();
+}
+
+// Diagnostic: persist the constructed MIME + base64url payload (capped) so a
+// failed send can be inspected from a tester's device. Best-effort.
+const SEND_DEBUG_KEY = 'tyto_last_send_debug';
+async function recordSendDebug(mime: string, raw: string, error?: string): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(
+      SEND_DEBUG_KEY,
+      JSON.stringify({ at: Date.now(), error: error ?? null, mime: mime.slice(0, 1500), raw: raw.slice(0, 1500) }),
+    );
+  } catch {}
+}
+export async function getLastSendDebug(): Promise<string | null> {
+  try { return await SecureStore.getItemAsync(SEND_DEBUG_KEY); } catch { return null; }
+}
+
 export async function sendEmail(
   accessToken: string,
   params: SendEmailParams,
 ): Promise<void> {
-  const headers = [
-    `To: ${params.to}`,
-    `Subject: ${params.subject}`,
-    'Content-Type: text/plain; charset=utf-8',
+  const to = bareAddress(params.to);
+  const headerLines = [
+    `To: ${to}`,
+    `Subject: ${encodeHeaderWord(params.subject)}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
     ...(params.replyToMessageId
-      ? [`In-Reply-To: ${params.replyToMessageId}`, `References: ${params.replyToMessageId}`]
+      ? [
+          `In-Reply-To: ${sanitizeHeader(params.replyToMessageId)}`,
+          `References: ${sanitizeHeader(params.replyToMessageId)}`,
+        ]
       : []),
-  ].join('\r\n');
+  ];
 
-  const raw = btoa(unescape(encodeURIComponent(`${headers}\r\n\r\n${params.body}`)))
+  // Body goes out base64-encoded (declared via Content-Transfer-Encoding), so
+  // apostrophes, em-dashes, accents — anything voice dictation or the AI
+  // produces — can never break the message. Wrapped at 76 cols per RFC 2045.
+  const bodyB64 = utf8ToBase64(params.body).replace(/(.{76})/g, '$1\r\n');
+  const mime = `${headerLines.join('\r\n')}\r\n\r\n${bodyB64}`;
+
+  // The whole MIME is ASCII now (headers encoded, body base64), but keep the
+  // UTF-8-safe transform for belt-and-suspenders, then make it base64url.
+  const raw = utf8ToBase64(mime)
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '');
 
-  await gmailFetch(
-    '/messages/send',
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        raw,
-        ...(params.threadId ? { threadId: params.threadId } : {}),
-      }),
-    },
-  );
+  try {
+    await gmailFetch(
+      '/messages/send',
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          raw,
+          ...(params.threadId ? { threadId: params.threadId } : {}),
+        }),
+      },
+    );
+  } catch (e) {
+    // Capture the exact payload Gmail rejected so we can diagnose from a
+    // tester's device if "malformed" recurs.
+    await recordSendDebug(mime, raw, e instanceof Error ? e.message : String(e));
+    throw e;
+  }
 }
 
 // ─── Voice response builder ───────────────────────────────────────────────────
