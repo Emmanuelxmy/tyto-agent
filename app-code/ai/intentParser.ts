@@ -62,6 +62,9 @@ export type IntentAction =
   | 'speak_faster'
   | 'speak_slower'
   | 'change_voice'
+  | 'sign_out'
+  | 'delete_data'
+  | 'privacy'
   | 'exit'
   | 'unknown';
 
@@ -77,7 +80,7 @@ Parse the user's voice command and return ONLY valid JSON. No markdown, no code 
 
 Schema:
 {
-  "action": "read_emails" | "read_email" | "read_full" | "next_email" | "previous_email" | "connect_gmail" | "compose_email" | "reply_email" | "greeting" | "repeat" | "help" | "exit" | "unknown",
+  "action": "read_emails" | "read_email" | "read_full" | "next_email" | "previous_email" | "connect_gmail" | "compose_email" | "reply_email" | "greeting" | "repeat" | "help" | "restart_onboarding" | "speak_faster" | "speak_slower" | "change_voice" | "sign_out" | "delete_data" | "privacy" | "exit" | "unknown",
   "params": {
     // read_emails:   { "filter": "unread" | "all" | "from:<name>" }
     // read_email:    one of:
@@ -151,6 +154,15 @@ User: "change the voice" / "try a different voice" / "switch voices" / "I don't 
 
 User: "connect gmail" / "connect to gmail" / "sign in to gmail" / "reconnect" / "reauth" / "log me back in" / "fix my gmail"
 {"action":"connect_gmail","params":{},"spoken_message":""}
+
+User: "sign out" / "log out" / "log me out" / "disconnect my gmail" / "remove my account"
+{"action":"sign_out","params":{},"spoken_message":""}
+
+User: "delete my data" / "erase my data" / "erase everything" / "forget me" / "forget everything about me" / "wipe my data"
+{"action":"delete_data","params":{},"spoken_message":""}
+
+User: "what do you do with my data" / "privacy" / "is my email private" / "what can you see" / "privacy policy"
+{"action":"privacy","params":{},"spoken_message":""}
 
 User: "send an email to manu telling him I'll be there at six"
 {"action":"compose_email","params":{"to":"manu","body":"I'll be there at six"},"spoken_message":""}
@@ -245,6 +257,19 @@ export function localMatch(t: string): Intent | null {
   // Reply
   if (/^reply/.test(s) || /reply to/.test(s))
     return { action: 'reply_email', params: {}, spoken_message: '' };
+
+  // Sign out — distinct from connect/reconnect. Clears the Google grant and
+  // routes to the sign-in step.
+  if (/^(sign|log)\s*out(\s+of\s+(gmail|google|email|my\s+account))?$|^(log|sign)\s+me\s+out$|^disconnect(\s+my)?(\s+(gmail|google|account|email))?$|^remove\s+my\s+account$/.test(s))
+    return { action: 'sign_out', params: {}, spoken_message: '' };
+
+  // Erase everything Tyto stores locally (loop asks for confirmation first).
+  if (/^(delete|erase|wipe|clear|remove)\s+(my\s+)?(data|everything|info|information)$|^forget\s+(me|everything|my\s+data|everything\s+about\s+me)$/.test(s))
+    return { action: 'delete_data', params: {}, spoken_message: '' };
+
+  // Privacy explainer — what Tyto can see and what it does with it.
+  if (/^privacy(\s+policy)?$|what\s+(do\s+you|happens)\s+(do\s+|to\s+)?with\s+my\s+(data|emails?|information)|is\s+my\s+(email|data|inbox)\s+(private|safe|secure)|what\s+can\s+you\s+(see|read|access)/.test(s))
+    return { action: 'privacy', params: {}, spoken_message: '' };
 
   // Connect Gmail — match many phrasings: "connect gmail", "connect to gmail",
   // "sign in to gmail", "reconnect gmail", "log in", "re-authorize", etc.
@@ -341,7 +366,7 @@ export function localMatch(t: string): Intent | null {
     return { action: 'repeat', params: {}, spoken_message: '' };
 
   // Help
-  if (/^(help|what can you do|what do you do|capabilities|commands|how do i use|what are your)/.test(s))
+  if (/^(help|help me|what can you do|what do you do|capabilities|commands|how do i use|what are your|what can i say|what do i say|what are my options|options|i'?m lost|i'?m stuck|i don'?t know what to say)/.test(s))
     return { action: 'help', params: {}, spoken_message: '' };
 
   // Voice speed — faster
@@ -407,18 +432,24 @@ export async function parseIntent(
       return {
         action: 'unknown',
         params: {},
-        spoken_message: "I'm over my AI quota right now. Try a simpler command or wait a bit.",
+        spoken_message: "I'm thinking a little slowly right now. Give me a few seconds and try again.",
       };
     }
 
     const text: string = data.content?.[0]?.text ?? '';
     const clean = text.replace(/```json|```/g, '').trim();
     return JSON.parse(clean) as Intent;
-  } catch {
+  } catch (e) {
+    // RN fetch throws TypeError("Network request failed") when offline — tell
+    // the user it's their connection, not their command, so they don't keep
+    // rephrasing into a dead network.
+    const offline = e instanceof TypeError;
     return {
       action: 'unknown',
       params: {},
-      spoken_message: "Something went wrong. Please try again.",
+      spoken_message: offline
+        ? "I can't reach the internet right now. Check your connection and try again."
+        : "I had trouble with that one. Try saying it a different way.",
     };
   }
 }
@@ -428,18 +459,19 @@ const AUDIO_SYSTEM_PROMPT = `You are Tyto, a voice-first AI assistant for blind 
 Return ONLY valid JSON with no markdown or code blocks:
 {
   "transcript": "<exact words the user spoke>",
-  "action": "read_emails" | "read_email" | "read_full" | "next_email" | "previous_email" | "connect_gmail" | "compose_email" | "reply_email" | "greeting" | "repeat" | "help" | "unknown",
+  "action": "read_emails" | "read_email" | "read_full" | "next_email" | "previous_email" | "connect_gmail" | "compose_email" | "reply_email" | "greeting" | "repeat" | "help" | "restart_onboarding" | "speak_faster" | "speak_slower" | "change_voice" | "sign_out" | "delete_data" | "privacy" | "exit" | "unknown",
   "params": {
     // read_emails:   { "filter": "unread" | "all" | "from:<name>" }
     // read_email:    { "index": "<0-based position as string: '0' = first, '1' = second, '2' = third>" }
     // read_full:     {}   ← "read it in full" / "the whole thing" after a summary
     // compose_email: { "to": "<name or email>", "subject": "<subject>", "body": "<body>" }
+    // reply_email:   { "from": "<name>", "body": "<what to say>" }
     // others:        {}
   },
   "spoken_message": "<what Tyto says aloud, 1-2 sentences, no visual metaphors>"
 }
 
-Use general_knowledge for questions, facts, maths, and anything conversational.`;
+For anything Tyto can't do (weather, web search, general questions), use "unknown" with a spoken_message that briefly says what Tyto CAN do instead.`;
 
 // ─── Email summarizer ─────────────────────────────────────────────────────────
 
@@ -694,7 +726,7 @@ export async function parseIntentFromAudio(
       return {
         action: 'unknown',
         params: {},
-        spoken_message: "I'm over my AI quota right now. A new API key is needed to process voice.",
+        spoken_message: "I'm thinking a little slowly right now. Give me a few seconds and try again.",
         transcript: '',
       };
     }

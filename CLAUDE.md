@@ -21,18 +21,21 @@ distributed via TestFlight + EAS Update OTA.
   page because the *Advanced → Go to Tyto (unsafe)* bypass link is small and
   easy to miss with VoiceOver. Fix: the disclaimer email that walks testers
   through the bypass.
-- **Build version**: `1.0.0 (22+)`. Native architecture intentionally Old
-  Arch (`newArchEnabled: false`) + Reanimated `~3.19.1`. The root cause of
-  the earlier New Arch crashes (build 13) turned out to be a JS bug
-  (`isAvailableAsync` typo) masquerading as a TurboModule failure. Old Arch
-  is the stable shipping config; New Arch rollback is a deliberate v2 task,
-  not urgent.
+- **Build version**: `1.0.0 (22+)`. ⚠️ Architecture note: this doc previously
+  claimed Old Arch, but the repo's actual config is `newArchEnabled: true` +
+  Reanimated `~4.1.1` + `react-native-worklets` (the New Arch toolchain) —
+  and that's what recent builds were made from. The earlier New Arch crash
+  (build 13) was a JS bug (`isAvailableAsync` typo) masquerading as a
+  TurboModule failure, not an arch problem. Verify with `eas build:list`
+  before changing the arch flag either way.
 
 ## Tech stack
 
 - **Expo SDK 54** (managed workflow) + TypeScript
-- **React Native 0.81.5** on **Old Architecture** (deliberate, see above)
-- **Reanimated ~3.19.1** (paired with Old Arch)
+- **React Native 0.81.5**, `newArchEnabled: true` (see arch note above)
+- **Reanimated ~4.1.1** + `react-native-worklets`
+- **expo-keep-awake** — screen stays on while a conversation is active
+  (auto-lock used to kill the mic mid-email)
 - **expo-speech-recognition 3.1.2** (pinned) for STT
 - **expo-speech** for TTS (ElevenLabs is on the v2 list)
 - **expo-audio** for recording + playback (replaced expo-av)
@@ -43,12 +46,16 @@ distributed via TestFlight + EAS Update OTA.
 
 ## What's built (V1)
 
-- [x] Onboarding flow — welcome, what-is-Tyto, **voice-speed picker**, mic
-  permission, privacy disclosure, Google sign-in, closing — runs once,
-  persisted via `tyto_onboarded` key in SecureStore
-  (`app-code/ui/OnboardingFlow.tsx`). The speed step taps to audition each
-  speed (looping) and auto-advances on idle; the chosen speed persists via
-  `useVoiceSettings` and all later narration plays back at it.
+- [x] Onboarding flow — welcome, what-is-Tyto, mic permission, privacy
+  disclosure, Google sign-in, closing — runs once, persisted via
+  `tyto_onboarded` key in SecureStore (`app-code/ui/OnboardingFlow.tsx`).
+  The voice-speed picker step was REMOVED per Mike Fish's feedback — users
+  tune speed by voice later ("faster"/"slower"/"change voice", mentioned in
+  the closing line). Info-only steps (welcome, what-is, privacy) are
+  tap-through mid-narration; action steps (mic, Google) wait. Narration says
+  "double tap" when VoiceOver is active (`forVO`). The finish step persists
+  the onboarded flag BEFORE its narration and has a 60s watchdog so the
+  final screen can never freeze.
 - [x] Voice loop with **conversation mode** — tap once to start, after each
   Tyto response the mic auto-opens (no hold-to-talk needed), say *"goodbye"*
   to exit. Hold-to-talk is still available as a fallback for sighted users
@@ -69,9 +76,14 @@ distributed via TestFlight + EAS Update OTA.
   (*"read it in full"*, *"the whole thing"*) re-reads it from a cached ref with
   no re-fetch. Summaries live only in the scan now — individual reads are full.
 - [x] **AI drafting + editing** — *"send manu about coffee"* → Sonnet
-  drafts subject + body → readback → *send / edit / cancel*. *"edit"* →
-  Tyto asks what to change → Haiku revises. Strips meta-phrasing like
-  *"tell him X"*.
+  drafts subject + body → readback → *send / edit / cancel*. *"edit"* asks
+  "subject or body?" — saying *"subject"*/*"body"* (or directly *"edit
+  subject"*/*"edit body"* at confirm) does a verbatim replace; anything else
+  is a free-form Haiku revision (*"make it shorter"*). *"read it back"* at
+  confirm re-reads the draft. *"help"* mid-compose explains the current
+  step's options. If the SEND fails, the draft is restored to the confirm
+  step (*"your draft is safe — say send to try again"*) instead of being
+  lost. Strips meta-phrasing like *"tell him X"*.
 - [x] **Contact resolution** via Gmail search — name → email lookup from
   recent correspondence. Filters relay senders (TestFlight, LinkedIn,
   notification subdomains). Disambiguates when multiple matches.
@@ -83,6 +95,14 @@ distributed via TestFlight + EAS Update OTA.
   catches React render errors + global JS errors, displays on screen, persists
   to SecureStore so launch-time crashes still surface. `safeEffect` helper
   wraps every boot-path `useEffect` with a label.
+- [x] **Conversation lifecycle hardening** — screen keep-awake while a
+  conversation is active (auto-lock used to kill the mic mid-email);
+  backgrounding the app (home / phone call / Siri) cleanly shuts down
+  STT + TTS + conversation mode so the foreground return is never stuck on
+  a dead "listening" state. First conversation each launch opens with a
+  starter suggestion (*"Try 'read my emails'"*).
+- [x] **Send-failure draft rescue** — `restoreDraft()` re-arms the confirm
+  step when Gmail rejects a send, so dictated emails survive network blips.
 
 ## Voice command reference (current intents)
 
@@ -95,12 +115,16 @@ distributed via TestFlight + EAS Update OTA.
 | *"next"*, *"skip"*, *"previous"*, *"back"* | navigate triage |
 | *"reply"*, *"reply saying X"*, *"tell them Y"*, *"respond about Z"* | `reply_email` (triage context aware) |
 | *"send manu an email about coffee"*, *"email alex saying I'll be late"* | `compose_email` — AI drafts |
-| *"send"*, *"edit"*, *"redo"*, *"cancel"* (at confirm step) | strict-match confirm vocab |
+| *"send"*, *"edit"*, *"edit subject"*, *"edit body"*, *"read it back"*, *"redo"*, *"cancel"* (at confirm step) | strict-match confirm vocab; read-back re-reads the draft and stays at confirm |
+| *"help"* (mid-compose, any step) | step-specific guidance, state unchanged |
 | *"connect gmail"*, *"sign in to gmail"*, *"reconnect"*, *"reauth"* | `connect_gmail` (re-auth flow) |
 | *"faster"*, *"slower"*, *"talk faster"* | `speak_faster` / `speak_slower` (0.25× steps) |
 | *"change voice"*, *"switch voices"*, *"different voice"* | `change_voice` (cycles `expo-speech` voices) |
-| *"help"*, *"what can you do"* | `help` |
+| *"help"*, *"what can you do"*, *"what can I say"*, *"I'm lost"* | `help` — context-aware (triage gets triage moves, compose gets step options) |
 | *"restart the onboarding"*, *"show me the tour"*, *"do the welcome again"* | `restart_onboarding` (in-app re-mount, no force-quit) |
+| *"sign out"*, *"log out"*, *"disconnect gmail"* | `sign_out` — clears the Google grant, routes to the sign-in step |
+| *"delete my data"*, *"forget me"*, *"erase everything"* | `delete_data` — confirmation required ("yes, delete it"), then wipes tokens + contact cache + diagnostics + onboarded flag and restarts the tour |
+| *"privacy"*, *"what can you see"*, *"is my email private"* | `privacy` — speaks the data-handling summary aloud |
 | *"goodbye"*, *"stop listening"*, *"I'm done"* | `exit` (ends conversation, closes mic) |
 | *"repeat"*, *"say that again"* | replay last response |
 

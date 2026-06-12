@@ -273,9 +273,14 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
   const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handleTap = useCallback(async () => {
-    // Step 4 must always be tappable so a stuck speech onDone never strands the
-    // user on the final screen.
-    if (speakingRef.current && step !== 'step_4_done') return;
+    // Info-only steps are tap-through: their tap action just advances, so an
+    // impatient or returning user can skip the narration instead of being
+    // forced to sit through it (the #1 annoyance with re-running the tour).
+    // Action steps (mic, Google) still wait for narration to finish so the
+    // permission prompt never appears before the user knows what's coming.
+    // Step 4 stays tappable so a stuck speech onDone can't strand anyone.
+    const tapThroughSteps: Step[] = ['moment_0_welcome', 'step_1_what_is_tyto', 'step_privacy', 'step_4_done'];
+    if (speakingRef.current && !tapThroughSteps.includes(step)) return;
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 

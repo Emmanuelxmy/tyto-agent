@@ -10,7 +10,6 @@
   },
   "dependencies": {
     "@expo-google-fonts/outfit": "^0.4.3",
-    "@supabase/supabase-js": "^2.103.3",
     "expo": "~54.0.34",
     "expo-asset": "~12.0.13",
     "expo-audio": "~1.1.1",
@@ -21,6 +20,7 @@
     "expo-file-system": "~19.0.23",
     "expo-font": "~14.0.11",
     "expo-haptics": "~15.0.8",
+    "expo-keep-awake": "~15.0.8",
     "expo-secure-store": "~15.0.8",
     "expo-speech": "~14.0.8",
     "expo-speech-recognition": "3.1.2",

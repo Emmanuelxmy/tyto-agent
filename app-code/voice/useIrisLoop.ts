@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect, MutableRefObject } from 'react';
-import { AccessibilityInfo } from 'react-native';
+import { AccessibilityInfo, AppState as RNAppState } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { AppState } from '../design/tokens';
 import { useSpeech } from './useSpeech';
@@ -10,7 +10,8 @@ import { useVoiceOver } from './useVoiceOver';
 import { useComposeFlow } from './useComposeFlow';
 import { useGmail } from '../gmail/useGmail';
 import { useGoogleAuth } from '../auth/useGoogleAuth';
-import { EmailSummary, parseFromName } from '../gmail/gmailClient';
+import { EmailSummary, parseFromName, clearSendDebug } from '../gmail/gmailClient';
+import { clearContactCache } from '../gmail/contactCache';
 import { parseIntent, parseIntentFromAudio, localMatch, resetAiBudget, Intent } from '../ai/intentParser';
 import { track } from '../analytics/analytics';
 import { safeEffect } from '../ui/ErrorBoundary';
@@ -20,6 +21,22 @@ import { restartOnboarding } from '../ui/OnboardingFlow';
 // through all unread, but a huge inbox would turn into a multi-minute monologue,
 // so we cap the spoken list here and tell the user how many more are waiting.
 const SCAN_MAX = 25;
+
+// Keep the screen awake while a conversation is active. A blind user mid-email
+// doesn't touch the screen for minutes at a time — without this, iOS auto-locks
+// and kills the mic + conversation mid-sentence. The native module ships inside
+// every Expo build (the `expo` package depends on expo-keep-awake), but lazy-
+// require so an OTA landing on an unexpected binary degrades to a no-op
+// instead of crashing the bundle.
+let keepAwakeMod: any = null;
+try { keepAwakeMod = require('expo-keep-awake'); } catch {}
+const KEEP_AWAKE_TAG = 'tyto-conversation';
+function keepAwakeOn() {
+  try { keepAwakeMod?.activateKeepAwakeAsync?.(KEEP_AWAKE_TAG)?.catch?.(() => {}); } catch {}
+}
+function keepAwakeOff() {
+  try { keepAwakeMod?.deactivateKeepAwake?.(KEEP_AWAKE_TAG)?.catch?.(() => {}); } catch {}
+}
 
 export interface TytoLoopState {
   appState: AppState;
@@ -120,7 +137,12 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
   const { speed, voiceId, faster, slower, cycleVoice } = useVoiceSettings();
   const { isActiveRef: voiceOverRef } = useVoiceOver();
   const { readEmails, readEmailThread, readLatest, sendNewEmail, replyToLatest, replyToEmail, findLatestFrom } = useGmail();
-  const { connect: connectGmail, status: gmailStatus } = useGoogleAuth();
+  const { connect: connectGmail, disconnect: disconnectGmail, status: gmailStatus } = useGoogleAuth();
+
+  // "Delete my data" is destructive — it must never fire off a misheard
+  // command. The intent only ARMS this flag; the actual wipe needs an explicit
+  // yes on the next turn.
+  const pendingDeleteRef = useRef(false);
 
   const VO_ANNOUNCEMENTS: Partial<Record<AppState, string>> = {
     listening: 'Listening',
@@ -137,7 +159,7 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
   // voiceOverRef is a stable ref — intentionally omitted from deps
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [appState]);
-  const { isComposing, startCompose, advanceCompose, cancelCompose } = useComposeFlow();
+  const { isComposing, startCompose, advanceCompose, cancelCompose, restoreDraft } = useComposeFlow();
   const { startRecording, stopRecording } = useAudioRecorder();
   const { start: startSTT, stop: stopSTT, isAvailable: isSTTAvailable, volumeRef: sttVolumeRef } =
     useSpeechRecognition(handleSTTResult, handleSTTError);
@@ -192,6 +214,15 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
   // every Tyto response auto-re-opens the mic. Exit via "stop"/"goodbye" intent
   // or app backgrounding. Default false until first tap on idle.
   const conversationActiveRef = useRef(false);
+  // True after the user's very first conversation this launch — the opener
+  // includes a starter suggestion the first time, then gets out of the way.
+  const hasStartedConversationRef = useRef(false);
+  // Single place conversation mode flips on/off so the screen keep-awake can
+  // never drift out of sync with it (locked screen mid-email = dead mic).
+  const setConversationActive = (on: boolean) => {
+    conversationActiveRef.current = on;
+    if (on) keepAwakeOn(); else keepAwakeOff();
+  };
 
   interface TytoOpts {
     autoListen?: boolean;     // Force auto-listen for this utterance (overrides conversation mode)
@@ -219,7 +250,7 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
       const sayHint = !willAutoListen && !opts?.suppressHint && !isInterim;
       const finish = () => {
         if (opts?.endConversation) {
-          conversationActiveRef.current = false;
+          setConversationActive(false);
         }
         if (willAutoListen) {
           autoListenRef.current = true;
@@ -260,6 +291,22 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
     [speak, speed, voiceId, isSTTAvailable, startSTT],
   );
 
+  // Start conversation mode (shared by touch + VoiceOver paths). First time
+  // each launch, the opener suggests a starting command so a new user is never
+  // staring into silence wondering what to say; after that it stays short.
+  const beginConversation = useCallback(() => {
+    setConversationActive(true);
+    // Fresh conversation — reset the per-session Sonnet budget so the user
+    // gets full draft quality on this conversation.
+    resetAiBudget();
+    const opener = hasStartedConversationRef.current
+      ? 'Ready when you are.'
+      : 'Ready when you are. Try "read my emails" — or just ask.';
+    hasStartedConversationRef.current = true;
+    tyto(opener, 'idle', undefined, { autoListen: true });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tyto]);
+
   // ─── Opening greeting ────────────────────────────────────────────────────
   useEffect(() => safeEffect('useTytoLoop.openingGreeting', () => {
     if (options.suppressOpeningGreeting) return;
@@ -287,11 +334,37 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
     // successful re-auth). Skip the initial 'unknown' → anything transition
     // on app mount — that's just the auth state loading.
     if (prev === 'disconnected' && gmailStatus === 'connected') {
-      conversationActiveRef.current = true;
-      tyto('Gmail connected. What would you like to do?', 'idle', undefined, { autoListen: true });
+      setConversationActive(true);
+      tyto("You're reconnected to Gmail. What would you like to do?", 'idle', undefined, { autoListen: true });
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [gmailStatus]);
+
+  // ─── App backgrounding ───────────────────────────────────────────────────
+  // Leaving the app mid-conversation (home, app switcher, phone call, Siri)
+  // used to strand the loop: STT died with the UI stuck on "listening", and the
+  // next foreground looked frozen until a force-quit. Shut everything down
+  // cleanly on background; the user comes back to a fresh idle and one tap
+  // starts a new conversation. The OAuth browser hop is exempt by design —
+  // connect_gmail already ends the conversation BEFORE opening the browser, so
+  // this watcher sees idle + inactive and does nothing.
+  useEffect(() => safeEffect('useTytoLoop.backgroundWatcher', () => {
+    const sub = RNAppState.addEventListener('change', (status) => {
+      if (status === 'active') return;
+      if (!conversationActiveRef.current && appStateRef.current === 'idle') return;
+      try { stopSpeech(); } catch {}
+      stopSilenceWatchdog();
+      try { stopSTT(); } catch {}
+      setConversationActive(false);
+      autoListenRef.current = false;
+      processingRef.current = false;
+      setAppState('idle');
+      appStateRef.current = 'idle';
+    });
+    return () => sub.remove();
+  // stopSpeech/stopSTT are stable for the app's lifetime
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), []);
 
   // ─── Triage helpers ──────────────────────────────────────────────────────
   // Truncate a subject to ~8 words for fast scanning.
@@ -400,6 +473,24 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
     tyto(stashFullRead(res), 'idle', undefined, { autoListen: triagingRef.current });
   }, [readEmailThread, tyto]);
 
+  // Erase everything Tyto stores on this phone: Google grant, contact
+  // shortcuts, send diagnostics, and the onboarded flag (via
+  // restartOnboarding, which also re-mounts the welcome tour). App Store
+  // guideline 5.1.1-adjacent: users can fully exit by voice, no settings
+  // screen needed.
+  const wipeAllData = useCallback(async () => {
+    try { await disconnectGmail(); } catch {}
+    try { await clearContactCache(); } catch {}
+    try { await clearSendDebug(); } catch {}
+    tyto(
+      "All done — I've signed you out and erased everything Tyto stored on this phone. I'll start fresh from the welcome tour.",
+      'idle',
+      () => { restartOnboarding(); },
+      { endConversation: true, suppressHint: true },
+    );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [disconnectGmail, tyto]);
+
   // ─── Intent executor ─────────────────────────────────────────────────────
   const executeIntent = useCallback(
     async (intent: Intent) => {
@@ -413,11 +504,24 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
           }
           break;
 
-        case 'help':
+        case 'help': {
+          // Help is contextual: mid-triage the user needs triage moves, not the
+          // full tour. (Compose help never reaches here — advanceCompose answers
+          // it in-flow.)
+          if (triagingRef.current) {
+            tyto(
+              'We\'re going through your inbox. Say "open" to hear the current email, "next" or "back" to move around, "reply" to answer it, or a number like "the third one" to jump. Say "read my emails" to rescan, or "goodbye" when you\'re done.',
+              'idle',
+              undefined,
+              { autoListen: true },
+            );
+            break;
+          }
           tyto(
-            "Say 'read my emails' and I'll go through your unread, then you pick one to hear — by number, like 'the third one,' or by name, like 'the one from Sarah' — and I'll read the whole thing. Say 'reply saying' whatever you want. To compose, try 'send manu an email about Thursday'. I'll draft it and you can say 'send', 'edit', or 'cancel'. Say 'faster' or 'slower' for speech speed, 'change voice' to switch voices, or 'goodbye' when you're done.",
+            "Here's what I can do. Say 'read my emails' and I'll walk you through your unread — pick one by number or name and I'll read the whole thing. Say something like 'send Sarah an email about dinner' and I'll draft it; then you can say 'send', 'edit', 'read it back', or 'cancel'. Anytime, say 'faster', 'slower', or 'change voice' to tune how I sound, 'repeat' to hear me again, or 'goodbye' to finish.",
           );
           break;
+        }
 
         case 'speak_faster': {
           const { message } = await faster();
@@ -598,6 +702,36 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
           break;
         }
 
+        case 'sign_out': {
+          // Clears the Google grant; useGoogleAuth flips to 'disconnected' and
+          // App.tsx routes to the Google sign-in step for a one-tap reconnect.
+          tyto(
+            "Signing you out of Gmail. Your emails are untouched — reconnect anytime from the sign-in screen.",
+            'idle',
+            () => { disconnectGmail(); },
+            { endConversation: true, suppressHint: true },
+          );
+          break;
+        }
+
+        case 'delete_data': {
+          pendingDeleteRef.current = true;
+          tyto(
+            "This signs me out and erases everything Tyto stored on this phone — your sign-in, contact shortcuts, and settings. Your actual emails are never touched. Say 'yes, delete it' to confirm, or anything else to keep things as they are.",
+            'idle',
+            undefined,
+            { autoListen: true },
+          );
+          break;
+        }
+
+        case 'privacy': {
+          tyto(
+            "Here's how Tyto handles your data. I can read your unread email, and send messages only when you ask — I can't delete or change anything in your mailbox. Your Google sign-in stays on this phone, encrypted. The AI that drafts and summarizes only ever sees the one email you're working with, never your whole inbox, and nothing is sold or shared. To erase everything Tyto stores on this phone, just say 'delete my data'. The full policy is on our website.",
+          );
+          break;
+        }
+
         case 'exit':
           // Close the conversation: speak a goodbye, then turn off auto-listen.
           tyto("Talk soon.", 'idle', undefined, { endConversation: true });
@@ -623,7 +757,7 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
           tyto(intent.spoken_message);
       }
     },
-    [readEmails, replyToLatest, replyToEmail, findLatestFrom, startCompose, connectGmail, gmailStatus, readEmailAtIndex, announceCurrentTriage, readLatest, tyto, faster, slower, cycleVoice],
+    [readEmails, replyToLatest, replyToEmail, findLatestFrom, startCompose, connectGmail, disconnectGmail, gmailStatus, readEmailAtIndex, announceCurrentTriage, readLatest, tyto, faster, slower, cycleVoice],
   );
 
   // ─── Compose flow helper ──────────────────────────────────────────────────
@@ -639,16 +773,35 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
         // Reply → thread it (replyToEmail sets In-Reply-To + threadId + "Re:").
         // Fresh compose → sendNewEmail. result.replyTo is non-null only for replies.
         tyto(result.replyTo ? 'Sending your reply…' : 'Sending…');
-        const { message } = result.replyTo
+        const { message, ok } = result.replyTo
           ? await replyToEmail(result.replyTo, result.body)
           : await sendNewEmail(result.to, result.subject, result.body, result.toLabel);
+        if (!ok) {
+          // The send failed but the user's dictated draft is NOT lost — put it
+          // back on the confirm step so one network blip doesn't cost them the
+          // whole email (the exact failure Mike hit with the malformed-send bug).
+          restoreDraft({
+            to: result.to,
+            toName: result.toLabel,
+            subject: result.subject,
+            body: result.body,
+            replyTo: result.replyTo,
+          });
+          tyto(
+            `${message} Don't worry — your draft is safe. Say "send" to try again, "edit" to change it, or "cancel" to discard.`,
+            'idle',
+            undefined,
+            { autoListen: true },
+          );
+          return;
+        }
         tyto(message);
         return;
       }
       // Stay in auto-listen mode for every compose step — no holds needed.
       tyto(result.prompt, 'idle', undefined, { autoListen: true });
     },
-    [advanceCompose, cancelCompose, sendNewEmail, replyToEmail, tyto],
+    [advanceCompose, cancelCompose, sendNewEmail, replyToEmail, restoreDraft, tyto],
   );
 
   // ─── Text input path ──────────────────────────────────────────────────────
@@ -661,6 +814,15 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
       setAppState('processing');
       setResponse('');
 
+      // Pending "delete my data" confirmation takes priority over everything —
+      // it must consume exactly one turn, then disarm no matter the answer.
+      if (pendingDeleteRef.current) {
+        pendingDeleteRef.current = false;
+        if (/\b(yes|yeah|yep|confirm|delete)\b/i.test(text)) { await wipeAllData(); return; }
+        tyto("Okay — nothing was deleted. What next?", 'idle', undefined, { autoListen: true });
+        return;
+      }
+
       if (isComposing) { await handleComposeStep(text); return; }
 
       // Haptic instead of "One moment…" — same race risk with the response.
@@ -672,7 +834,7 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
       });
       await executeIntent(intent);
     },
-    [isComposing, handleComposeStep, executeIntent],
+    [isComposing, handleComposeStep, executeIntent, wipeAllData, tyto],
   );
 
   // ─── Audio input path ─────────────────────────────────────────────────────
@@ -696,11 +858,19 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
         setTranscript(result.transcript);
       }
 
+      // Same delete-confirmation gate as the text path.
+      if (pendingDeleteRef.current) {
+        pendingDeleteRef.current = false;
+        if (/\b(yes|yeah|yep|confirm|delete)\b/i.test(result.transcript ?? '')) { await wipeAllData(); return; }
+        tyto("Okay — nothing was deleted. What next?", 'idle', undefined, { autoListen: true });
+        return;
+      }
+
       if (isComposing) { await handleComposeStep(result.transcript); return; }
 
       await executeIntent(result);
     },
-    [isComposing, handleComposeStep, executeIntent],
+    [isComposing, handleComposeStep, executeIntent, wipeAllData, tyto],
   );
 
   // ─── STT callbacks ───────────────────────────────────────────────────────
@@ -781,11 +951,7 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
 
     // First tap on idle starts the conversation.
     if (!conversationActiveRef.current) {
-      conversationActiveRef.current = true;
-      // Fresh conversation — reset the per-session Sonnet budget so the
-      // user gets full quality on this conversation's drafts.
-      resetAiBudget();
-      tyto('Ready when you are.', 'idle', undefined, { autoListen: true });
+      beginConversation();
       return;
     }
 
@@ -802,7 +968,7 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
       recordingInitiatedRef.current = true;
       await startRecording();
     }
-  }, [isSTTAvailable, startSTT, stopSTT, startRecording, stopSpeech, tyto]);
+  }, [isSTTAvailable, startSTT, stopSTT, startRecording, stopSpeech, beginConversation]);
 
   const handlePressOut = useCallback(async () => {
     // onPressOut lands immediately before onPress; refresh the touch timestamp
@@ -869,9 +1035,7 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
     // First tap starts the conversation. After that, auto-listen handles
     // everything — VoiceOver users don't need to keep tapping.
     if (!conversationActiveRef.current) {
-      conversationActiveRef.current = true;
-      resetAiBudget();
-      tyto('Ready when you are.', 'idle', undefined, { autoListen: true });
+      beginConversation();
       return;
     }
 
@@ -888,7 +1052,7 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
         startSilenceWatchdog();
       }
     }
-  }, [isSTTAvailable, startSTT, stopSTT, stopSpeech, tyto]);
+  }, [isSTTAvailable, startSTT, stopSTT, stopSpeech, beginConversation]);
 
   // Pump voiceAmplitudeRef so ParticleField reads amplitude every animation
   // frame without triggering re-renders. Listening = real mic volume.

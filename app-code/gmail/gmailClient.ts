@@ -25,11 +25,11 @@ function humanizeGmailError(status: number, body: string): string {
     }
     return "Gmail blocked the request. The account or app may need approval.";
   }
-  if (status === 429) return "Gmail is rate-limiting us. Try again in a moment.";
+  if (status === 429) return "Gmail needs a breather — too many requests. Try again in a moment.";
   if (status >= 500) return "Gmail is having trouble right now. Try again shortly.";
-  if (status === 400) return "Gmail rejected the request as malformed.";
-  if (status === 404) return "Gmail couldn't find that.";
-  return `Gmail returned an error ${status}.`;
+  if (status === 400) return "Gmail couldn't accept that message. Try sending it again.";
+  if (status === 404) return "Gmail couldn't find that one — it may have been moved or deleted.";
+  return "Gmail returned an unexpected error. Try that again.";
 }
 
 async function gmailFetch(
@@ -391,6 +391,9 @@ async function recordSendDebug(mime: string, raw: string, error?: string): Promi
 }
 export async function getLastSendDebug(): Promise<string | null> {
   try { return await SecureStore.getItemAsync(SEND_DEBUG_KEY); } catch { return null; }
+}
+export async function clearSendDebug(): Promise<void> {
+  try { await SecureStore.deleteItemAsync(SEND_DEBUG_KEY); } catch {}
 }
 
 export async function sendEmail(

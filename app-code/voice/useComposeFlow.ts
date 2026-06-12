@@ -38,6 +38,11 @@ export interface ComposeFlowResult {
   startCompose: (prefill?: { to?: string; topic?: string; replyTo?: EmailSummary }) => Promise<string>;
   advanceCompose: (input: string) => Promise<ComposeAdvanceResult>;
   cancelCompose: () => void;
+  // Re-arm the confirm step with a finished draft. Used when the SEND fails
+  // (network blip, Gmail hiccup) — the user spent real effort dictating this
+  // email, so instead of losing it we put it back on the table for "send"
+  // (retry) / "edit" / "cancel".
+  restoreDraft: (draft: { to: string; toName: string; subject: string; body: string; replyTo: EmailSummary | null }) => void;
 }
 
 export type ComposeAdvanceResult =
@@ -73,6 +78,32 @@ const READ_WORDS = new Set([
   'read back', 'read it to me', 'read', 'read again', 'say it again',
   'what does it say', 'repeat', 'repeat it',
 ]);
+// "Help" mid-compose. The main help intent never reaches executeIntent while
+// composing (all input routes through advanceCompose), so a lost user had no
+// way to ask what their options were. Answer with guidance for the CURRENT
+// step and don't change state.
+const HELP_RE = /^(help|help me|what can i say|what do i say|what are my options|options|i'?m lost|i'?m stuck|i don'?t know what to say)$/;
+
+function helpForStep(state: ComposeState): string {
+  switch (state.step) {
+    case 'to':
+      return 'Say the name of someone you email, like "Sarah" — or say their full email address. Say "cancel" to stop.';
+    case 'disambiguate':
+      return `Pick one: ${describeCandidates(state.candidates)}. You can also say "the first" or "the second", or "cancel".`;
+    case 'topic':
+      return "Just tell me what you want the email to say — talk naturally and I'll tidy it up. Say \"cancel\" to stop.";
+    case 'editing':
+      return 'Say "subject" or "body" to replace that part, describe a change like "make it shorter", or say "cancel".';
+    case 'editing_subject':
+      return 'Say the new subject line, or say "cancel" to discard the email.';
+    case 'editing_body':
+      return 'Say the new body — the whole message. Or say "cancel" to discard the email.';
+    case 'confirm':
+      return 'Say "send" to send it, "read it back" to hear it again, "edit" to change it, "redo" to start over, or "cancel" to discard.';
+    default:
+      return 'Say "cancel" to start over.';
+  }
+}
 
 function looksLikeEmail(s: string): boolean {
   return /\S+@\S+\.\S+/.test(s);
@@ -292,10 +323,15 @@ export function useComposeFlow(): ComposeFlowResult {
 
       if (CANCEL_WORDS.has(lower)) {
         setComposeState(INITIAL);
-        return { cancelled: true, prompt: 'Email cancelled.' };
+        return { cancelled: true, prompt: 'Okay, email discarded. What next?' };
       }
 
       const current = composeState;
+
+      // "Help" answers with options for the current step, state unchanged.
+      if (HELP_RE.test(lower)) {
+        return { done: false, prompt: helpForStep(current) };
+      }
 
       switch (current.step) {
         case 'to': {
@@ -476,7 +512,23 @@ export function useComposeFlow(): ComposeFlowResult {
     setComposeState(INITIAL);
   }, []);
 
-  return { composeState, isComposing, startCompose, advanceCompose, cancelCompose };
+  const restoreDraft = useCallback(
+    (draft: { to: string; toName: string; subject: string; body: string; replyTo: EmailSummary | null }) => {
+      setComposeState({
+        step: 'confirm',
+        to: draft.to,
+        toName: draft.toName,
+        subject: draft.subject,
+        body: draft.body,
+        candidates: [],
+        pendingTopic: '',
+        replyTo: draft.replyTo,
+      });
+    },
+    [],
+  );
+
+  return { composeState, isComposing, startCompose, advanceCompose, cancelCompose, restoreDraft };
 }
 
 // Match a confirm word strictly. We only count the input as a confirmation

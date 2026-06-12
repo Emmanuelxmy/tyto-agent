@@ -24,11 +24,14 @@ export interface GmailActions {
   readEmails: (filter?: string, maxResults?: number) => Promise<{ message: string; emails: EmailSummary[]; total: number }>;
   readEmailThread: (threadId: string) => Promise<EmailReadResult>;
   readLatest: (opts?: { from?: string }) => Promise<EmailReadResult & { email?: EmailSummary }>;
-  sendNewEmail: (to: string, subject: string, body: string, label?: string) => Promise<{ message: string }>;
+  // `ok` distinguishes a delivered send from a spoken failure, so the compose
+  // flow can keep the draft alive and offer a retry instead of losing minutes
+  // of voice dictation to one bad network moment.
+  sendNewEmail: (to: string, subject: string, body: string, label?: string) => Promise<{ message: string; ok: boolean }>;
   replyToLatest: (from: string, body: string) => Promise<{ message: string }>;
   // Reply to a known email directly via its cached metadata. Used by triage
   // mode — no need to re-search by name when we already have the thread.
-  replyToEmail: (email: EmailSummary, body: string) => Promise<{ message: string }>;
+  replyToEmail: (email: EmailSummary, body: string) => Promise<{ message: string; ok: boolean }>;
   // Find the most recent email from a sender WITHOUT reading/summarizing it.
   // Used to give the "reply to <name>" path (outside triage) a real thread to
   // reply into, so the reply threads instead of going out as a new message.
@@ -49,7 +52,13 @@ function speakableError(label: string, err: unknown): string {
   }
   const msg = err instanceof Error ? err.message : String(err);
   console.warn(`[gmail] ${label}: ${msg}`);
-  return `Something went wrong. ${msg}`;
+  // Never read a raw exception string aloud — "TypeError: Network request
+  // failed" means nothing spoken. Translate the common case (offline) and
+  // keep the rest generic but actionable.
+  if (err instanceof TypeError || /network/i.test(msg)) {
+    return "I couldn't reach Gmail — your internet connection may have dropped. Try again in a moment.";
+  }
+  return 'Something went wrong on my end. Try that again.';
 }
 
 export function useGmail(): GmailActions {
@@ -138,13 +147,13 @@ export function useGmail(): GmailActions {
   const sendNewEmail = useCallback(async (to: string, subject: string, body: string, label?: string) => {
     const token = await getValidAccessToken();
     if (!token) {
-      return { message: "Gmail isn't connected. Say 'connect Gmail' first." };
+      return { message: "Gmail isn't connected. Say 'connect Gmail' first.", ok: false };
     }
     try {
       await sendEmail(token, { to, subject, body });
-      return { message: `Done — sent to ${label || to}.` };
+      return { message: `Done — sent to ${label || to}.`, ok: true };
     } catch (e) {
-      return { message: speakableError('useGmail.sendNewEmail', e) };
+      return { message: speakableError('useGmail.sendNewEmail', e), ok: false };
     }
   }, []);
 
@@ -153,7 +162,7 @@ export function useGmail(): GmailActions {
   const replyToEmail = useCallback(async (email: EmailSummary, body: string) => {
     const token = await getValidAccessToken();
     if (!token) {
-      return { message: "Gmail isn't connected. Say 'connect Gmail' first." };
+      return { message: "Gmail isn't connected. Say 'connect Gmail' first.", ok: false };
     }
     try {
       // The thread fetch is still needed to get the latest message-id for In-Reply-To,
@@ -168,9 +177,9 @@ export function useGmail(): GmailActions {
         threadId: thread.id,
       });
       const name = latest.from.replace(/<.*>/, '').trim() || latest.from;
-      return { message: `Reply sent to ${name}.` };
+      return { message: `Reply sent to ${name}.`, ok: true };
     } catch (e) {
-      return { message: speakableError('useGmail.replyToEmail', e) };
+      return { message: speakableError('useGmail.replyToEmail', e), ok: false };
     }
   }, []);
 
