@@ -19,7 +19,8 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSMicrophoneUsageDescription": "Tyto uses the microphone to hear your voice commands and compose emails by dictation.",
-        "NSSpeechRecognitionUsageDescription": "Tyto uses speech recognition to transcribe your voice commands."
+        "NSSpeechRecognitionUsageDescription": "Tyto uses speech recognition to transcribe your voice commands.",
+        "NSPhotoLibraryUsageDescription": "Tyto does not access your photos. This permission is required by a system library."
       }
     },
     "android": {
