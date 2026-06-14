@@ -156,8 +156,13 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
   // closing line plays (see step_4_done), so a force-quit still lands the user
   // in the app rather than back at the welcome screen.
   const completedRef = useRef(false);
-  const finishOnboarding = useCallback(() => {
-    if (completedRef.current) return;
+  const finishOnboarding = useCallback((fromTap = false) => {
+    // Auto-paths (speech onDone, watchdog) fire once via this guard. A TAP
+    // always re-attempts completion even after the guard is set — otherwise a
+    // first onComplete that didn't visibly transition would leave the finish
+    // screen permanently un-advanceable (the "it won't let me past the end"
+    // freeze). onComplete is idempotent, so re-firing is safe.
+    if (completedRef.current && !fromTap) return;
     completedRef.current = true;
     markOnboarded().catch(() => {});
     onComplete();
@@ -172,7 +177,9 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
   // permanently (the symptom Mike Fish reported after Gmail sign-in).
   useEffect(() => {
     if (step !== 'step_4_done') return;
-    const t = setTimeout(() => finishOnboarding(), 60000);
+    // Backstop only — the closing line is now short (~20s). Outlast it, then
+    // complete regardless so the finish screen can never hang permanently.
+    const t = setTimeout(() => finishOnboarding(), 40000);
     return () => clearTimeout(t);
   }, [step, finishOnboarding]);
 
@@ -230,7 +237,7 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
         // onDone + the finish watchdog above are the backstops against a freeze.
         markOnboarded().catch(() => {});
         say(
-          "You're signed in. Tap the screen to start a conversation, then just talk — I'll keep the mic open between turns. Try things like 'read my latest email,' 'read the last email from alex,' or 'send alex an email saying you'll be late.' Use a name from your actual contacts so I can find them. Say 'send' to confirm, 'edit' to change something, or 'cancel' to discard. You can say 'faster,' 'slower,' or 'change voice' anytime to tune how I sound. Say 'goodbye' when you're done. Tap when you're ready.",
+          "You're all set. Whenever you're ready, tap the screen and I'll start listening — then just talk. Try 'read my emails', or 'send Alex a message'. Say 'help' anytime, or 'goodbye' when you're done.",
           () => finishOnboarding(),
         );
         break;
@@ -344,9 +351,10 @@ export default function OnboardingFlow({ onComplete, startStep }: Props) {
         setTimeout(() => connectGoogle(), 50);
         return;
       case 'step_4_done':
-        // Fallback: speech onDone (which normally completes onboarding) is
-        // flaky on iOS — let a tap finish the flow if the user is waiting.
-        finishOnboarding();
+        // A tap ALWAYS completes — even if onDone/watchdog already fired the
+        // guarded path without visibly transitioning. This is the escape hatch
+        // from the "end screen won't advance" freeze.
+        finishOnboarding(true);
         return;
       default:
         return;

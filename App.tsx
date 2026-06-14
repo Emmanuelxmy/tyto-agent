@@ -130,8 +130,15 @@ function AppInner() {
   // (expired/revoked grant), re-enter onboarding straight at the Google step to
   // reconnect — no need to replay the whole welcome tour. A brand-new user
   // (never onboarded) still gets the full flow from the top.
-  const needsOnboarding = !onboarded || gmailStatus !== 'connected';
-  const reconnectOnly = onboarded === true && gmailStatus !== 'connected';
+  //
+  // `justOnboarded` short-circuits the gmailStatus check for the rest of THIS
+  // session: a user who just finished onboarding goes straight to MainApp even
+  // if gmailStatus momentarily reads non-connected. A transient blip at that
+  // exact handoff used to trap the finish screen (it couldn't advance to
+  // MainApp). A real token lapse on a LATER cold launch resets justOnboarded to
+  // false, so the reconnect-at-Google-step path still works then.
+  const needsOnboarding = !onboarded || (gmailStatus !== 'connected' && !justOnboarded);
+  const reconnectOnly = !justOnboarded && onboarded === true && gmailStatus !== 'connected';
 
   if (needsOnboarding) {
     return (

@@ -228,6 +228,7 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
     autoListen?: boolean;     // Force auto-listen for this utterance (overrides conversation mode)
     suppressHint?: boolean;   // Skip the "Hold to speak" closing
     endConversation?: boolean; // After speaking, exit conversation mode (mic stays closed)
+    listenCue?: boolean;      // Speak an audible "Listening" cue before opening the mic (default true). Set false when the utterance itself already says it's listening.
   }
 
   const tyto = useCallback(
@@ -254,14 +255,27 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
         }
         if (willAutoListen) {
           autoListenRef.current = true;
-          listenStartRef.current = Date.now();
           setAppState('listening');
           appStateRef.current = 'listening';
           processingRef.current = false;
           setTranscript('');
-          if (isSTTAvailable) {
-            startSTT();
-            startSilenceWatchdog();
+          const openMic = () => {
+            // Time grip-slip suppression from the moment the mic truly opens.
+            listenStartRef.current = Date.now();
+            if (isSTTAvailable) {
+              startSTT();
+              startSilenceWatchdog();
+            }
+          };
+          if (isSTTAvailable && opts?.listenCue !== false) {
+            // Audible "your turn" cue. Without VoiceOver, the haptic alone left
+            // users unsure when to talk (a blind tester couldn't tell the mic
+            // was open). Spoken BEFORE the mic opens so it can't bleed into the
+            // recognizer — and it re-asserts the speaker route right before we
+            // listen, reinforcing the earpiece fix.
+            speak('Listening.', { speed, voice: voiceId, onDone: openMic });
+          } else {
+            openMic();
           }
           onDone?.();
           return;
@@ -300,10 +314,11 @@ export function useTytoLoop(options: TytoLoopOptions = {}): TytoLoopState & Tyto
     // gets full draft quality on this conversation.
     resetAiBudget();
     const opener = hasStartedConversationRef.current
-      ? 'Ready when you are.'
-      : 'Ready when you are. Try "read my emails" — or just ask.';
+      ? "I'm listening — go ahead."
+      : "I'm listening. Try 'read my emails', or just ask.";
     hasStartedConversationRef.current = true;
-    tyto(opener, 'idle', undefined, { autoListen: true });
+    // Opener already says "I'm listening", so skip the generic cue (no echo).
+    tyto(opener, 'idle', undefined, { autoListen: true, listenCue: false });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tyto]);
 

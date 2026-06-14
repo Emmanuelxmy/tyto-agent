@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
+import { setAudioModeAsync } from 'expo-audio';
 
 // expo-speech-recognition is a native module — not available in Expo Go.
 // Top-level import crashes the JS bundle before the app registers.
@@ -7,6 +8,18 @@ let mod: any = null;
 try {
   mod = require('expo-speech-recognition');
 } catch {}
+
+// The Playback category (allowsRecording:false) ALWAYS routes to the
+// loudspeaker and — unlike playAndRecord — is immune to the proximity sensor,
+// which is what was flipping Tyto's output to the earpiece when a blind user
+// held the phone near their face. We snap the session back to this the instant
+// listening ends, so the following TTS can never come out the earpiece.
+const SPEAKER_PLAYBACK_MODE = {
+  allowsRecording: false,
+  playsInSilentMode: true,
+  shouldRouteThroughEarpiece: false,
+  interruptionMode: 'duckOthers',
+} as const;
 
 // Audio-session category we hand to expo-speech-recognition's own start().
 //
@@ -49,15 +62,13 @@ export function useSpeechRecognition(
     }
   }, []);
 
-  // Hand the recognition audio session back so a lingering playAndRecord
-  // session doesn't route Tyto's following TTS to the earpiece. Best-effort:
-  // the API only exists on iOS native builds.
-  const releaseAudioSession = useCallback(() => {
-    try {
-      mod?.ExpoSpeechRecognitionModule?.setAudioSessionActiveIOS?.(false, {
-        notifyOthersOnDeactivation: true,
-      });
-    } catch {}
+  // Listening just ended → force the session back to Playback/speaker so the
+  // following TTS can't route to the earpiece. We deliberately do NOT call
+  // setAudioSessionActiveIOS(false) here: that deactivation raced useSpeech's
+  // own setup and produced the random earpiece routing testers hit. Just
+  // re-asserting the Playback category is deterministic and race-free.
+  const restoreSpeakerPlayback = useCallback(() => {
+    setAudioModeAsync(SPEAKER_PLAYBACK_MODE).catch(() => {});
   }, []);
 
   // Wire up events only if the native module loaded
@@ -76,16 +87,15 @@ export function useSpeechRecognition(
   useEvent('error', () => {
     setListening(false);
     volumeRef.current = 0;
-    releaseAudioSession();
+    restoreSpeakerPlayback();
     onError?.();
   });
   useEvent('end', () => {
     setListening(false);
     volumeRef.current = 0;
-    // Recognition fully ended → release its playAndRecord session so it can't
-    // linger and capture Tyto's TTS (which would then play out the earpiece).
-    // useSpeech re-activates a playback+speaker session before each utterance.
-    releaseAudioSession();
+    // Recognition fully ended → snap back to Playback/speaker so a lingering
+    // playAndRecord session can't route Tyto's following TTS to the earpiece.
+    restoreSpeakerPlayback();
   });
 
   // Native STT fires volume in dBFS roughly -2 to 10 dB.
