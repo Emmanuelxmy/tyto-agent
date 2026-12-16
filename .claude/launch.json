@@ -2,40 +2,22 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "Expo (universal)",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["start"],
-      "port": 8081
-    },
-    {
-      "name": "Expo (iOS)",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "ios"],
-      "port": 8081
-    },
-    {
-      "name": "Expo (Android)",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "android"],
-      "port": 8081
-    },
-    {
-      "name": "Expo (Web)",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "web"],
-      "port": 8081
-    },
-    {
-      "name": "Landing (Next.js)",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev", "--prefix", "landing"],
-      "port": 3000
-    },
-    {
-      "name": "icon-check",
+      "name": "Tyto (dev client)",
       "runtimeExecutable": "npx",
-      "runtimeArgs": ["serve", ".", "--listen", "3333", "--no-clipboard"],
-      "port": 3333
+      "runtimeArgs": ["expo", "start", "--dev-client"],
+      "port": 8081
+    },
+    {
+      "name": "Tyto demo (no paywall)",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["EXPO_PUBLIC_PAYWALL=off", "npx", "expo", "start", "--dev-client", "--clear"],
+      "port": 8081
+    },
+    {
+      "name": "Tyto server (vercel dev)",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["vercel", "dev", "--cwd", "server", "--listen", "3000"],
+      "port": 3000
     }
   ]
 }

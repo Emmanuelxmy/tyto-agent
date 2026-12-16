@@ -1,171 +1,79 @@
-import React, { useState, useEffect, useRef } from 'react';
-import {
-  View,
-  Pressable,
-  StyleSheet,
-  useWindowDimensions,
-} from 'react-native';
-import { setAudioModeAsync } from 'expo-audio';
+import React, { useCallback, useEffect, useState } from 'react';
+import { AppState, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import {
-  useFonts,
-  Outfit_400Regular,
-  Outfit_600SemiBold,
-} from '@expo-google-fonts/outfit';
-import * as Haptics from 'expo-haptics';
-import ParticleField from './app-code/ui/ParticleField';
-import StatusLayer from './app-code/ui/StatusLayer';
-import { COLORS } from './app-code/design/tokens';
-import { useTytoLoop } from './app-code/voice/useIrisLoop';
-import { useGoogleAuth } from './app-code/auth/useGoogleAuth';
-import OnboardingFlow, { hasOnboarded, subscribeToRestartOnboarding } from './app-code/ui/OnboardingFlow';
-import { initAnalytics, track } from './app-code/analytics/analytics';
-import { ErrorBoundary, recordError, safeEffect } from './app-code/ui/ErrorBoundary';
+import { initAuth, useAuth } from './src/auth/google';
+import { initBilling, loadFreePeriod, needsPaywall, startFreePeriod, useBilling } from './src/billing/subscription';
+import { loadOnboarded, useOnboarded } from './src/lib/onboarding';
+import { ErrorBoundary } from './src/ui/ErrorScreen';
+import MainScreen from './src/ui/MainScreen';
+import Onboarding from './src/ui/Onboarding';
+import Paywall from './src/ui/Paywall';
+import { colors } from './src/ui/theme';
+import { loadVoiceSettings } from './src/voice/settings';
 
-// DIAGNOSTIC: capture any unhandled JS error before RCTExceptionsManager
-// promotes it to a native fatal abort. Routes it through ErrorBoundary so
-// the screen shows the error instead of the app dying. Remove once the
-// build-15 launch crash is diagnosed.
-type RNErrorUtilsShape = { setGlobalHandler?: (h: (e: Error, isFatal: boolean) => void) => void };
-const RNErrorUtils = (globalThis as unknown as { ErrorUtils?: RNErrorUtilsShape }).ErrorUtils;
-RNErrorUtils?.setGlobalHandler?.((error) => {
-  recordError(error);
-});
-
-initAnalytics();
-
-// Heavier haptics across all state transitions so the user can feel the app
-// breathing without looking. Listening + speaking get the strongest pulses
-// since those are the moments that matter most (mic open / Tyto responding).
-const HAPTIC_MAP: Partial<Record<import('./app-code/design/tokens').AppState, () => void>> = {
-  idle:       () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
-  listening:  () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy),
-  processing: () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
-  speaking:   () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
-  error:      () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
-};
-
-interface MainAppProps {
-  suppressOpeningGreeting?: boolean;
-}
-
-function MainApp({ suppressOpeningGreeting }: MainAppProps) {
-  const { width, height } = useWindowDimensions();
-  const prevStateRef = useRef('idle');
-
-  useEffect(() => safeEffect('MainApp.setAudioMode', () => {
-    setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false });
-  }), []);
-
-  const {
-    appState,
-    transcript,
-    response,
-    voiceAmplitudeRef,
-    handlePressIn,
-    handlePressOut,
-    handleTap,
-  } = useTytoLoop({ suppressOpeningGreeting });
+function Root() {
+  const [ready, setReady] = useState(false);
+  // Stays true until onboarding says it's finished, so signing in doesn't
+  // yank the user away before "You're all set" has been spoken.
+  const [inSetup, setInSetup] = useState(false);
+  const [autoStart, setAutoStart] = useState(false);
+  const auth = useAuth();
+  const onboarded = useOnboarded();
+  const billing = useBilling();
+  const needsSetup = auth.status === 'signed_out' || onboarded === false;
 
   useEffect(() => {
-    if (appState !== prevStateRef.current) {
-      prevStateRef.current = appState;
-      HAPTIC_MAP[appState]?.();
-    }
-  }, [appState]);
+    Promise.allSettled([initAuth(), loadOnboarded(), loadVoiceSettings(), initBilling(), loadFreePeriod()]).then(() => setReady(true));
+  }, []);
 
-  return (
-    <View style={styles.root}>
-      <Pressable
-        style={StyleSheet.absoluteFill}
-        onPressIn={handlePressIn}
-        onPressOut={handlePressOut}
-        // VoiceOver swallows onPressIn/onPressOut entirely — its double-tap
-        // activation gesture only fires onPress. We route VoiceOver-style taps
-        // through handleTap so blind users can actually start / interrupt /
-        // resume conversations. handleTap short-circuits if a touch gesture
-        // just fired (i.e. it's a sighted user, not VoiceOver double-tap).
-        onPress={handleTap}
-        accessible
-        accessibilityRole="button"
-        accessibilityLabel="Tyto"
-        accessibilityHint="Double-tap to start or interrupt the conversation."
-        accessibilityState={{ busy: appState === 'processing' || appState === 'listening' }}
-      >
-        <ParticleField state={appState} width={width} height={height} voiceAmplitudeRef={voiceAmplitudeRef} />
-        <StatusLayer state={appState} transcript={transcript} response={response} />
-        <StatusBar style="light" hidden />
-      </Pressable>
-    </View>
-  );
-}
+  // The free days can run out while the app sits in the background; check
+  // again whenever it comes back, never in the middle of a conversation.
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') setNow(Date.now()); });
+    return () => sub.remove();
+  }, []);
 
-function AppInner() {
-  const [onboarded, setOnboarded] = useState<boolean | undefined>(undefined);
-  // Set true once we transition out of onboarding so MainApp's first render
-  // doesn't double up Tyto's greeting on top of the closing line.
-  const [justOnboarded, setJustOnboarded] = useState(false);
-  const [fontsLoaded] = useFonts({ Outfit_400Regular, Outfit_600SemiBold });
-  const { status: gmailStatus } = useGoogleAuth();
+  useEffect(() => {
+    if (ready && needsSetup) setInSetup(true);
+  }, [ready, needsSetup]);
 
-  useEffect(() => safeEffect('AppInner.boot', () => {
-    hasOnboarded().then(setOnboarded);
-    track('app_opened');
-  }), []);
+  // Someone who finished setup on an older build has no free period yet;
+  // start theirs now.
+  useEffect(() => {
+    if (ready && !needsSetup && billing.freeUntil === 0) startFreePeriod().catch(() => {});
+  }, [ready, needsSetup, billing.freeUntil]);
 
-  // Listen for "restart onboarding" from anywhere in the tree — flips
-  // onboarded back to false so OnboardingFlow re-mounts immediately.
-  useEffect(() => safeEffect('AppInner.restartListener', () => {
-    return subscribeToRestartOnboarding(() => {
-      setJustOnboarded(false);
-      setOnboarded(false);
-    });
-  }), []);
+  const finishSetup = useCallback(() => {
+    startFreePeriod().catch(() => {});
+    setInSetup(false);
+    // Right after setup, open the mic straight away so the first command is
+    // one sentence away.
+    setAutoStart(true);
+  }, []);
 
-  if (!fontsLoaded || onboarded === undefined || gmailStatus === 'unknown') {
+  if (!ready || auth.status === 'loading' || onboarded === undefined) {
     return <View style={styles.root} />;
   }
-
-  // Identity is Google. If they finished onboarding but tokens were cleared
-  // (expired/revoked grant), re-enter onboarding straight at the Google step to
-  // reconnect — no need to replay the whole welcome tour. A brand-new user
-  // (never onboarded) still gets the full flow from the top.
-  //
-  // `justOnboarded` short-circuits the gmailStatus check for the rest of THIS
-  // session: a user who just finished onboarding goes straight to MainApp even
-  // if gmailStatus momentarily reads non-connected. A transient blip at that
-  // exact handoff used to trap the finish screen (it couldn't advance to
-  // MainApp). A real token lapse on a LATER cold launch resets justOnboarded to
-  // false, so the reconnect-at-Google-step path still works then.
-  const needsOnboarding = !onboarded || (gmailStatus !== 'connected' && !justOnboarded);
-  const reconnectOnly = !justOnboarded && onboarded === true && gmailStatus !== 'connected';
-
-  if (needsOnboarding) {
-    return (
-      <OnboardingFlow
-        startStep={reconnectOnly ? 'step_3_google_pre' : undefined}
-        onComplete={() => {
-          setJustOnboarded(true);
-          setOnboarded(true);
-        }}
-      />
-    );
+  if (needsSetup || inSetup) {
+    // A returning user whose Google access lapsed skips to the sign-in step.
+    return <Onboarding reconnect={!!onboarded} onDone={finishSetup} />;
   }
-
-  return <MainApp suppressOpeningGreeting={justOnboarded} />;
+  // Free days first, so people use Tyto on their own email before they're
+  // asked to pay.
+  if (needsPaywall(billing, now)) return <Paywall />;
+  return <MainScreen autoStart={autoStart} />;
 }
 
 export default function App() {
   return (
     <ErrorBoundary>
-      <AppInner />
+      <StatusBar style="light" />
+      <Root />
     </ErrorBoundary>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: COLORS.canvas,
-  },
+  root: { flex: 1, backgroundColor: colors.background },
 });

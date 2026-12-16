@@ -1,0 +1,242 @@
+// Turns a spoken sentence into a Command without any network call. Most of
+// what people say to Tyto is one of a few dozen phrasings, so this handles the
+// common cases instantly; anything it can't place goes to the AI fallback,
+// which returns the same Command shape.
+
+export type Command =
+  | { kind: 'check_inbox' }
+  | { kind: 'continue' }                  // "more" / "keep going": next page of the list, or the rest of a long email
+  | { kind: 'open'; index: number }       // 0-based position in the list just read out
+  | { kind: 'find'; sender?: string; about?: string } // "the email from Sarah", "emails about the lease"
+  | { kind: 'open_latest' }
+  | { kind: 'open_current' }              // "open it" / "read it"
+  | { kind: 'next' }
+  | { kind: 'previous' }
+  | { kind: 'reread' }
+  | { kind: 'reply'; to?: string; body?: string }
+  | { kind: 'compose'; to?: string; body?: string }
+  | { kind: 'archive' }
+  | { kind: 'trash' }
+  | { kind: 'undo' }
+  | { kind: 'repeat' }
+  | { kind: 'help' }
+  | { kind: 'faster' }
+  | { kind: 'slower' }
+  | { kind: 'change_voice' }
+  | { kind: 'sign_out' }
+  | { kind: 'delete_data' }
+  | { kind: 'privacy' }
+  | { kind: 'subscription' }
+  | { kind: 'yes' }
+  | { kind: 'no' }
+  | { kind: 'thanks' }
+  | { kind: 'goodbye' }
+  | { kind: 'greeting' }
+  | { kind: 'unknown' };
+
+export type CommandKind = Command['kind'];
+
+// Lowercase, straighten quotes, drop punctuation the recognizer adds, and
+// collapse whitespace. Keeps @ . - ' so email addresses and names survive.
+export function normalize(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[‘’ʼ]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[^a-z0-9@.'\-\s]/g, ' ')
+    .replace(/(^|\s)[.\-']+|[.\-']+(?=\s|$)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const LEADING_FILLER =
+  /^(?:hey tyto|hi tyto|ok tyto|okay tyto|tyto|hey|hi|ok|okay|so|um|uh|er|and|please|can you|could you|would you|will you|i want to|i wanna|i'd like to|i would like to|let's|lets|go ahead and|just|now|then)\s+/;
+const TRAILING_FILLER = /\s+(?:please|thanks|thank you|for me|now|tyto)$/;
+
+function stripFillers(s: string): string {
+  let out = s;
+  for (let i = 0; i < 6; i++) {
+    const next = out.replace(LEADING_FILLER, '').replace(TRAILING_FILLER, '');
+    if (next === out || !next) break;
+    out = next;
+  }
+  return out;
+}
+
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
+  seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+  first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8,
+  ninth: 9, tenth: 10, eleventh: 11, twelfth: 12, thirteenth: 13, fourteenth: 14,
+  fifteenth: 15, sixteenth: 16, seventeenth: 17, eighteenth: 18, nineteenth: 19, twentieth: 20,
+  // Common recognizer mishearings of short numbers.
+  won: 1, to: 2, too: 2, for: 4, ate: 8,
+};
+
+// "3", "3rd", "third", "three" → 3 (1-based). Undefined if not a number.
+export function parseNumber(token: string): number | undefined {
+  const t = token.trim();
+  const digits = t.match(/^(\d{1,3})(?:st|nd|rd|th)?$/);
+  if (digits) return parseInt(digits[1], 10);
+  return NUMBER_WORDS[t];
+}
+
+const NUM = '(\\d{1,3}(?:st|nd|rd|th)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth)';
+// "won/to/too/for/ate" only count as numbers after an explicit "number".
+const MISHEARD_NUM = '(won|to|too|for|ate)';
+
+const MAIL = '(?:e-?mails?|mails?|messages?|inbox|notes?)';
+const ONE_MAIL = '(?:e-?mail|mail|message|one|note)';
+const PRONOUN = '(?:it|this|that|them|him|her|this one|that one|this email|that email|the email|this message|the message)';
+const TOPIC_JOIN = '(?:about|saying|that says|to say|telling (?:them|him|her)|letting (?:them|him|her) know|regarding|re|asking(?: (?:them|him|her))?|that|and say|and tell (?:them|him|her))';
+
+const PRONOUN_RE = new RegExp(`^${PRONOUN}$`);
+const TOPIC_WORD = '(?:about|regarding|concerning|re|mentioning|on the subject of|to do with|with the subject|that mentions|that mention)';
+
+function cleanName(raw: string): string | undefined {
+  const name = raw.replace(/^(?:my|the)\s+/, '').replace(/\s+(?:please|now)$/, '').trim();
+  if (!name || name.split(' ').length > 4) return undefined;
+  if (PRONOUN_RE.test(name)) return undefined;
+  // A description of a person ("the guy who wrote about the lease") isn't a name.
+  if (/\b(?:who|whom|whose|which|wrote|sent|person|guy|lady|someone|somebody|everyone|everybody|people|whoever)\b/.test(name)) return undefined;
+  return name;
+}
+
+type Rule = [RegExp, (m: RegExpMatchArray) => Command | null];
+
+const rules: Rule[] = [
+  // ── account + data (before generic "delete") ──
+  [/^(?:delete|erase|wipe|clear|remove) (?:all )?(?:of )?(?:my )?(?:data|everything|account|information|info)$|^forget (?:me|everything|about me|my data|everything about me)$/, () => ({ kind: 'delete_data' })],
+  [/^(?:sign|log) (?:me )?out(?: of (?:gmail|google|my account|tyto|my email))?$|^disconnect(?: (?:my )?(?:gmail|google|account|email))?$|^switch accounts?$|^use (?:a )?different (?:gmail )?account$/, () => ({ kind: 'sign_out' })],
+  [/^privacy(?: policy)?$|^(?:what|how) (?:do you|does tyto|will you) (?:do with|handle|use|store|keep) my (?:data|e-?mails?|information|info|stuff)$|^is (?:this|tyto|it|my (?:data|e-?mail|inbox|information)) (?:private|safe|secure)$|^what can you (?:see|read|access)$|^who can see my (?:e-?mails?|data)$/, () => ({ kind: 'privacy' })],
+
+  [/^(?:manage|cancel|change|end|stop|check)(?: my)?(?: tyto)? (?:subscription|membership|plan)$|^(?:my )?subscription$|^how do i (?:cancel|unsubscribe from tyto)$/, () => ({ kind: 'subscription' })],
+
+  // ── reading a specific email ──
+  [/^(?:read|open|play|hear|get|what'?s|what is)\s+(?:me\s+)?(?:my|the)\s+(?:latest|newest|most recent|last|recent)(?:\s+(?:e-?mail|message|mail|one))?$|^(?:latest|newest|most recent) (?:e-?mail|message)$/, () => ({ kind: 'open_latest' })],
+  [new RegExp(`^(?:(?:read|open|play|hear|get|check|find|search for|search|look for|look up|show)\\s+)?(?:me\\s+)?(?:the\\s+|my\\s+|any\\s+|all\\s+|all the\\s+|all my\\s+)?(?:latest\\s+|last\\s+|newest\\s+|most recent\\s+|recent\\s+|new\\s+)?(?:${ONE_MAIL}s?|threads?|conversations?|ones)\\s+((?:from|${TOPIC_WORD})\\s+.+)$`), (m) => parseFind(m[1])],
+  [new RegExp(`^(?:any|anything|is there anything|do i have anything|do i have any (?:e-?mails?|messages?|mail)|did i get anything|did i get any (?:e-?mails?|messages?|mail)|have i got anything|anything new|any new (?:e-?mails?|messages?|mail))\\s+((?:from|${TOPIC_WORD})\\s+.+)$`), (m) => parseFind(m[1])],
+  [new RegExp(`^(?:read\\s+|open\\s+)?(?:me\\s+)?(.+?)'s\\s+(?:latest\\s+|last\\s+|newest\\s+|most recent\\s+|new\\s+)?(?:e-?mail|message|mail)(?:\\s+${TOPIC_WORD}\\s+(.+))?$`), (m) => findCommand(m[1], m[2])],
+  [new RegExp(`^(?:did|has)\\s+(.+?)\\s+(?:e-?mail(?:ed)?|written|write|wrote|reply|replied|respond|responded|answer|answered|get back to me|gotten back to me|got back to me)(?:\\s+(?:me|back|yet|to me))*(?:\\s+${TOPIC_WORD}\\s+(.+?))?(?:\\s+yet)?$`), (m) => findCommand(m[1], m[2])],
+  [/^(?:find|search for|search|look for|look up)\s+(.+)$/, (m) => parseFind(m[1])],
+  [new RegExp(`^(?:(?:read|open|play|hear|get|go to)\\s+)?(?:(?:the|e-?mail|message|number|no)\\s+)*${NUM}(?:\\s+(?:one|e-?mail|message))?$`), (m) => {
+    const n = parseNumber(m[1]);
+    return n && n > 0 ? { kind: 'open', index: n - 1 } : null;
+  }],
+  [new RegExp(`^(?:(?:read|open|play)\\s+)?(?:e-?mail |message )?number\\s+${MISHEARD_NUM}$`), (m) => {
+    const n = NUMBER_WORDS[m[1]];
+    return n ? { kind: 'open', index: n - 1 } : null;
+  }],
+  [new RegExp(`^(?:open|read|play|hear)(?:\\s+(?:me\\s+)?${PRONOUN})?(?:\\s+to me)?$|^what does it say$|^read (?:it|that|this) to me$`), () => ({ kind: 'open_current' })],
+  [/^(?:read (?:it|that|this|the email|the message) again|read (?:it|that|this) from the (?:top|beginning|start)|from the (?:top|beginning|start)|read (?:it|that|this|the whole thing) in full|read the whole (?:thing|e-?mail|message)|read (?:the )?(?:whole|full|entire) (?:thing|e-?mail|message)|start (?:it )?from the (?:top|beginning))$/, () => ({ kind: 'reread' })],
+
+  // ── list navigation ──
+  [/^(?:next|skip|skip it|skip this|skip that|skip this one|skip that one|move on|next one|the next one|next e-?mail|next message|go to the next(?: one)?|go next)$/, () => ({ kind: 'next' })],
+  [/^(?:previous|prev|back|go back|previous one|the previous one|previous e-?mail|previous message|the one before|one before|last one|the last one)$/, () => ({ kind: 'previous' })],
+  [/^(?:more|continue|keep going|keep reading|go on|carry on|read more|tell me more|read the rest|the rest|what else|next (?:five|page|ones|batch|few)|more (?:e-?mails?|messages?)|and then)$/, () => ({ kind: 'continue' })],
+
+  // ── inbox overview ──
+  [new RegExp(`^(?:check|read|get|scan|go through|look at|open|what'?s in|what is in|show)(?:\\s+(?:my|the|me|all|all my|me my))*\\s+(?:new\\s+|unread\\s+)?${MAIL}$`), () => ({ kind: 'check_inbox' })],
+  [new RegExp(`^(?:any|do i have any|have i got any|did i get any|are there any|got any|any more)(?:\\s+(?:new|unread|more))*\\s+${MAIL}$`), () => ({ kind: 'check_inbox' })],
+  [new RegExp(`^(?:new|unread|my new|my unread|my)\\s+${MAIL}$|^${MAIL}$|^(?:what'?s new|anything new|what did i miss|whats new)$`), () => ({ kind: 'check_inbox' })],
+
+  // ── replying ──
+  [new RegExp(`^(?:reply|respond|answer|write back|reply back)(?:\\s+to\\s+${PRONOUN})?$`), () => ({ kind: 'reply' })],
+  [new RegExp(`^(?:reply|respond|answer|write back)(?:\\s+to\\s+${PRONOUN})?\\s+${TOPIC_JOIN}\\s+(.+)$`), (m) => ({ kind: 'reply', body: m[1] })],
+  [/^(?:tell|let) (?:them|him|her) (?:know )?(?:that )?(.+)$/, (m) => ({ kind: 'reply', body: m[1] })],
+  [new RegExp(`^(?:reply|respond|write back)\\s+to\\s+(.+?)(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => {
+    const to = cleanName(m[1]);
+    if (!to) return null;
+    return m[2] ? { kind: 'reply', to, body: m[2] } : { kind: 'reply', to };
+  }],
+
+  // ── composing ──
+  [new RegExp(`^(?:send|write|compose|draft|create|start|new|make)\\s+(?:a\\s+|an\\s+)?(?:new\\s+|quick\\s+)?(?:e-?mail|message|mail|note)(?:\\s+to\\s+(.+?))?(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => composeFrom(m[1], m[2])],
+  [new RegExp(`^(?:send|e-?mail|write|message|shoot|drop|fire off)\\s+(.+?)\\s+(?:a|an)\\s+(?:quick\\s+|short\\s+)?(?:e-?mail|message|mail|note|line)(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => composeFrom(m[1], m[2])],
+  [new RegExp(`^(?:e-?mail|message|write to|send (?:an? )?(?:e-?mail|message) to)\\s+(.+?)(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => composeFrom(m[1], m[2], true)],
+
+  // ── acting on the open email ──
+  [new RegExp(`^archive(?:\\s+${PRONOUN})?$|^(?:move|put) (?:it|this|that) (?:in|to|into) (?:the )?archive$`), () => ({ kind: 'archive' })],
+  [new RegExp(`^(?:delete|trash|bin|throw away|throw out|get rid of|remove)(?:\\s+${PRONOUN})?$|^(?:move|put|throw) (?:it|this|that) (?:in|to|into) (?:the )?(?:trash|bin)$`), () => ({ kind: 'trash' })],
+  [/^(?:undo|undo that|undo it|take that back|bring it back|put it back|restore it|oops|wait undo)$/, () => ({ kind: 'undo' })],
+
+  // ── voice ──
+  [/^(?:faster|speed up|speed it up|go faster|talk faster|speak faster|read faster|a bit faster|a little faster|quicker|too slow|you'?re too slow|you'?re slow)$/, () => ({ kind: 'faster' })],
+  [/^(?:slower|slow down|slow it down|go slower|talk slower|speak slower|read slower|a bit slower|a little slower|too fast|you'?re too fast|you'?re fast)$/, () => ({ kind: 'slower' })],
+  [/^(?:change|switch|different|another|new|next|try another|try a different|use a different|use another|pick a different)(?: the| your)? voices?$|^(?:change|switch) (?:your|the) voice$/, () => ({ kind: 'change_voice' })],
+
+  // ── conversation ──
+  [/^(?:help|help me|what can (?:you do|i say|i ask)|what do i say|what should i say|how does this work|how do i use this|how do i use you|what are my options|options|commands|i'?m lost|i'?m stuck|i'?m confused|i don'?t know|i don'?t know what to say)$/, () => ({ kind: 'help' })],
+  [/^(?:repeat|repeat that|repeat it|say (?:that|it) again|again|what did you say|pardon|pardon me|sorry|come again|what|huh|one more time|can you repeat(?: that)?|i didn'?t catch that|say again)$/, () => ({ kind: 'repeat' })],
+  [/^(?:yes|yeah|yep|yup|ya|yah|sure|ok|okay|please|yes please|go ahead|do it|please do|sounds good|alright|all right|of course|definitely|correct|right|confirm|that'?s right|yes do it|absolutely)$/, () => ({ kind: 'yes' })],
+  [/^(?:no|nope|nah|no thanks|no thank you|not now|not right now|not yet|none|nothing|none of them|i'?m good|i'?m fine|i'?m ok|i'?m okay|don'?t|cancel|never ?mind|forget it|no that'?s okay|no it'?s fine)$/, () => ({ kind: 'no' })],
+  [/^(?:thanks|thank you|thank you so much|thanks a lot|cheers|great|perfect|cool|nice|awesome|got it)$/, () => ({ kind: 'thanks' })],
+  [/^(?:goodbye|good bye|bye|bye bye|bye tyto|see you|see ya|later|stop|stop listening|stop talking|be quiet|quiet|shut up|that'?s all|that'?s it|that will be all|i'?m done|all done|done|we'?re done|exit|quit|go to sleep|sleep|thanks that'?s all|thank you that'?s all|thanks bye|thank you bye|that'?s all for now|nothing else)$/, () => ({ kind: 'goodbye' })],
+  [/^(?:hi|hello|hey|hey there|hi there|hello there|good (?:morning|afternoon|evening)|what'?s up|howdy|yo|morning)$/, () => ({ kind: 'greeting' })],
+];
+
+function cleanTopic(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const t = raw
+    .replace(/^(?:the|my|a|an|that|this|those|these|some|any)\s+/, '')
+    .replace(/\s+(?:e-?mails?|messages?|thread|please|again)$/, '')
+    .trim();
+  return t || undefined;
+}
+
+// "from my flight last month" is a time, not a person — leave those to the AI.
+const NOT_A_SENDER = /\b(?:last|this|next|month|week|year|yesterday|today|tonight|ago|my trip|my flight|my order|the trip|the flight|the order)\b/;
+
+function findCommand(rawSender: string | undefined, rawTopic: string | undefined): Command | null {
+  const sender = rawSender ? cleanName(rawSender) : undefined;
+  if (rawSender && (!sender || NOT_A_SENDER.test(rawSender))) return null;
+  const about = cleanTopic(rawTopic);
+  if (!sender && !about) return null;
+  return { kind: 'find', ...(sender ? { sender } : {}), ...(about ? { about } : {}) };
+}
+
+// "from sarah about dinner", "about the lease from my landlord",
+// "invoices from amazon", "the lease".
+function parseFind(rest: string): Command | null {
+  const r = rest.trim();
+  let m = r.match(new RegExp(`^from\\s+(.+?)(?:\\s+${TOPIC_WORD}\\s+(.+))?$`));
+  if (m) return findCommand(m[1], m[2]);
+  m = r.match(new RegExp(`^${TOPIC_WORD}\\s+(.+?)(?:\\s+from\\s+(.+))?$`));
+  if (m) return findCommand(m[2], m[1]);
+  // "invoices from amazon": only a short name counts as the sender.
+  m = r.match(/^(.+?)\s+from\s+((?:\S+\s?){1,2})$/);
+  if (m) return findCommand(m[2], m[1]);
+  if (/\sfrom\s/.test(r)) return null;
+  return findCommand(undefined, r);
+}
+
+function composeFrom(rawTo: string | undefined, body: string | undefined, requireName = false): Command | null {
+  const to = rawTo ? cleanName(rawTo) : undefined;
+  if (rawTo && !to) return null; // something sentence-shaped where the name should be — let the AI sort it out
+  if (requireName && !to) return null;
+  const cmd: Command = { kind: 'compose' };
+  if (to) cmd.to = to;
+  if (body) cmd.body = body;
+  return cmd;
+}
+
+export function matchCommand(text: string): Command | null {
+  const plain = normalize(text);
+  if (!plain) return null;
+  // Try the sentence as said first (so "hey" and "please" can match on their
+  // own), then with conversational filler removed.
+  for (const candidate of unique([plain, stripFillers(plain)])) {
+    for (const [re, build] of rules) {
+      const m = candidate.match(re);
+      if (!m) continue;
+      const cmd = build(m);
+      if (cmd) return cmd;
+    }
+  }
+  return null;
+}
+
+function unique(xs: string[]): string[] {
+  return Array.from(new Set(xs.filter(Boolean)));
+}
