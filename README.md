@@ -64,7 +64,8 @@ src/
   voice/                speech out (speaker), speech in (listener), chimes, voice settings
   auth/google.ts        Google sign-in, token storage + refresh (one shared state)
   ai/client.ts          calls server/api/ai
-  ui/                   Onboarding, MainScreen, Paywall, Owl, ErrorScreen
+  ui/                   Onboarding, MainScreen, Paywall, ErrorScreen
+  ui/dust/              the graphite-dust circle: wave physics and WebGL drawing
 server/
   api/ai.ts             POST /api/ai — four fixed tasks, Google-token gated, rate-limited
   api/health.ts         GET /api/health — config check
@@ -114,9 +115,9 @@ app and the privacy-policy links use it).
 Check the server any time: https://tyto-landing.vercel.app/api/health should
 return `"ok": true`.
 
-`runtimeVersion` in `app.json` is pinned to `1.0.0` (matching `version`).
-When you bump `version` for an App Store release that changes native code,
-bump `runtimeVersion` with it so OTA updates only reach compatible builds.
+`runtimeVersion` in `app.json` is `1.1.0`. Bump it whenever native code changes,
+so OTA updates only reach compatible builds. Builds up to 28 are on `1.0.0` and
+don't have the dust graphics (`expo-gl`), so they need a new build, not an update.
 
 ### Configuration
 

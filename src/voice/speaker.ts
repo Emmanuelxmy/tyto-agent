@@ -9,7 +9,7 @@ export type SpeakOutcome = 'done' | 'stopped';
 // The sentence currently being spoken, for the on-screen caption.
 export const spokenLineStore = createStore('');
 
-// Counts words as iOS starts saying them, so the owl can pulse with the voice.
+// Counts words as iOS starts saying them, so the dust can move with the voice.
 export const wordBeatStore = createStore(0);
 
 const CHUNK_CHARS = 450;

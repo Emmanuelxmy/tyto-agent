@@ -39,7 +39,7 @@ interface Session {
   fallback?: ReturnType<typeof setTimeout>;
 }
 
-// 0–1 microphone level while listening, for the owl animation.
+// 0–1 microphone level while listening, for the dust animation.
 export const micLevelStore = createStore(0);
 
 function join(a: string, b: string): string {

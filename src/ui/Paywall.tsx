@@ -5,7 +5,7 @@ import {
 } from '../billing/subscription';
 import { cues } from '../voice/cues';
 import { speaker } from '../voice/speaker';
-import Owl from './Owl';
+import Dust from './Dust';
 import { colors } from './theme';
 
 // Shown after setup when there's no active subscription. Narrated, with big
@@ -71,10 +71,8 @@ export default function Paywall() {
 
   return (
     <View style={styles.root}>
+      <Dust phase={busy ? 'thinking' : 'idle'} horizon={0.22} />
       <Pressable style={styles.primary} onPress={() => buy(primaryPlan)} disabled={busy} accessible accessibilityRole="button" accessibilityLabel={primaryLabel}>
-        <View style={styles.center}>
-          <Owl phase={busy ? 'thinking' : 'idle'} />
-        </View>
         <View style={styles.text} accessible={false}>
           {primary ? (
             <>
@@ -121,9 +119,8 @@ export default function Paywall() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.background },
-  primary: { flex: 2, paddingHorizontal: 28, paddingTop: 64 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  text: { alignItems: 'center', gap: 10, paddingBottom: 20 },
+  primary: { flex: 2, paddingHorizontal: 28, justifyContent: 'flex-end' },
+  text: { alignItems: 'center', gap: 10, paddingBottom: 40 },
   title: { color: colors.text, fontSize: 34, fontWeight: '700', textAlign: 'center' },
   subtitle: { color: colors.text, fontSize: 19, textAlign: 'center' },
   hint: { color: colors.dim, fontSize: 18, textAlign: 'center', marginTop: 6 },

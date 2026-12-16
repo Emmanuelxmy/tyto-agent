@@ -5,7 +5,7 @@ import { markOnboarded } from '../lib/onboarding';
 import { cues } from '../voice/cues';
 import { listener } from '../voice/listener';
 import { speaker } from '../voice/speaker';
-import Owl from './Owl';
+import Dust from './Dust';
 import { colors } from './theme';
 
 type Step = 'welcome' | 'mic' | 'mic_denied' | 'google' | 'signing_in' | 'google_retry' | 'google_permission' | 'done';
@@ -123,9 +123,7 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
       accessibilityRole="button"
       accessibilityLabel={title}
     >
-      <View style={styles.center}>
-        <Owl phase={step === 'signing_in' ? 'thinking' : 'idle'} />
-      </View>
+      <Dust phase={step === 'signing_in' ? 'thinking' : 'idle'} horizon={0.4} />
       <View style={styles.text} accessible={false}>
         <Text style={styles.title}>{title}</Text>
         {step !== 'signing_in' && <Text style={styles.hint}>Tap anywhere to continue</Text>}
@@ -135,9 +133,8 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.background, paddingHorizontal: 28, paddingTop: 64, paddingBottom: 56 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  root: { flex: 1, backgroundColor: colors.background, justifyContent: 'flex-end', paddingHorizontal: 28, paddingBottom: 96 },
   text: { alignItems: 'center', gap: 12 },
-  title: { color: colors.text, fontSize: 30, fontWeight: '700', textAlign: 'center' },
+  title: { color: colors.text, fontSize: 34, fontWeight: '700', textAlign: 'center' },
   hint: { color: colors.dim, fontSize: 19, textAlign: 'center' },
 });

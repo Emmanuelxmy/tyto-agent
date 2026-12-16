@@ -1,12 +1,12 @@
 import type { Phase } from '../brain/conversation';
 
-// Black and white, like the icon. State is shown by the owl's motion and the
-// status line, not by color.
+// Graphite on white paper. State is shown by how the dust moves and by the
+// status line, not by color. `dim` keeps strong contrast for low vision.
 export const colors = {
-  background: '#0A0A0C',
-  text: '#FFFFFF',
-  dim: '#8E8E93',
-  faint: '#3A3A3C',
+  background: '#FFFFFF',
+  text: '#111113',
+  dim: '#4A4A4F',
+  faint: '#8A8A90',
 };
 
 export const statusText: Record<Phase, string> = {

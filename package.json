@@ -17,6 +17,7 @@
     "expo-auth-session": "~7.0.11",
     "expo-constants": "~18.0.14",
     "expo-dev-client": "~6.0.21",
+    "expo-gl": "~16.0.10",
     "expo-haptics": "~15.0.8",
     "expo-iap": "5.8.2",
     "expo-keep-awake": "~15.0.8",

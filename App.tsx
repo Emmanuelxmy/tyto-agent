@@ -68,7 +68,7 @@ function Root() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <StatusBar style="light" />
+      <StatusBar style="dark" />
       <Root />
     </ErrorBoundary>
   );

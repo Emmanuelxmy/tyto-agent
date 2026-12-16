@@ -6,12 +6,10 @@
     "scheme": "com.emmanuelxmy.tyto",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#0A0A0C"
+      "backgroundColor": "#FFFFFF"
     },
     "ios": {
       "supportsTablet": false,
@@ -41,7 +39,7 @@
         "projectId": "6f204bfc-f2de-4807-b050-b16bb7a90f24"
       }
     },
-    "runtimeVersion": "1.0.0",
+    "runtimeVersion": "1.1.0",
     "updates": {
       "url": "https://u.expo.dev/6f204bfc-f2de-4807-b050-b16bb7a90f24"
     }
