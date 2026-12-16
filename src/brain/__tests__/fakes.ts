@@ -1,5 +1,6 @@
 import type { AiClient } from '../../ai/client';
-import type { MailMessage, MailSummary, MessageRef } from '../../gmail/api';
+import type { MailMessage, MailSummary, MessageRef, Tab } from '../../gmail/api';
+import { GmailError } from '../../gmail/api';
 import type { OutgoingMessage } from '../../gmail/mime';
 import type { Contact } from '../../gmail/contacts';
 import { parseAddress } from '../../gmail/text';
@@ -15,12 +16,14 @@ export interface FakeEmail {
   minutesAgo: number;
   unread?: boolean;
   replyTo?: string;
+  tab?: Tab; // Gmail inbox tab; Primary when left out
 }
 
 export function makeMail(emails: FakeEmail[]) {
   const sent: { msg: OutgoingMessage; threadId?: string }[] = [];
   const actions: string[] = [];
-  let failNextSend = false;
+  let sendError: Error | null = null;
+  let tabsDown = false;
   const toMessage = (e: FakeEmail): MailMessage => ({
     id: e.id,
     threadId: `t-${e.id}`,
@@ -35,10 +38,18 @@ export function makeMail(emails: FakeEmail[]) {
     body: e.body,
   });
   const ref = (e: FakeEmail): MessageRef => ({ id: e.id, threadId: `t-${e.id}` });
+  const isUnread = (e: FakeEmail) => (e.unread ?? true) && !actions.includes(`read:${e.id}`);
+  const page = (list: FakeEmail[], max: number) => ({ refs: list.slice(0, max).map(ref), hasMore: list.length > max });
   const mail: AssistantDeps['mail'] = {
     async unread(max = 50) {
-      const list = emails.filter((e) => e.unread ?? true);
-      return { refs: list.slice(0, max).map(ref), hasMore: list.length > max };
+      return page(emails.filter((e) => isUnread(e) && !e.tab), max);
+    },
+    async unreadInTab(tab, max = 50) {
+      if (tabsDown) throw new GmailError('network', 0);
+      return page(emails.filter((e) => isUnread(e) && e.tab === tab), max);
+    },
+    async unreadAnywhere(max = 50) {
+      return page(emails.filter(isUnread), max);
     },
     async search(query: string, max = 10) {
       const m = query.match(/from:(?:"([^"]+)"|(\S+))/);
@@ -63,9 +74,10 @@ export function makeMail(emails: FakeEmail[]) {
       return toMessage(emails.find((e) => e.id === id)!);
     },
     async send(msg: OutgoingMessage, threadId?: string) {
-      if (failNextSend) {
-        failNextSend = false;
-        throw new Error('network down');
+      if (sendError) {
+        const e = sendError;
+        sendError = null;
+        throw e;
       }
       sent.push({ msg, threadId });
     },
@@ -75,7 +87,7 @@ export function makeMail(emails: FakeEmail[]) {
     async trash(threadId: string) { actions.push(`trash:${threadId}`); },
     async untrash(threadId: string) { actions.push(`untrash:${threadId}`); },
   };
-  return { mail, sent, actions, failSendOnce: () => { failNextSend = true; } };
+  return { mail, sent, actions, failSendOnce: (e: Error = new Error('network down')) => { sendError = e; }, breakTabs: () => { tabsDown = true; } };
 }
 
 // AI stand-in. By default it's "offline" (returns null) so tests exercise the

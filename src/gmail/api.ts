@@ -4,10 +4,16 @@ import { Address, cleanBody, extractBody, GmailPart, parseAddress, parseAddressL
 
 const BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
-// Primary-tab unread mail still in the inbox. Excluding the other tabs keeps
-// newsletters and notifications out of the spoken list; the query works
-// whether or not the user has inbox tabs turned on.
-export const UNREAD_QUERY = 'is:unread in:inbox -category:promotions -category:social -category:updates -category:forums';
+// Gmail sorts inbox mail into tabs, and labels it that way even for people who
+// have the tabs turned off. Tyto reads the main (Primary) inbox first so
+// newsletters don't bury real mail, but must always mention the rest: skipping
+// it silently is how a tester with unread mail was told "you're all caught up".
+// Most useful first: bills, deliveries and appointments land in Updates.
+export const TABS = ['updates', 'forums', 'social', 'promotions'] as const;
+export type Tab = (typeof TABS)[number];
+
+const UNREAD_ANYWHERE = 'is:unread in:inbox';
+export const UNREAD_QUERY = [UNREAD_ANYWHERE, ...TABS.map((t) => `-category:${t}`)].join(' ');
 
 export interface MessageRef {
   id: string;
@@ -140,6 +146,15 @@ let myAddressCache: string | null = null;
 export const gmail = {
   unread(max = 50) {
     return listRefs(UNREAD_QUERY, max);
+  },
+
+  unreadInTab(tab: Tab, max = 50) {
+    return listRefs(`${UNREAD_ANYWHERE} category:${tab}`, max);
+  },
+
+  // Every tab at once: the final check before saying there's nothing new.
+  unreadAnywhere(max = 50) {
+    return listRefs(UNREAD_ANYWHERE, max);
   },
 
   async search(query: string, max = 10): Promise<MessageRef[]> {

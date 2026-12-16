@@ -3,8 +3,11 @@
 // common cases instantly; anything it can't place goes to the AI fallback,
 // which returns the same Command shape.
 
+import type { Tab } from '../gmail/api';
+
 export type Command =
   | { kind: 'check_inbox' }
+  | { kind: 'check_tabs'; tab?: Tab }     // "other tabs" / "check my promotions"
   | { kind: 'continue' }                  // "more" / "keep going": next page of the list, or the rest of a long email
   | { kind: 'open'; index: number }       // 0-based position in the list just read out
   | { kind: 'find'; sender?: string; about?: string } // "the email from Sarah", "emails about the lease"
@@ -94,6 +97,8 @@ const TOPIC_JOIN = '(?:about|saying|that says|to say|telling (?:them|him|her)|le
 const PRONOUN_RE = new RegExp(`^${PRONOUN}$`);
 const TOPIC_WORD = '(?:about|regarding|concerning|re|mentioning|on the subject of|to do with|with the subject|that mentions|that mention)';
 
+const TAB_NAMES: [RegExp, Tab][] = [[/^promo/, 'promotions'], [/^social/, 'social'], [/^update/, 'updates'], [/^forum/, 'forums']];
+
 function cleanName(raw: string): string | undefined {
   const name = raw.replace(/^(?:my|the)\s+/, '').replace(/\s+(?:please|now)$/, '').trim();
   if (!name || name.split(' ').length > 4) return undefined;
@@ -137,6 +142,8 @@ const rules: Rule[] = [
   [/^(?:more|continue|keep going|keep reading|go on|carry on|read more|tell me more|read the rest|the rest|what else|next (?:five|page|ones|batch|few)|more (?:e-?mails?|messages?)|and then)$/, () => ({ kind: 'continue' })],
 
   // ── inbox overview ──
+  [new RegExp(`^(?:(?:check|read|open|hear|go to|go through|show|just)\\s+)?(?:me\\s+)?(?:my\\s+|the\\s+)?(?:new\\s+|unread\\s+)?(promotions?|promos?|social|updates?|forums?)(?:\\s+(?:tab|folder|category|${MAIL}))?$`), (m) => ({ kind: 'check_tabs', tab: TAB_NAMES.find(([re]) => re.test(m[1]))![1] })],
+  [new RegExp(`^(?:(?:check|read|open|hear|go to|go through|show)\\s+)?(?:me\\s+)?(?:my\\s+|the\\s+)?others?(?:\\s+(?:ones|tabs?|folders?|categories|${MAIL}))?$`), () => ({ kind: 'check_tabs' })],
   [new RegExp(`^(?:check|read|get|scan|go through|look at|open|what'?s in|what is in|show)(?:\\s+(?:my|the|me|all|all my|me my))*\\s+(?:new\\s+|unread\\s+)?${MAIL}$`), () => ({ kind: 'check_inbox' })],
   [new RegExp(`^(?:any|do i have any|have i got any|did i get any|are there any|got any|any more)(?:\\s+(?:new|unread|more))*\\s+${MAIL}$`), () => ({ kind: 'check_inbox' })],
   [new RegExp(`^(?:new|unread|my new|my unread|my)\\s+${MAIL}$|^${MAIL}$|^(?:what'?s new|anything new|what did i miss|whats new)$`), () => ({ kind: 'check_inbox' })],

@@ -1,13 +1,13 @@
 import type { AiClient } from '../ai/client';
-import type { Gmail, MailMessage, MailSummary, MessageRef } from '../gmail/api';
-import { GmailError } from '../gmail/api';
+import type { Gmail, MailMessage, MailSummary, MessageRef, Tab } from '../gmail/api';
+import { GmailError, TABS } from '../gmail/api';
 import { shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
 import { Command, matchCommand } from './commands';
 import { Composer, ContactsDeps, ReadyDraft } from './compose';
 import type { Turn } from './types';
 
 export interface AssistantDeps {
-  mail: Pick<Gmail, 'unread' | 'search' | 'summaries' | 'message' | 'send' | 'markRead' | 'archive' | 'unarchive' | 'trash' | 'untrash'>;
+  mail: Pick<Gmail, 'unread' | 'unreadInTab' | 'unreadAnywhere' | 'search' | 'summaries' | 'message' | 'send' | 'markRead' | 'archive' | 'unarchive' | 'trash' | 'untrash'>;
   ai: AiClient;
   contacts: ContactsDeps;
   voice: {
@@ -29,7 +29,26 @@ const PAGE_SIZE = 5;
 // anyone in a ten-minute monologue.
 const READ_PART_CHARS = 2600;
 
-type Expectation = 'read_first' | 'keep_reading' | 'delete_data' | 'check_inbox' | null;
+type Expectation = 'read_first' | 'read_tabs' | 'keep_reading' | 'delete_data' | 'check_inbox' | null;
+
+interface TabUnread {
+  tab: Tab;
+  refs: MessageRef[];
+  hasMore: boolean;
+}
+
+const TAB_NAME: Record<Tab, string> = { updates: 'Updates', forums: 'Forums', social: 'Social', promotions: 'Promotions' };
+
+// "2 in Updates, 1 in Social and more than 50 in Promotions"
+function describeTabs(tabs: TabUnread[], noun = ''): string {
+  const items = tabs.map(({ tab, refs, hasMore }, i) => {
+    const label = i === 0 && noun ? ` ${noun}${refs.length === 1 ? '' : 's'}` : '';
+    return `${hasMore ? 'more than ' : ''}${refs.length}${label} in ${TAB_NAME[tab]}`;
+  });
+  return items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0];
+}
+
+const isSingle = (tabs: TabUnread[]) => tabs.length === 1 && tabs[0].refs.length === 1 && !tabs[0].hasMore;
 
 // Which local matches are trusted outright. Anything carrying free-form
 // content (a message to send, a person described in words) goes to the AI.
@@ -54,6 +73,8 @@ export class Assistant {
   private list: MessageRef[] = [];
   private listKind: 'unread' | 'search' = 'unread';
   private listHasMore = false;
+  private listPlace = ''; // " in Updates": where the unread list came from, when it isn't the whole inbox
+  private heardTabs = new Set<Tab>(); // tabs already listed since the last "check my email"
   private summaries = new Map<string, MailSummary>();
   private listedUpTo = 0;
 
@@ -121,6 +142,7 @@ export class Assistant {
 
   private static ASKED: Record<Exclude<Expectation, null>, string> = {
     read_first: 'Tyto asked whether to read the first email in the list (or the next one).',
+    read_tabs: 'Tyto asked whether to read the unread emails in the other inbox tabs.',
     keep_reading: 'Tyto asked whether to keep reading the rest of a long email.',
     delete_data: 'Tyto asked the user to confirm erasing all of their Tyto data.',
     check_inbox: 'Tyto asked whether to check their email.',
@@ -167,8 +189,11 @@ export class Assistant {
   }
 
   private async run(cmd: Command, expected: Expectation): Promise<Turn> {
+    // "Want me to read them?" — "next", "more" and "read them" all mean yes.
+    if (expected === 'read_tabs' && ['next', 'continue', 'open_current'].includes(cmd.kind)) return this.checkTabs();
     switch (cmd.kind) {
       case 'check_inbox': return this.checkInbox();
+      case 'check_tabs': return this.checkTabs(cmd.tab);
       case 'continue': return this.continue();
       case 'open': return this.openAt(cmd.index);
       case 'find': return this.find(cmd.sender, cmd.about);
@@ -238,6 +263,7 @@ export class Assistant {
   private yes(expected: Expectation): Promise<Turn> | Turn {
     switch (expected) {
       case 'read_first': return this.openAt(this.openIndex >= 0 ? this.openIndex + 1 : 0);
+      case 'read_tabs': return this.checkTabs();
       case 'keep_reading': return this.continue();
       case 'check_inbox': return this.checkInbox();
       case 'delete_data':
@@ -256,25 +282,96 @@ export class Assistant {
       return { say: `You can say "reply", "next", "previous", "read it again", "archive", or "delete". Say "check my email" to go back to the list, or "goodbye" when you're done.` };
     }
     if (this.list.length) {
-      return { say: `Say a number to hear that email, like "number two", or say "more" to hear the next ones. You can also say "email" and a name to write a new message.` };
+      return { say: `Say a number to hear that email, like "number two", or say "more" to hear the next ones. Say "other tabs" for Updates, Social, Forums and Promotions. You can also say "email" and a name to write a new message.` };
     }
     return { say: `Here's what I can do. Say "check my email" to hear what's new. Say "read the email from" and a name. Say "email" and a name to write a message, and I'll read it back before sending. Say "faster", "slower", or "change voice" to change how I sound, and "goodbye" when you're done.` };
   }
 
   // ─── Reading ───────────────────────────────────────────────────────────────
 
+  // Main inbox first, but never "all caught up" while any inbox mail is
+  // unread: what's waiting in Gmail's other tabs is always mentioned.
   private async checkInbox(): Promise<Turn> {
-    const { refs, hasMore } = await this.deps.mail.unread(50);
+    this.heardTabs.clear();
+    let tabsError: unknown = null;
+    const [main, tabs] = await Promise.all([
+      this.deps.mail.unread(50),
+      this.unreadTabs().catch((e) => { tabsError = e; return [] as TabUnread[]; }),
+    ]);
+    if (main.refs.length) {
+      const split = tabs.length > 0 || tabsError !== null;
+      const where = split ? ' in your main inbox' : '';
+      this.setList('unread', main.refs, main.hasMore, where);
+      return this.listPage(this.countLine(main, `${where}${tabs.length ? `, plus ${describeTabs(tabs)}` : ''}`));
+    }
+    this.setList('unread', [], false);
+    if (tabsError) throw tabsError;
+    if (tabs.length) {
+      this.expect = 'read_tabs';
+      const pickOne = tabs.length > 1 ? ` Or say just one, like "${TAB_NAME[tabs[0].tab]}".` : '';
+      return { say: `Nothing new in your main inbox, but you have ${describeTabs(tabs, 'unread email')}. Want me to read ${isSingle(tabs) ? 'it' : 'them'}?${pickOne}` };
+    }
+    // Last look, in case something is unread that Gmail filed under no tab.
+    const rest = await this.deps.mail.unreadAnywhere(50);
+    if (!rest.refs.length) return { say: "You're all caught up. No unread email." };
+    this.setList('unread', rest.refs, rest.hasMore);
+    return this.listPage(this.countLine(rest, ''));
+  }
+
+  private countLine({ refs, hasMore }: { refs: MessageRef[]; hasMore: boolean }, where: string): string {
+    if (refs.length === 1 && !hasMore) return `You have one unread email${where}.`;
+    return `You have ${hasMore ? 'more than ' : ''}${refs.length} unread emails${where}.`;
+  }
+
+  private setList(kind: 'unread' | 'search', refs: MessageRef[], hasMore: boolean, place = '') {
     this.list = refs;
-    this.listKind = 'unread';
+    this.listKind = kind;
     this.listHasMore = hasMore;
+    this.listPlace = place;
     this.summaries.clear();
     this.listedUpTo = 0;
     this.openIndex = -1;
-    if (!refs.length) return { say: "You're all caught up. No unread email." };
-    const count = hasMore ? `more than ${refs.length}` : String(refs.length);
-    const intro = refs.length === 1 ? 'You have one unread email.' : `You have ${count} unread emails.`;
-    return this.listPage(intro);
+  }
+
+  // Unread mail in the tabs not listed yet; tabs with none are left out.
+  private async unreadTabs(): Promise<TabUnread[]> {
+    const tabs = TABS.filter((t) => !this.heardTabs.has(t));
+    const found = await Promise.all(tabs.map(async (tab) => ({ tab, ...(await this.deps.mail.unreadInTab(tab, 50)) })));
+    return found.filter((t) => t.refs.length > 0);
+  }
+
+  // One tab by name, or everything in the tabs not listed yet.
+  private async checkTabs(tab?: Tab): Promise<Turn> {
+    if (tab) {
+      const found = await this.deps.mail.unreadInTab(tab, 50);
+      const place = ` in ${TAB_NAME[tab]}`;
+      if (!found.refs.length) return { say: `No unread email${place}.` };
+      this.heardTabs.add(tab);
+      this.setList('unread', found.refs, found.hasMore, place);
+      return this.listPage(this.countLine(found, place));
+    }
+    const tabs = await this.unreadTabs();
+    if (!tabs.length) return { say: 'No more unread email in your other tabs.' };
+    tabs.forEach((t) => this.heardTabs.add(t.tab));
+    this.setList('unread', tabs.flatMap((t) => t.refs), tabs.some((t) => t.hasMore), ' in your other tabs');
+    return this.listPage('From your other tabs:');
+  }
+
+  // The unread list ran out. Say so, and offer whatever other tabs still hold.
+  private async endOfList(): Promise<Turn> {
+    const done = this.listHasMore
+      ? "That's the last one I loaded. Say 'check my email' to get the rest."
+      : `That was the last unread email${this.listPlace}.`;
+    let tabs: TabUnread[];
+    try {
+      tabs = await this.unreadTabs();
+    } catch (e) {
+      if (e instanceof GmailError && (e.code === 'signed_out' || e.code === 'auth')) throw e;
+      return { say: `${done} I couldn't check your other tabs just now.` };
+    }
+    if (!tabs.length) return { say: done };
+    this.expect = 'read_tabs';
+    return { say: `${done} You also have ${describeTabs(tabs)}. Want me to read ${isSingle(tabs) ? 'it' : 'them'}?` };
   }
 
   private async listPage(intro: string): Promise<Turn> {
@@ -304,7 +401,8 @@ export class Assistant {
     if (this.open && this.partIndex < this.parts.length - 1) return this.readOpen(this.partIndex + 1);
     if (this.list.length && this.listedUpTo < this.list.length) return this.listPage('');
     if (this.open && this.openIndex >= 0 && this.openIndex < this.list.length - 1) return this.next();
-    return { say: this.list.length ? "That's everything in the list." : "Say 'check my email' to hear what's new." };
+    if (!this.list.length) return { say: "Say 'check my email' to hear what's new." };
+    return this.listKind === 'unread' ? this.endOfList() : { say: "That's everything in the list." };
   }
 
   private async openAt(index: number): Promise<Turn> {
@@ -375,7 +473,7 @@ export class Assistant {
     }
     if (this.openIndex >= this.list.length - 1) {
       if (this.listKind === 'search') return { say: "That was the last one I found." };
-      return { say: this.listHasMore ? "That's the last one I loaded. Say 'check my email' to get the rest." : 'That was the last unread email.' };
+      return this.endOfList();
     }
     return this.openAt(this.openIndex + 1);
   }
@@ -400,12 +498,7 @@ export class Assistant {
     const refs = await this.deps.mail.search(query, 20);
     if (!refs.length) return { say: `I couldn't find any email ${describe}.` };
     if (refs.length === 1) return this.openMessage(refs[0], -1);
-    this.list = refs;
-    this.listKind = 'search';
-    this.listHasMore = refs.length >= 20;
-    this.summaries.clear();
-    this.listedUpTo = 0;
-    this.openIndex = -1;
+    this.setList('search', refs, refs.length >= 20);
     const count = this.listHasMore ? 'at least 20' : String(refs.length);
     return this.listPage(`I found ${count} emails ${describe}, newest first.`);
   }
