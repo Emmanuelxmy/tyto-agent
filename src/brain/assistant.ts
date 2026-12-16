@@ -39,11 +39,15 @@ interface TabUnread {
 
 const TAB_NAME: Record<Tab, string> = { updates: 'Updates', forums: 'Forums', social: 'Social', promotions: 'Promotions' };
 
+// Past the first page the exact number isn't known, and "more than 48" sounds
+// like it is.
+const countOf = (n: number, hasMore: boolean) => (hasMore ? `more than ${n > 10 ? Math.floor(n / 10) * 10 : n}` : String(n));
+
 // "2 in Updates, 1 in Social and more than 50 in Promotions"
 function describeTabs(tabs: TabUnread[], noun = ''): string {
   const items = tabs.map(({ tab, refs, hasMore }, i) => {
     const label = i === 0 && noun ? ` ${noun}${refs.length === 1 ? '' : 's'}` : '';
-    return `${hasMore ? 'more than ' : ''}${refs.length}${label} in ${TAB_NAME[tab]}`;
+    return `${countOf(refs.length, hasMore)}${label} in ${TAB_NAME[tab]}`;
   });
   return items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0];
 }
@@ -320,7 +324,7 @@ export class Assistant {
 
   private countLine({ refs, hasMore }: { refs: MessageRef[]; hasMore: boolean }, where: string): string {
     if (refs.length === 1 && !hasMore) return `You have one unread email${where}.`;
-    return `You have ${hasMore ? 'more than ' : ''}${refs.length} unread emails${where}.`;
+    return `You have ${countOf(refs.length, hasMore)} unread emails${where}.`;
   }
 
   private setList(kind: 'unread' | 'search', refs: MessageRef[], hasMore: boolean, place = '') {
@@ -488,7 +492,7 @@ export class Assistant {
   // matches out as a numbered list — or opens the one match directly.
   private async find(sender?: string, about?: string): Promise<Turn> {
     const from = sender ? `from:${/\s/.test(sender) ? `"${sender}"` : sender}` : '';
-    const query = [from, about ?? '', '-in:sent -in:chats'].filter(Boolean).join(' ');
+    const query = [from, about ?? '', '{in:inbox -in:sent} -in:chats'].filter(Boolean).join(' ');
     const describe = [about ? `about ${about}` : '', sender ? `from ${sender}` : ''].filter(Boolean).join(' ');
     if (!about) {
       const [ref] = await this.deps.mail.search(query, 1);

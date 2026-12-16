@@ -1,5 +1,6 @@
 import { KEYS, readKey, writeKey } from '../lib/secure';
 import type { Gmail } from './api';
+import { searchableHint } from './people';
 import { Address, parseAddressList } from './text';
 
 // Finds who "Sarah" is from the user's own mail — no contacts permission
@@ -55,11 +56,14 @@ function matchesName(addr: Address, tokens: string[]): boolean {
   return tokens.every((t) => words.some((w) => w.startsWith(t)) || haystack.includes(t));
 }
 
-export async function findContacts(gmail: Gmail, rawName: string): Promise<Contact[]> {
+// `hint` is whatever else they said about the person ("from McGill").
+export async function findContacts(gmail: Gmail, rawName: string, hint = ''): Promise<Contact[]> {
   const name = joinSpelledLetters(rawName).trim();
   if (!name) return [];
+  if (/^(?:me|myself)$/i.test(name)) return [{ name: 'yourself', email: await gmail.myAddress(), score: 3 }];
   const tokens = name.toLowerCase().split(/\s+/);
-  const q = quoteQuery(name);
+  const extra = searchableHint(hint);
+  const q = extra ? `(${name} ${extra})` : quoteQuery(name);
   // Part of the search failing is fine if the rest finds someone; otherwise
   // the failure is reported rather than passed off as "nobody by that name".
   let failure: unknown = null;

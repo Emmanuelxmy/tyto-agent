@@ -27,4 +27,14 @@ describe('finding a contact', () => {
     await expect(findContacts(mail({ search: async () => refs, headers }), 'sarah')).rejects.toBeTruthy();
     expect(headers).toHaveBeenCalledTimes(5);
   });
+
+  it('knows "myself"', async () => {
+    expect(await findContacts(mail({}), 'myself')).toEqual([{ name: 'yourself', email: 'me@example.com', score: 3 }]);
+  });
+
+  it('searches for the description too', async () => {
+    const search = jest.fn(async (_q: string) => [] as { id: string; threadId: string }[]);
+    await findContacts(mail({ search }), 'emmanuel', 'mcgill');
+    expect(search.mock.calls.map(([q]) => q)).toEqual(['in:sent to:(emmanuel mcgill)', 'from:(emmanuel mcgill) -in:sent']);
+  });
 });

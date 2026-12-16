@@ -107,4 +107,18 @@ describe('unread email in the other inbox tabs', () => {
     const { deps } = makeDeps({ emails: [{ ...bill, unread: false }, { ...INBOX[0], unread: false }] });
     expect((await new Assistant(deps).handle('check my email')).say).toBe("You're all caught up. No unread email.");
   });
+
+  it('rounds a count it only knows part of', async () => {
+    const { deps } = makeDeps({ emails: [bill] });
+    const refs = Array.from({ length: 48 }, (_, i) => ({ id: 'u1', threadId: `t${i}` }));
+    deps.mail.unreadInTab = async (tab) => (tab === 'updates' ? { refs, hasMore: true } : { refs: [], hasMore: false });
+    expect((await new Assistant(deps).handle('check my email')).say).toMatch(/you have more than 40 unread emails in Updates\./);
+  });
+
+  it('can find email people send themselves', async () => {
+    const { deps } = makeDeps({ emails: INBOX });
+    const search = jest.spyOn(deps.mail, 'search');
+    await new Assistant(deps).handle('find emails about dinner');
+    expect(search.mock.calls[0][0]).toBe('dinner {in:inbox -in:sent} -in:chats');
+  });
 });

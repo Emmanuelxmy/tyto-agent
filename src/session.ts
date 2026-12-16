@@ -21,7 +21,7 @@ function makeAssistant(): Assistant {
     mail: gmail,
     ai,
     contacts: {
-      find: (name) => findContacts(gmail, name),
+      find: (name, hint) => findContacts(gmail, name, hint),
       cached: cachedContact,
       remember: rememberContact,
     },

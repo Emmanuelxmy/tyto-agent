@@ -219,7 +219,8 @@ function parseFind(rest: string): Command | null {
 }
 
 function composeFrom(rawTo: string | undefined, body: string | undefined, requireName = false): Command | null {
-  const to = rawTo ? cleanName(rawTo) : undefined;
+  // "emmanuel who works at mcgill" → "emmanuel at mcgill"
+  const to = rawTo ? cleanName(rawTo.replace(/\s+who(?:'s|\s+is|\s+works)?\s+(?:for\s+|(?=(?:at|from|with)\s))/, (m) => (/for\s$/.test(m) ? ' at ' : ' '))) : undefined;
   if (rawTo && !to) return null; // something sentence-shaped where the name should be — let the AI sort it out
   if (requireName && !to) return null;
   const cmd: Command = { kind: 'compose' };

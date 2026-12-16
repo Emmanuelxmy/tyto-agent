@@ -3,12 +3,13 @@ import type { Contact } from '../gmail/contacts';
 import { clearWinner, joinSpelledLetters, looksLikeEmail, spokenToEmail } from '../gmail/contacts';
 import type { MailMessage } from '../gmail/api';
 import { replySubject } from '../gmail/mime';
+import { callThem, describePeople, narrow, searchableHint, splitPerson, wrongPerson } from '../gmail/people';
 import { spokenName, toSpeakable } from '../gmail/text';
-import { matchCommand, normalize, parseNumber } from './commands';
+import { matchCommand, normalize } from './commands';
 import type { Turn } from './types';
 
 export interface ContactsDeps {
-  find(name: string): Promise<Contact[]>;
+  find(name: string, hint?: string): Promise<Contact[]>;
   cached(name: string): Promise<Contact | null>;
   remember(name: string, contact: Contact): Promise<void>;
 }
@@ -54,20 +55,11 @@ function fallbackSubject(text: string): string {
   return capitalizeSentence(words).replace(/[.!?]$/, '');
 }
 
-function describeCandidates(cs: Contact[]): string {
-  return cs
-    .slice(0, 4)
-    .map((c, i) => {
-      const domain = c.email.split('@')[1]?.split('.')[0] ?? '';
-      return `${i + 1}, ${spokenName({ name: c.name, email: c.email })}, at ${domain}`;
-    })
-    .join('. ');
-}
-
 export class Composer {
   private step: Step | null = null;
   private draft: ReadyDraft = { to: '', toName: '', subject: '', body: '', reply: null };
   private candidates: Contact[] = [];
+  private found: Contact[] = []; // everyone by the name last asked for
   private pendingMessage = '';
   private askedFor = '';
 
@@ -103,6 +95,8 @@ export class Composer {
     this.step = null;
     this.draft = { to: '', toName: '', subject: '', body: '', reply: null };
     this.candidates = [];
+    this.found = [];
+    this.askedFor = '';
     this.pendingMessage = '';
   }
 
@@ -160,7 +154,7 @@ export class Composer {
       case 'pick':
         return { turn: await this.onPick(said) };
       case 'message':
-        return { turn: await this.writeDraft(text) };
+        return { turn: (await this.switchPerson(said)) ?? (await this.writeDraft(text)) };
       case 'confirm':
         return this.onConfirm(text, said);
       case 'change':
@@ -186,7 +180,7 @@ export class Composer {
       case 'to':
         return { say: 'Say the name of someone you email, like "Sarah". You can also spell the name, or say the full email address. Say "cancel" to stop.' };
       case 'pick':
-        return { say: `Say the number of the person you mean. ${describeCandidates(this.candidates)}. Or say "cancel".` };
+        return { say: `Say the number of the person you mean, or something about them, like their last name or where they work. ${describePeople(this.candidates)}. Or say "cancel".` };
       case 'message':
         return { say: "Just say what you want the email to say, the way you'd say it to them. I'll tidy it up and read it back before anything is sent.", listen: 'dictation' };
       case 'change':
@@ -221,13 +215,16 @@ export class Composer {
   private async findRecipient(raw: string): Promise<Turn> {
     const asEmail = looksLikeEmail(raw) ? raw.trim().toLowerCase() : spokenToEmail(raw);
     if (asEmail) return this.setRecipient({ name: '', email: asEmail, score: 0 }, raw);
-    const name = joinSpelledLetters(raw);
+    const whole = joinSpelledLetters(raw);
+    const { name, hint } = splitPerson(whole);
     this.askedFor = name;
-    const cached = await this.contacts.cached(name);
-    if (cached) return this.setRecipient(cached, name);
+    const cached = await this.contacts.cached(whole);
+    if (cached) return this.setRecipient(cached, whole);
     let matches: Contact[] = [];
+    let described: Contact[] = [];
     try {
       matches = await this.contacts.find(name);
+      if (hint) described = await this.describedAs(matches, hint);
     } catch {
       this.step = 'to';
       return { say: "I couldn't search your email just now. Say their email address, or try the name again." };
@@ -236,35 +233,71 @@ export class Composer {
       this.step = 'to';
       return { say: `I couldn't find anyone called ${name} in your email. Say the name again, spell it, or say their email address.` };
     }
-    const winner = clearWinner(matches);
-    if (winner) return this.setRecipient(winner, name);
-    this.candidates = matches.slice(0, 4);
+    this.found = matches;
+    const winner = hint ? (described.length === 1 ? described[0] : null) : clearWinner(matches);
+    if (winner) return this.setRecipient(winner, whole);
+    return this.askWhich(described.length ? described : matches);
+  }
+
+  private askWhich(people: Contact[]): Turn {
+    this.candidates = people.slice(0, 4);
     this.step = 'pick';
-    return { say: `I found ${this.candidates.length} people called ${name}. ${describeCandidates(this.candidates)}. Which one?` };
+    const n = this.candidates.length;
+    return { say: n === 1
+      ? `I only found ${describePeople(this.candidates).slice(3)}. Say "yes" to write to them, or say another name.`
+      : `I found ${n} people called ${this.askedFor}. ${describePeople(this.candidates)}. Which one?` };
+  }
+
+  // The first look covers recent mail with that name; someone written to less
+  // often may need a search for the description as well.
+  private async describedAs(people: Contact[], hint: string): Promise<Contact[]> {
+    const here = narrow(people, hint, this.askedFor);
+    if (here.length || !searchableHint(hint)) return here;
+    return narrow(await this.contacts.find(this.askedFor, hint), hint, this.askedFor);
+  }
+
+  // "No, the other Emmanuel", once a name has been read out. Null when they
+  // said something else. The message written so far is kept.
+  private async switchPerson(said: string): Promise<Turn | null> {
+    if (this.draft.reply || !this.askedFor) return null;
+    const maybe = /^(?:no|nope|sorry|wait|actually|not|wrong|i mean|i meant|the|that's|it's|a|an|other|another|different)\b/.test(said);
+    if (!maybe || said.split(' ').length > 9) return null;
+    // Someone remembered from last time was never looked up.
+    if (!this.found.length) this.found = await this.contacts.find(this.askedFor).catch(() => []);
+    const others = this.found.filter((c) => c.email !== this.draft.to);
+    const hint = wrongPerson(said, this.askedFor, () => others);
+    if (hint === null) return null;
+    const described = hint ? await this.describedAs(others, hint).catch(() => []) : [];
+    const people = described.length ? described : others;
+    if (people.length === 1) return this.setRecipient(people[0], this.askedFor);
+    if (people.length) return this.askWhich(people);
+    this.step = 'to';
+    return { say: `I don't know another ${this.askedFor}. Say a different name, or their email address.` };
   }
 
   private async onPick(said: string): Promise<Turn> {
-    const n = parseNumber(said.replace(/^(?:the|number|no)\s+/, '').replace(/\s+one$/, ''));
-    let pick = n && n <= this.candidates.length ? this.candidates[n - 1] : undefined;
-    if (!pick) {
-      pick = this.candidates.find((c) => {
-        const domain = c.email.split('@')[1]?.split('.')[0] ?? '';
-        return (domain && said.includes(domain)) || said === c.email || (c.name && c.name.toLowerCase().includes(said));
-      });
-    }
-    if (!pick) return { say: `Say the number, like "the first one". ${describeCandidates(this.candidates)}.` };
-    return this.setRecipient(pick, this.askedFor);
+    const everyone = this.candidates;
+    if (everyone.length === 1 && /^(?:yes|yeah|yep|sure|ok|okay|that one|right|correct)$/.test(said)) return this.setRecipient(everyone[0], this.askedFor);
+    const picked = said.split(' ').length > 10 ? [] : await this.describedAs(everyone, said).catch(() => []);
+    if (picked.length === 1) return this.setRecipient(picked[0], this.askedFor);
+    if (picked.length && picked.length < everyone.length) return this.askWhich(picked);
+    if (everyone.length === 1) return this.findRecipient(said);
+    return { say: `Say the number, or something about them, like a last name. ${describePeople(everyone)}.` };
   }
 
   private async setRecipient(contact: Contact, spoken: string): Promise<Turn> {
     if (spoken && !looksLikeEmail(spoken)) this.contacts.remember(spoken, contact).catch(() => {});
     this.draft.to = contact.email;
-    this.draft.toName = contact.name ? spokenName({ name: contact.name, email: contact.email }) : contact.email;
+    this.draft.toName = callThem(contact, this.found);
     this.candidates = [];
     if (this.pendingMessage) {
       const message = this.pendingMessage;
       this.pendingMessage = '';
       return this.writeDraft(message);
+    }
+    if (this.draft.body) {
+      this.step = 'confirm';
+      return { say: this.readback() };
     }
     this.step = 'message';
     return { say: `An email to ${this.draft.toName}. What should it say?`, listen: 'dictation' };
@@ -302,6 +335,8 @@ export class Composer {
     if (SEND.has(said)) return this.ready();
     if (READ_BACK.has(said)) return { turn: { say: this.readback() } };
     if (START_OVER.has(said)) return { turn: this.startOver() };
+    const switched = await this.switchPerson(said);
+    if (switched) return { turn: switched };
     if (CHANGE.has(said)) {
       this.step = 'change';
       return { turn: { say: this.draft.reply
@@ -337,6 +372,7 @@ export class Composer {
 
   private startOver(): Turn {
     this.step = 'message';
+    this.draft.body = '';
     return { say: 'Okay, say the message again.', listen: 'dictation' };
   }
 

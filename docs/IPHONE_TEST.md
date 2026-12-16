@@ -29,6 +29,7 @@ How it works: tap anywhere to start. Wait for the **chime**, then talk. Tap whil
 | 10 | Say "send" | Say it was sent. Check it arrived, in the same conversation | |
 | **Send** | | | |
 | 11 | Say "email" and the second email address ("name at gmail dot com"), then your message | Read back the address, subject and message | |
+| 11a | Say "cancel", then "email" and a first name that two people you write to share. If Tyto asks which one, describe them: "the McGill one", "the Gmail one" or a last name. If it picks the wrong one, say "no, the other one" | Switch to the right person and say their name. Say "cancel", then repeat step 11 | |
 | 12 | Say "send it tomorrow" | **Not** send it | |
 | 13 | Say "send" | Say it was sent. Check it arrived once | |
 | **When things go wrong** | | | |

@@ -120,18 +120,20 @@ export interface Draft {
   body: string;
 }
 
-function toDraft(raw: Draft | null): Draft | null {
-  const subject = str(raw?.subject, 300);
-  const body = str(raw?.body, 8000);
-  return subject && body ? { subject, body } : null;
+// A reply keeps the original's subject, so the server may leave it empty.
+function toDraft(raw: Draft | null, isReply: boolean): Draft | null {
+  const subject = str(raw?.subject, 300) ?? '';
+  // The server marks off the draft with triple quotes; the model may copy them.
+  const body = str(typeof raw?.body === 'string' ? raw.body.replace(/^\s*"""|"""\s*$/g, '') : undefined, 8000);
+  return body && (subject || isReply) ? { subject, body } : null;
 }
 
 export async function draftEmail(opts: { dictation: string; isReply: boolean }): Promise<Draft | null> {
-  return toDraft(await call<Draft>({ task: 'draft', dictation: opts.dictation.slice(0, 6000), isReply: opts.isReply }));
+  return toDraft(await call<Draft>({ task: 'draft', dictation: opts.dictation.slice(0, 6000), isReply: opts.isReply }), opts.isReply);
 }
 
 export async function reviseEmail(draft: Draft, instruction: string, isReply: boolean): Promise<Draft | null> {
-  return toDraft(await call<Draft>({ task: 'revise', subject: draft.subject, body: draft.body.slice(0, 6000), instruction, isReply }));
+  return toDraft(await call<Draft>({ task: 'revise', subject: draft.subject, body: draft.body.slice(0, 6000), instruction, isReply }), isReply);
 }
 
 export interface AiClient {
