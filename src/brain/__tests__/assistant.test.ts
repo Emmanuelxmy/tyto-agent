@@ -1,3 +1,4 @@
+import { GmailError } from '../../gmail/api';
 import { Assistant } from '../assistant';
 import { INBOX, makeDeps } from './fakes';
 
@@ -111,6 +112,33 @@ describe('reading email', () => {
     await say(a, 'number one');
     expect((await a.handle('delete this')).say).toMatch(/permission/);
     expect(mail.actions).toEqual([]);
+  });
+});
+
+describe('when a send fails', () => {
+  const sarah = { name: 'Sarah Jones', email: 'sarah@example.com', score: 9 };
+
+  it('admits it cannot tell whether the email went out if the connection dropped mid-send', async () => {
+    const { deps, mail } = makeDeps({ people: { sarah: [sarah] } });
+    const a = new Assistant(deps);
+    await say(a, 'email sarah', 'hello');
+    mail.failSendOnce(new GmailError('network', 0, 'sending'));
+    expect((await a.handle('send')).say).toBe(
+      "The connection dropped while I was sending, so I can't tell if it went out. I've kept your draft. Say \"send\" to send it again, or \"cancel\".",
+    );
+    expect((await a.handle('send')).say).toBe('Sent to Sarah Jones.');
+    expect(mail.sent).toHaveLength(1);
+  });
+
+  it('ends for sign-in when access is lost, and offers the draft again afterwards', async () => {
+    const { deps, mail } = makeDeps({ people: { sarah: [sarah] } });
+    const a = new Assistant(deps);
+    await say(a, 'email sarah', 'hello');
+    mail.failSendOnce(new GmailError('signed_out', 0));
+    const turn = await a.handle('send');
+    expect(turn.then).toBe('end');
+    expect(turn.say).toMatch(/lost access.*kept your draft/);
+    expect(a.opener().say).toMatch(/^You have a draft to Sarah Jones/);
   });
 });
 

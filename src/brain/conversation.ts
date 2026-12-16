@@ -93,6 +93,7 @@ export class Conversation {
     let turn = this.deps.brain.opener();
     let silences = 0;
     let endedNaturally = false;
+    let micRetried = false;
     try {
       while (this.alive(epoch)) {
         if (turn.say) {
@@ -118,6 +119,7 @@ export class Conversation {
 
         if (result.kind === 'heard') {
           silences = 0;
+          micRetried = false;
           this.setPhase('thinking', { heard: result.text });
           this.deps.cues.thinking();
           turn = await this.deps.brain.handle(result.text);
@@ -136,6 +138,13 @@ export class Conversation {
         if (result.kind === 'cancelled') {
           endedNaturally = true;
           break;
+        }
+        // The mic sometimes fails to open right after playback; one quiet
+        // second try usually works. The chime still says when it's open.
+        if (result.reason === 'other' && !micRetried) {
+          micRetried = true;
+          turn = { say: '', listen: turn.listen };
+          continue;
         }
         turn = errorTurn(result.reason);
       }

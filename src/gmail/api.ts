@@ -1,4 +1,5 @@
-import { expireSession, getAccessToken } from '../auth/google';
+import { expireSession, getAccessToken, RefreshError } from '../auth/google';
+import { fetchWithTimeout } from '../lib/timeout';
 import { buildRawMessage, OutgoingMessage } from './mime';
 import { Address, cleanBody, extractBody, GmailPart, parseAddress, parseAddressList } from './text';
 
@@ -76,11 +77,14 @@ function codeFor(status: number, body: string): GmailErrorCode {
 }
 
 async function request(path: string, init: RequestInit = {}, retried = false): Promise<any> {
-  const token = await getAccessToken({ forceRefresh: retried });
+  const token = await getAccessToken({ forceRefresh: retried }).catch((e) => {
+    const status = e instanceof RefreshError ? e.status : 0;
+    throw new GmailError(status ? 'server' : 'network', status, 'token refresh');
+  });
   if (!token) throw new GmailError('signed_out', 0);
   let res: Response;
   try {
-    res = await fetch(`${BASE}${path}`, {
+    res = await fetchWithTimeout(`${BASE}${path}`, {
       ...init,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(init.headers ?? {}) },
     });
@@ -163,9 +167,16 @@ export const gmail = {
 
   async summaries(refs: MessageRef[]): Promise<MailSummary[]> {
     const fields = 'id,threadId,labelIds,internalDate,payload/headers';
-    return mapLimit(refs, 5, async (ref) =>
-      toSummary(await request(`/messages/${ref.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&fields=${encodeURIComponent(fields)}`)),
-    );
+    const found = await mapLimit(refs, 5, async (ref) => {
+      try {
+        return toSummary(await request(`/messages/${ref.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&fields=${encodeURIComponent(fields)}`));
+      } catch (e) {
+        // Deleted on another device since the list was loaded: skip just that one.
+        if (e instanceof GmailError && e.code === 'not_found') return null;
+        throw e;
+      }
+    });
+    return found.filter((s): s is MailSummary => s !== null);
   },
 
   async headers(id: string, names: string[]): Promise<Header[]> {

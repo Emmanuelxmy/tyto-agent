@@ -1,5 +1,6 @@
 import { createStore, useStore } from '../lib/store';
 import { readKey, writeKey } from '../lib/secure';
+import { settleWithin } from '../lib/timeout';
 
 // Yearly or monthly subscription through Apple's in-app purchase (StoreKit),
 // via expo-iap. Both products live in one App Store subscription group, so a
@@ -206,8 +207,9 @@ export function purchase(plan: Plan): Promise<PurchaseResult> {
 
 export async function restore(): Promise<boolean> {
   if (!iap || !connected) return false;
-  try { await iap.restorePurchases(); } catch {}
-  await refresh();
+  // Apple may ask for a password here, so allow plenty of time, but not forever.
+  await settleWithin(Promise.resolve(iap.restorePurchases()), 60000);
+  await settleWithin(refresh(), 10000);
   return billingStore.get().status === 'active';
 }
 

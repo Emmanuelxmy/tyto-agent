@@ -537,6 +537,14 @@ export class Assistant {
       );
     } catch (e) {
       this.composer.restore(draft);
+      if (e instanceof GmailError && (e.code === 'signed_out' || e.code === 'auth')) {
+        return { say: `${e.spoken} I've kept your draft.`, then: 'end' };
+      }
+      // The request may have reached Gmail before the connection dropped; say
+      // so, rather than let someone send the same email twice unknowingly.
+      if (e instanceof GmailError && e.code === 'network') {
+        return { say: `The connection dropped while I was sending, so I can't tell if it went out. I've kept your draft. Say "send" to send it again, or "cancel".` };
+      }
       const why = e instanceof GmailError ? e.spoken : "That didn't go through.";
       return { say: `${why} Your draft is safe. Say "send" to try again, or "cancel".` };
     }

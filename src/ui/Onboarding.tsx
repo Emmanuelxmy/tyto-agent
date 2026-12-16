@@ -8,7 +8,7 @@ import { speaker } from '../voice/speaker';
 import Owl from './Owl';
 import { colors } from './theme';
 
-type Step = 'welcome' | 'mic' | 'mic_denied' | 'google' | 'signing_in' | 'google_retry' | 'done';
+type Step = 'welcome' | 'mic' | 'mic_denied' | 'google' | 'signing_in' | 'google_retry' | 'google_permission' | 'done';
 
 const SCRIPT: Record<Step, { title: string; say: string }> = {
   welcome: {
@@ -25,12 +25,16 @@ const SCRIPT: Record<Step, { title: string; say: string }> = {
   },
   google: {
     title: 'Connect Gmail',
-    say: "Now let's connect your Gmail. Tap the screen and a Google sign-in page will open. Because Tyto is a small independent app, Google will warn you that it hasn't verified it. To continue, choose Advanced, then Go to Tyto, then allow access. I only read and send email when you ask me to.",
+    say: "Now let's connect your Gmail. Tap the screen and a Google sign-in page will open. Because Tyto is a small independent app, Google will warn you that it hasn't verified it. To continue, choose Advanced, then Go to Tyto. If Google shows checkboxes, tick all of them, then choose Continue. I only read and send email when you ask me to.",
   },
   signing_in: { title: 'Signing in…', say: '' },
   google_retry: {
     title: 'Sign-in didn’t finish',
     say: "Sign-in didn't finish. Tap the screen to try again.",
+  },
+  google_permission: {
+    title: 'Gmail access is off',
+    say: "You signed in, but Google didn't give me access to your email. Tap the screen to try again. This time, when Google shows checkboxes, tick all of them before you choose Continue.",
   },
   done: {
     title: 'You’re all set',
@@ -39,7 +43,7 @@ const SCRIPT: Record<Step, { title: string; say: string }> = {
 };
 
 const RECONNECT_SAY =
-  "You're signed out of Gmail. Tap the screen to sign in again. Google will warn that Tyto isn't verified; choose Advanced, then Go to Tyto.";
+  "You're signed out of Gmail. Tap the screen to sign in again. Google will warn that Tyto isn't verified; choose Advanced, then Go to Tyto. If Google shows checkboxes, tick all of them.";
 
 export default function Onboarding(props: { reconnect: boolean; onDone: () => void }) {
   const { onDone } = props;
@@ -87,6 +91,7 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
           else Linking.openSettings();
           break;
         case 'google':
+        case 'google_permission':
         case 'google_retry': {
           setStep('signing_in');
           const result = await signIn();
@@ -95,7 +100,7 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
             cues.success();
             setStep('done');
           } else {
-            setStep('google_retry');
+            setStep(result === 'no_permission' ? 'google_permission' : 'google_retry');
           }
           break;
         }

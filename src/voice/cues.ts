@@ -1,5 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { createAudioPlayer, AudioPlayer } from 'expo-audio';
+import { settleWithin } from '../lib/timeout';
 import { enterPlaybackSession } from './audioSession';
 
 // Non-verbal signals. The chime replaces the spoken "Listening." every turn:
@@ -30,18 +31,24 @@ function player(name: keyof typeof SOURCES): AudioPlayer | null {
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// The mic opens once this returns, so it always does, chime or no chime. A
+// sound that got stuck is dropped: playing it late would go into the open mic.
 async function chime(name: keyof typeof SOURCES): Promise<void> {
   const p = player(name);
   if (!p) return;
-  try {
+  let tooLate = false;
+  const play = async () => {
     await enterPlaybackSession();
     await p.seekTo(0);
+    if (tooLate) return;
     p.volume = 0.9;
     p.play();
     // Let it finish before the recognizer grabs the audio session, so the
     // chime is neither cut off nor transcribed.
     await delay(230);
-  } catch {}
+  };
+  await settleWithin(play(), 1500);
+  tooLate = true;
 }
 
 export const cues = {

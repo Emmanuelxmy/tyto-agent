@@ -2,6 +2,7 @@ import * as AuthSession from 'expo-auth-session';
 import * as WebBrowser from 'expo-web-browser';
 import { GOOGLE_IOS_CLIENT_ID, OAUTH_SCHEME } from '../config';
 import { createStore, useStore } from '../lib/store';
+import { fetchWithTimeout } from '../lib/timeout';
 import { KEYS, deleteKey, readKey, writeKey } from '../lib/secure';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -93,7 +94,8 @@ export async function initAuth(): Promise<void> {
   }
 }
 
-export type SignInResult = 'ok' | 'cancelled' | 'failed';
+// 'no_permission': they signed in but left Google's Gmail checkbox unticked.
+export type SignInResult = 'ok' | 'cancelled' | 'failed' | 'no_permission';
 
 export async function signIn(): Promise<SignInResult> {
   if (!GOOGLE_IOS_CLIENT_ID) {
@@ -114,7 +116,7 @@ export async function signIn(): Promise<SignInResult> {
     if (result.type === 'cancel' || result.type === 'dismiss' || result.type === 'locked') return 'cancelled';
     if (result.type !== 'success' || !result.params.code || !request.codeVerifier) return 'failed';
 
-    const res = await fetch(DISCOVERY.tokenEndpoint!, {
+    const res = await fetchWithTimeout(DISCOVERY.tokenEndpoint!, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -131,6 +133,8 @@ export async function signIn(): Promise<SignInResult> {
     }
     const data = await res.json();
     const scopes = typeof data.scope === 'string' ? data.scope.split(' ') : SCOPES;
+    // Without this nothing in Tyto works, so it isn't a finished sign-in.
+    if (!scopes.includes(MODIFY_SCOPE)) return 'no_permission';
     const tokens: Tokens = {
       accessToken: data.access_token,
       refreshToken: data.refresh_token ?? null,
@@ -147,14 +151,15 @@ export async function signIn(): Promise<SignInResult> {
   }
 }
 
-class RefreshError extends Error {
-  constructor(readonly fatal: boolean, message: string) {
+// Couldn't renew the access token. `status` is 0 when Google wasn't reached.
+export class RefreshError extends Error {
+  constructor(readonly fatal: boolean, readonly status: number, message: string) {
     super(message);
   }
 }
 
 async function refresh(tokens: Tokens): Promise<Tokens> {
-  const res = await fetch(DISCOVERY.tokenEndpoint!, {
+  const res = await fetchWithTimeout(DISCOVERY.tokenEndpoint!, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
@@ -167,7 +172,7 @@ async function refresh(tokens: Tokens): Promise<Tokens> {
     // 400 invalid_grant / 401: the grant was revoked or expired — re-auth is
     // the only way out. Anything else (5xx, 429, offline) is transient and must
     // not sign the user out.
-    throw new RefreshError(res.status === 400 || res.status === 401, `refresh ${res.status}`);
+    throw new RefreshError(res.status === 400 || res.status === 401, res.status, `refresh ${res.status}`);
   }
   const data = await res.json();
   const next: Tokens = {
@@ -185,6 +190,8 @@ async function refresh(tokens: Tokens): Promise<Tokens> {
 // refresh so a rotated refresh token can't invalidate a sibling request.
 let inFlight: Promise<Tokens> | null = null;
 
+// Null means the user has to sign in again. A failure that may pass (offline,
+// Google down) throws instead, so it's never mistaken for a lost sign-in.
 export async function getAccessToken(opts: { forceRefresh?: boolean } = {}): Promise<string | null> {
   const tokens = await loadTokens();
   if (!tokens) {
@@ -205,7 +212,8 @@ export async function getAccessToken(opts: { forceRefresh?: boolean } = {}): Pro
       await expireSession();
       return null;
     }
-    return tokens.expiresAt > Date.now() ? tokens.accessToken : null;
+    if (!opts.forceRefresh && tokens.expiresAt > Date.now()) return tokens.accessToken;
+    throw e instanceof RefreshError ? e : new RefreshError(false, 0, e instanceof Error ? e.message : '');
   }
 }
 
@@ -225,7 +233,11 @@ export async function getIdentityToken(): Promise<string | null> {
   const tokens = await loadTokens();
   if (!tokens?.idToken) return null;
   if (jwtExpiry(tokens.idToken) - Date.now() > 2 * 60 * 1000) return tokens.idToken;
-  await getAccessToken({ forceRefresh: true });
+  try {
+    await getAccessToken({ forceRefresh: true });
+  } catch {
+    return null;
+  }
   const refreshed = await loadTokens();
   return refreshed?.idToken && jwtExpiry(refreshed.idToken) > Date.now() ? refreshed.idToken : null;
 }

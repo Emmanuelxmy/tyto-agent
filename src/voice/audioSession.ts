@@ -1,4 +1,5 @@
 import { setAudioModeAsync } from 'expo-audio';
+import { settleWithin } from '../lib/timeout';
 
 // Playback category: loudspeaker, unaffected by the mute switch or the
 // proximity sensor, and other audio (including VoiceOver) is ducked while
@@ -6,12 +7,12 @@ import { setAudioModeAsync } from 'expo-audio';
 // switches the session to play-and-record.
 export async function enterPlaybackSession(): Promise<void> {
   try {
-    await setAudioModeAsync({
+    await settleWithin(setAudioModeAsync({
       allowsRecording: false,
       playsInSilentMode: true,
       shouldRouteThroughEarpiece: false,
       interruptionMode: 'duckOthers',
-    });
+    }), 1000);
   } catch {}
 }
 

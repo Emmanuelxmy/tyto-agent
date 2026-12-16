@@ -60,15 +60,25 @@ export async function findContacts(gmail: Gmail, rawName: string): Promise<Conta
   if (!name) return [];
   const tokens = name.toLowerCase().split(/\s+/);
   const q = quoteQuery(name);
-  const me = await gmail.myAddress().catch(() => '');
-  const [sent, received] = await Promise.all([
-    gmail.search(`in:sent to:${q}`, 15).catch(() => []),
-    gmail.search(`from:${q} -in:sent`, 15).catch(() => []),
+  // Part of the search failing is fine if the rest finds someone; otherwise
+  // the failure is reported rather than passed off as "nobody by that name".
+  let failure: unknown = null;
+  const orNone = (e: unknown) => { failure = e; return []; };
+  const [me, sent, received] = await Promise.all([
+    gmail.myAddress().catch(() => ''),
+    gmail.search(`in:sent to:${q}`, 15).catch(orNone),
+    gmail.search(`from:${q} -in:sent`, 15).catch(orNone),
   ]);
 
   const buckets = new Map<string, Contact>();
-  const tally = async (id: string, weight: number, fields: string[]) => {
-    const headers = await gmail.headers(id, fields).catch(() => []);
+  const tally = async (id: string, weight: number, fields: string[]): Promise<boolean> => {
+    let headers: Awaited<ReturnType<Gmail['headers']>>;
+    try {
+      headers = await gmail.headers(id, fields);
+    } catch (e) {
+      failure = e;
+      return false;
+    }
     const seen = new Set<string>();
     for (const h of headers) {
       if (!fields.some((f) => f.toLowerCase() === h.name.toLowerCase())) continue;
@@ -84,11 +94,14 @@ export async function findContacts(gmail: Gmail, rawName: string): Promise<Conta
         }
       }
     }
+    return true;
   };
   // Sequential-ish on purpose: small batches keep us under Gmail's rate limit.
   for (const batch of chunk([...sent.map((r) => [r.id, 3] as const), ...received.map((r) => [r.id, 1] as const)], 5)) {
-    await Promise.all(batch.map(([id, w]) => tally(id, w, w === 3 ? ['To', 'Cc'] : ['From'])));
+    const ok = await Promise.all(batch.map(([id, w]) => tally(id, w, w === 3 ? ['To', 'Cc'] : ['From'])));
+    if (!ok.includes(true)) break; // connection gone: don't wait on every remaining batch
   }
+  if (!buckets.size && failure) throw failure;
   return Array.from(buckets.values()).sort((a, b) => b.score - a.score);
 }
 

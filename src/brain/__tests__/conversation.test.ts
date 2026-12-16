@@ -120,4 +120,19 @@ describe('Conversation', () => {
     expect(spoken[1]).toMatch(/turn on Microphone and Speech Recognition/);
     expect(convo.active).toBe(false);
   });
+
+  it('reopens the mic once by itself after a microphone hiccup', async () => {
+    const { convo, spoken } = setup([{ kind: 'error', reason: 'other' }, { kind: 'heard', text: 'bye' }]);
+    convo.tap();
+    await flush(); await flush(); await flush();
+    expect(spoken).toEqual(['Hi.', 'Talk soon.']);
+  });
+
+  it('says so when the microphone keeps failing', async () => {
+    const { convo, spoken } = setup([{ kind: 'error', reason: 'other' }, { kind: 'error', reason: 'other' }]);
+    convo.tap();
+    await flush(); await flush(); await flush();
+    expect(spoken[1]).toMatch(/Something went wrong with the microphone/);
+    expect(convo.active).toBe(false);
+  });
 });
