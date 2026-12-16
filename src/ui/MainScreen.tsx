@@ -3,6 +3,7 @@ import { AppState, GestureResponderEvent, Pressable, StyleSheet, Text, useWindow
 import { useStore } from '../lib/store';
 import { conversation } from '../session';
 import { spokenLineStore } from '../voice/speaker';
+import { letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
 import Dust, { Tap } from './Dust';
 import { colors, statusText } from './theme';
 
@@ -21,13 +22,19 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   };
 
   useEffect(() => {
-    if (autoStart) conversation.start();
+    let left = false;
+    if (autoStart) {
+      letVoiceOverFinish().then(() => {
+        if (!left && AppState.currentState === 'active') conversation.start();
+      });
+    }
     // Leaving the app (home, app switcher, phone call, Siri) ends the
     // conversation cleanly instead of stranding a dead microphone.
     const sub = AppState.addEventListener('change', (s) => {
       if (s !== 'active') conversation.end();
     });
     return () => {
+      left = true;
       sub.remove();
       conversation.end();
     };
@@ -40,7 +47,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
       onPressIn={onPressIn}
       onPress={() => conversation.tap()}
       accessible
-      accessibilityRole="button"
+      accessibilityRole={STARTS_AUDIO}
       // Never changes: a label that followed the status could make VoiceOver
       // talk over Tyto, or into the open mic. The chime says when to speak.
       accessibilityLabel="Tyto. Tap to talk"

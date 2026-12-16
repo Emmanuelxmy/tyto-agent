@@ -37,6 +37,10 @@ How it works: tap anywhere to start. Wait for the **chime**, then talk. Tap whil
 | 16 | Start a conversation, go to the Home Screen, come back and tap | Chime and listen again | |
 | 17 | Say nothing after the chime, twice | Say it will stop listening, then stop | |
 | 18 | If you have Bluetooth headphones, repeat step 3 with them on | Work, and hear you | |
+| **VoiceOver** (say "Hey Siri, turn on VoiceOver"; with it on, double-tap instead of tapping) | | | |
+| 18a | Close Tyto fully and open it again. Double-tap, then say "check my email" | VoiceOver says "Tyto. Tap to talk" once, then stays quiet while Tyto talks and listens | |
+| 18b | Double-tap while Tyto is talking | Tyto stops at once and chimes. One double-tap counts as one tap | |
+| 18c | After step 19, go through sign-in with VoiceOver on, and listen at the subscription screen too | The two voices don't talk over each other. Note any place they do | |
 | **Sign out** | | | |
 | 19 | Say "sign out" | Say you're signed out, then offer sign-in | |
 | 20 | Sign in again | Work as before | |

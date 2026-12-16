@@ -5,6 +5,7 @@ import { markOnboarded } from '../lib/onboarding';
 import { cues } from '../voice/cues';
 import { listener } from '../voice/listener';
 import { speaker } from '../voice/speaker';
+import { letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
 import Dust from './Dust';
 import { colors } from './theme';
 
@@ -57,9 +58,10 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
     const line = step === 'google' && reconnect ? RECONNECT_SAY : SCRIPT[step].say;
     if (!line) return;
     let cancelled = false;
-    speaker.speak(line).then(async (outcome) => {
-      if (cancelled || step !== 'done') return;
-      if (outcome === 'done') onDone();
+    letVoiceOverFinish().then(async () => {
+      if (cancelled) return;
+      const outcome = await speaker.speak(line);
+      if (!cancelled && step === 'done' && outcome === 'done') onDone();
     });
     return () => { cancelled = true; };
   }, [step, reconnect, onDone]);
@@ -120,8 +122,9 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
       onPress={advance}
       disabled={step === 'signing_in'}
       accessible
-      accessibilityRole="button"
-      accessibilityLabel={title}
+      accessibilityRole={STARTS_AUDIO}
+      // Never changes, so VoiceOver has no reason to talk over the narration.
+      accessibilityLabel="Tyto. Tap to continue"
     >
       <Dust phase={step === 'signing_in' ? 'thinking' : 'idle'} horizon={0.4} />
       <View style={styles.text} accessible={false}>
