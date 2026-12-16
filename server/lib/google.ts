@@ -2,7 +2,8 @@
 // Google proves the request comes from someone signed into Tyto (the token's
 // audience is our OAuth client). An ID token identifies the user but grants
 // no access to their Gmail — this server never holds anything that can open
-// a mailbox, which is part of why Tyto needs no server security assessment.
+// a mailbox, which is the case for Google not requiring a server security
+// assessment (its decision, made during verification).
 
 export interface Caller {
   sub: string; // stable Google account id — used for per-person rate limits, never logged

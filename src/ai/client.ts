@@ -9,8 +9,8 @@ import type { Command } from '../brain/commands';
 // Gmail data never goes through here. Requests carry only what the user said
 // or dictated plus a generic description of the situation, and authenticate
 // with a Google ID token, which proves who the user is but can't open their
-// mailbox. Keeping Gmail data and Gmail access on the phone is what lets Tyto
-// pass Google's verification without a server security audit — see
+// mailbox. Keeping Gmail data and Gmail access on the phone is a promise to users
+// and the case Tyto makes in Google's verification — see
 // src/brain/__tests__/privacy.test.ts before changing what is sent.
 
 const TIMEOUT_MS = 12000;

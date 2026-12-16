@@ -1,7 +1,8 @@
 # Tyto
 
-A free iPhone app for reading and sending Gmail entirely by voice, made for
-blind and low-vision people. Tap anywhere, talk, listen.
+An iPhone app for reading and sending Gmail entirely by voice, made for blind
+and low-vision people. Tap anywhere, talk, listen. The first 3 days are free,
+then it needs a yearly or monthly subscription.
 
 - **App:** Expo SDK 54 / React Native, iOS only. Code in `src/`.
 - **Server:** two tiny Vercel functions in `server/` that hold the Anthropic
@@ -14,7 +15,8 @@ blind and low-vision people. Tap anywhere, talk, listen.
 
 | Say | Tyto |
 |---|---|
-| "check my email", "what's new" | Lists unread Primary-tab email, five at a time: sender, subject, when |
+| "check my email", "what's new" | Lists unread email in the main inbox, five at a time: sender, subject, when. Says how many are waiting in Updates, Forums, Social and Promotions, and offers to read them |
+| "other tabs", "check my promotions" | Lists unread email from those tabs |
 | "find the email about the lease", "emails from Sarah about dinner" | Searches all mail; reads matches as a numbered list |
 | "yes" / "number three" / "the one from Sarah" | Reads that email in full (long ones in parts — "keep going"), marks it read |
 | "next", "go back", "read it again" | Moves through the list |
@@ -37,8 +39,8 @@ short commands are matched on the phone instantly and still work offline.
 
 ## Gmail data never leaves the phone
 
-This is the basis for Google verification without a server security audit
-(CASA), so keep it true:
+This is a promise to users, and the case for asking Google to verify Tyto
+without a paid security assessment (CASA), so keep it true:
 
 - Gmail is called directly from the phone. Email content, senders, addresses
   and subjects are never sent to the server or the AI — only what the user
@@ -62,7 +64,7 @@ src/
   voice/                speech out (speaker), speech in (listener), chimes, voice settings
   auth/google.ts        Google sign-in, token storage + refresh (one shared state)
   ai/client.ts          calls server/api/ai
-  ui/                   Onboarding, MainScreen, Orb, ErrorScreen
+  ui/                   Onboarding, MainScreen, Paywall, Owl, ErrorScreen
 server/
   api/ai.ts             POST /api/ai — four fixed tasks, Google-token gated, rate-limited
   api/health.ts         GET /api/health — config check
@@ -135,7 +137,12 @@ Set a monthly spend limit on the Anthropic console; it is the real cap on cost.
 - Google Cloud: `iris-agent-493821`. OAuth consent screen is in production but
   **unverified**: every user sees "Google hasn't verified this app" (onboarding
   explains how to get past it), and Google caps unverified apps at 100 users.
-  Verifying requires a paid security assessment because Gmail scopes are restricted.
+  That count covers the project's whole lifetime and can't be reset; only
+  verification lifts it. `gmail.modify` is a restricted scope. Google requires a
+  paid security assessment from apps that store or send restricted data through
+  servers. Tyto keeps Gmail data on the phone, so it may not need one, but Google
+  decides that during review. Verification also needs a domain we own; see
+  `docs/LAUNCH.md`.
 
 ## Subscription
 
@@ -143,8 +150,8 @@ Yearly or monthly auto-renewing subscription via Apple in-app purchase
 (`expo-iap`, `src/billing/subscription.ts`), product IDs
 `com.emmanuelxmy.tyto.annual` and `com.emmanuelxmy.tyto.monthly`, in one
 subscription group. Prices and trials come from App Store Connect. The
-paywall (top of screen = yearly, bottom = monthly) appears after setup (so people hear what Tyto does and connect Gmail
-first), is narrated, and keeps the Restore / Terms / Privacy links Apple
+paywall (top of screen = yearly, bottom = monthly) appears once the 3 free days
+are over (`FREE_DAYS`, counted on the phone from the end of setup), is narrated, and keeps the Restore / Terms / Privacy links Apple
 requires. "Manage my subscription" by voice opens iOS subscription settings.
 Set `EXPO_PUBLIC_PAYWALL=off` in EAS env and push an OTA update to switch it
 off. If the App Store can't be reached, Tyto lets the user in.
