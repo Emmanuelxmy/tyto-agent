@@ -10,3 +10,6 @@ p, li { color: var(--text); }
 a { color: var(--accent); text-underline-offset: 3px; }
 ul { padding-left: 1.25rem; }
 code { font-size: .9em; }
+.logo { display: block; width: 128px; height: 128px; margin: 0 0 1rem -12px; }
+@media (prefers-color-scheme: dark) { .logo { filter: invert(1); mix-blend-mode: screen; } }
+.lede { font-size: 1.25rem; color: var(--dim); margin-top: 0; }
