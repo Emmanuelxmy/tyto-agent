@@ -2,7 +2,7 @@
   "expo": {
     "name": "Tyto",
     "slug": "iris-agent",
-    "version": "1.0.0",
+    "version": "2.5.0",
     "scheme": "com.emmanuelxmy.tyto",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
