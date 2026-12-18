@@ -4,6 +4,18 @@ Project `iris-agent-493821` ("Iris Agent"). Checked Dec 17, 2026: branding and
 data access are both unverified and nothing has been submitted. 7 of the 100
 lifetime unverified sign-ups are used.
 
+## Status (Dec 17, 2026, evening)
+
+- Domain: **tyto.celyct.com** (owner's domain celyct.com at Sav, DNS on Sav's
+  Cloudflare). CNAME `tyto` → Vercel; project `tyto-landing`; certificate issued.
+- Search Console: celyct.com verified (Domain property, TXT record at Sav).
+- Branding saved: home https://tyto.celyct.com/, privacy
+  https://tyto.celyct.com/privacy, authorized domain celyct.com (expo.io removed;
+  Tyto signs in only with the iOS client, which doesn't use it).
+- Still to do: upload logo, submit branding, record demo video, submit data access.
+- The owner's home network redirects tyto.celyct.com to a safebrowse.io warning
+  (new-domain filter), so check it from another network.
+
 ## 1. Domain (you buy it)
 
 Free on Dec 17: **asktyto.com** (first choice), tytoinbox.com, tytovoice.com,
@@ -24,10 +36,10 @@ tytoemail.com, talktyto.com. Taken: tytoapp.com, usetyto.com, heytyto.com.
 | App name | Tyto |
 | User support email | must be an address you're signed in with, or a Google Group you manage |
 | App logo | `docs/google-logo-120.png` |
-| Home page | https://DOMAIN/ |
-| Privacy policy | https://DOMAIN/privacy |
+| Home page | https://tyto.celyct.com/ |
+| Privacy policy | https://tyto.celyct.com/privacy |
 | Terms of service | leave empty (optional; the App Store uses Apple's standard terms) |
-| Authorized domain | DOMAIN |
+| Authorized domain | celyct.com |
 
 Then Verification Center → verify branding. Google usually answers in days.
 
@@ -66,7 +78,7 @@ Tyto barely shows text, so captions say what was said and heard.
 7. **gmail.send:** *User: "Reply saying I'll be there at six."* / Tyto reads the
    draft back. *User: "Send."* Show the reply in the demo inbox's Sent folder.
 8. End card: "Gmail is called directly from the phone. No Gmail data is sent to
-   Tyto's server. Privacy policy: https://DOMAIN/privacy"
+   Tyto's server. Privacy policy: https://tyto.celyct.com/privacy"
 
 Record only after branding is verified, so the consent screen shows the final
 name, logo and domain.
