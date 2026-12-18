@@ -29,7 +29,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const FIRST_USE_KEY = 'tyto_first_use';
 
 export const TERMS_URL = 'https://www.apple.com/legal/internet-services/itunes/dev/stdeula/';
-export const PRIVACY_URL = 'https://tyto-landing.vercel.app/privacy';
+export const PRIVACY_URL = 'https://tyto.celyct.com/privacy';
 
 export type SubscriptionStatus = 'unknown' | 'active' | 'inactive';
 

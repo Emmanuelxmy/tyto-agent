@@ -1,9 +1,13 @@
-import { describePeriod, needsPaywall, offerFrom, paywallSpeech, yearlySavings } from '../subscription';
+import { describePeriod, needsPaywall, offerFrom, paywallSpeech, PRIVACY_URL, yearlySavings } from '../subscription';
 
 const yearly = { price: '$29.99', amount: 29.99, trial: 'two weeks' };
 const monthly = { price: '$3.99', amount: 3.99, trial: 'two weeks' };
 
 describe('subscription wording', () => {
+  it('links the privacy policy Google verified', () => {
+    expect(PRIVACY_URL).toBe('https://tyto.celyct.com/privacy');
+  });
+
   it('speaks trial periods in words', () => {
     expect(describePeriod(2, 'week')).toBe('two weeks');
     // One unit reads as "First week free", never "First one week free".
