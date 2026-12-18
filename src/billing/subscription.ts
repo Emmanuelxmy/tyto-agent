@@ -71,11 +71,13 @@ export const useBilling = () => useStore(billingStore);
 
 const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
 
-// "two weeks", "one month", "seven days" — spoken, not "2 wk".
+// "two weeks", "seven days", or just "week" for one, so it reads
+// "First week free" rather than "First one week free". Spoken, not "2 wk".
 export function describePeriod(count: number, unit: string): string | null {
   if (!Number.isFinite(count) || count <= 0 || !['day', 'week', 'month', 'year'].includes(unit)) return null;
+  if (count === 1) return unit;
   const n = NUMBER_WORDS[count] ?? String(count);
-  return `${n} ${unit}${count === 1 ? '' : 's'}`;
+  return `${n} ${unit}s`;
 }
 
 export function offerFrom(product: any): Offer | null {
@@ -105,7 +107,7 @@ export function paywallSpeech(offers: Offers): string {
     return "Your free days with Tyto are over. To keep using it, you'll need a subscription, but I couldn't reach the App Store just now. Tap anywhere to try again.";
   }
   const trial = (yearly ?? monthly)?.trial;
-  const trialLine = trial ? ` The first ${trial} are free.` : '';
+  const trialLine = trial ? ` The first ${trial} ${trial.endsWith('s') ? 'are' : 'is'} free.` : '';
   const renews = ' It renews automatically until you cancel, which you can do anytime in your iPhone\'s Settings.';
   const links = ' Restore purchases, terms of use and the privacy policy are in a small row at the very bottom.';
   if (yearly && monthly) {

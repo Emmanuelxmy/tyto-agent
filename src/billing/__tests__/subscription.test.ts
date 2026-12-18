@@ -6,7 +6,9 @@ const monthly = { price: '$3.99', amount: 3.99, trial: 'two weeks' };
 describe('subscription wording', () => {
   it('speaks trial periods in words', () => {
     expect(describePeriod(2, 'week')).toBe('two weeks');
-    expect(describePeriod(1, 'month')).toBe('one month');
+    // One unit reads as "First week free", never "First one week free".
+    expect(describePeriod(1, 'week')).toBe('week');
+    expect(describePeriod(1, 'month')).toBe('month');
     expect(describePeriod(0, 'week')).toBeNull();
     expect(describePeriod(1, 'empty')).toBeNull();
   });
@@ -31,6 +33,14 @@ describe('subscription wording', () => {
     expect(s).toMatch(/first two weeks are free/);
     expect(s).toMatch(/renews automatically/);
     expect(s).toMatch(/top of the screen for yearly, or the bottom of the screen for monthly/);
+  });
+
+  it('says "is" for a one-week trial, as Apple reports it', () => {
+    const week = offerFrom({ displayPrice: '$79.99', price: 79.99, introductoryPricePaymentModeIOS: 'free-trial', introductoryPriceNumberOfPeriodsIOS: '1', introductoryPriceSubscriptionPeriodIOS: 'week' })!;
+    expect(week.trial).toBe('week');
+    const s = paywallSpeech({ yearly: week, monthly: { ...week, price: '$9.99', amount: 9.99 } });
+    expect(s).toMatch(/The first week is free\./);
+    expect(s).not.toMatch(/one week|week are/);
   });
 
   it('handles one plan, or none', () => {
