@@ -88,3 +88,11 @@ name, logo and domain.
 Google may ask for one because `gmail.modify` is restricted. Tyto's case against it:
 no Gmail data reaches any server (`src/brain/__tests__/privacy.test.ts` checks
 every AI request). Google decides after reviewing.
+
+## Status (Dec 17, 2026, night): submitted
+
+- Branding: verified and published (dust-circle logo, tyto.celyct.com, privacy page).
+- Unused OAuth clients "Iris Desktop" and "Iris Web" deleted (restorable for 30 days); only the "iOS test" client remains.
+- Demo video (unlisted): https://youtu.be/QR-gPI99NPI. Recorded in the simulator with the test account tytoreview@gmail.com. Shows the unverified-app screen, consent with both Gmail scopes, reading, archive and undo, and a dictated reply being sent. Captions replace audio; the password step was cut out.
+- Data access submitted; status "under review". Both acknowledgements ticked, including the yearly CASA security assessment for gmail.modify (a third-party lab fee, only if Google asks and we choose to go ahead).
+- Next: answer Google's emails to the developer contact address. Change the test account's password and give the new one to Google or Apple reviewers when asked.
