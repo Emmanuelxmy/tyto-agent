@@ -1,8 +1,9 @@
 # Tyto
 
 An iPhone app for reading and sending Gmail entirely by voice, made for blind
-and low-vision people. Tap anywhere, talk, listen. It is free for now: the
-subscription code is kept but switched off (see Subscription).
+and low-vision people. Tap anywhere, talk, listen. Currently free to use
+(paid subscriptions are disabled while App Store financial and tax setup is
+completed).
 
 - **App:** Expo SDK 54 / React Native, iOS only. Code in `src/`.
 - **Server:** two tiny Vercel functions in `server/` that hold the Anthropic
@@ -129,9 +130,9 @@ app and the privacy-policy links use it).
 Check the server any time: https://tyto-landing.vercel.app/api/health should
 return `"ok": true`.
 
-`runtimeVersion` in `app.json` is `1.1.0`. Bump it whenever native code changes,
-so OTA updates only reach compatible builds. Builds up to 28 are on `1.0.0` and
-don't have the dust graphics (`expo-gl`), so they need a new build, not an update.
+`runtimeVersion` in `app.json` is `1.2.0`. Bump it whenever native code changes,
+so OTA updates only reach compatible builds. Builds 29–30 are on `1.1.0` (with
+`expo-iap`), and builds up to 28 are on `1.0.0` (without `expo-gl`).
 
 ### Configuration
 
@@ -161,16 +162,18 @@ Set a monthly spend limit on the Anthropic console; it is the real cap on cost.
 
 ## Subscription (off)
 
-Tyto is free. `PAYWALL_ENABLED` in `src/billing/subscription.ts` is false unless
-`EXPO_PUBLIC_PAYWALL=on`, so there is no paywall, no free-day count and no contact
-with the App Store. The server has never checked for a subscription; it only
-limits AI requests per person per day. Make sure `EXPO_PUBLIC_PAYWALL` is not set
-to `on` in the EAS production environment.
+Tyto is free. The purchase library (`expo-iap`) is not in the app, so there is
+no paywall, no free-day count and no contact with the App Store. The server has
+never checked for a subscription; it only limits AI requests per person per day.
+`PAYWALL_ENABLED` in `src/billing/subscription.ts` is false unless
+`EXPO_PUBLIC_PAYWALL=on`, and without the library even `on` never locks anyone out.
 
-To bring it back: set `EXPO_PUBLIC_PAYWALL=on`, then restore the price wording in
-the store listing, website and test script. Phones that used builds up to 30
-already have an old first-use date, so decide first whether those people get new
-free days. Products: `com.emmanuelxmy.tyto.annual` and `.monthly`, one group.
+To bring it back: re-install `expo-iap`, wire it back into
+`src/billing/subscription.ts`, bump `runtimeVersion`, make a new build with
+`EXPO_PUBLIC_PAYWALL=on`, and restore the price wording in the store listing,
+website and test script. Phones that used builds up to 30 may still have an old
+first-use date, so decide first whether those people get new free days. Products:
+`com.emmanuelxmy.tyto.annual` and `.monthly`, one group.
 
 ## Costs
 

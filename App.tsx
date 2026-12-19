@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { initAuth, useAuth } from './src/auth/google';
-import { initBilling, loadFreePeriod, needsPaywall, startFreePeriod, useBilling } from './src/billing/subscription';
+import { initBilling, loadFreePeriod, needsPaywall, PAYWALL_ENABLED, startFreePeriod, useBilling } from './src/billing/subscription';
 import { loadOnboarded, useOnboarded } from './src/lib/onboarding';
 import { ErrorBoundary } from './src/ui/ErrorScreen';
 import MainScreen from './src/ui/MainScreen';
@@ -24,13 +24,16 @@ function Root() {
   const needsSetup = auth.status === 'signed_out' || onboarded === false;
 
   useEffect(() => {
-    Promise.allSettled([initAuth(), loadOnboarded(), loadVoiceSettings(), initBilling(), loadFreePeriod()]).then(() => setReady(true));
+    const tasks: Promise<unknown>[] = [initAuth(), loadOnboarded(), loadVoiceSettings()];
+    if (PAYWALL_ENABLED) tasks.push(initBilling(), loadFreePeriod());
+    Promise.allSettled(tasks).then(() => setReady(true));
   }, []);
 
   // The free days can run out while the app sits in the background; check
   // again whenever it comes back, never in the middle of a conversation.
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
+    if (!PAYWALL_ENABLED) return;
     const sub = AppState.addEventListener('change', (s) => { if (s === 'active') setNow(Date.now()); });
     return () => sub.remove();
   }, []);
@@ -42,11 +45,11 @@ function Root() {
   // Someone who finished setup on an older build has no free period yet;
   // start theirs now.
   useEffect(() => {
-    if (ready && !needsSetup && billing.freeUntil === 0) startFreePeriod().catch(() => {});
+    if (PAYWALL_ENABLED && ready && !needsSetup && billing.freeUntil === 0) startFreePeriod().catch(() => {});
   }, [ready, needsSetup, billing.freeUntil]);
 
   const finishSetup = useCallback(() => {
-    startFreePeriod().catch(() => {});
+    if (PAYWALL_ENABLED) startFreePeriod().catch(() => {});
     adoptAccount().catch(() => {}).finally(() => setInSetup(false));
     // Right after setup, open the mic straight away so the first command is
     // one sentence away.

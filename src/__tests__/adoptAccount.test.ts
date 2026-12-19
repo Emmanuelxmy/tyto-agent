@@ -15,7 +15,6 @@ jest.mock('expo-keep-awake', () => ({ activateKeepAwakeAsync: async () => {}, de
 jest.mock('expo-audio', () => ({ createAudioPlayer: () => ({}), setAudioModeAsync: async () => {} }));
 jest.mock('expo-haptics', () => ({ ImpactFeedbackStyle: {}, NotificationFeedbackType: {} }));
 jest.mock('expo-speech', () => ({ stop: async () => {}, getAvailableVoicesAsync: async () => [] }));
-jest.mock('expo-iap', () => ({}));
 
 import { KEYS } from '../lib/secure';
 import { adoptAccount } from '../session';

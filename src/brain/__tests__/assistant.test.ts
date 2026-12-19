@@ -350,4 +350,15 @@ describe('account + settings', () => {
     expect((await a.handle('faster')).say).toBe('Okay, is this better?');
     expect((await a.handle('say that again')).say).toBe('Okay, is this better?');
   });
+
+  it('says Tyto is free when asked about subscriptions while paywall is disabled', async () => {
+    const { deps } = makeDeps();
+    let opened = false;
+    deps.account.manageSubscription = async () => { opened = true; };
+    const turn = await new Assistant(deps).handle('manage my subscription');
+    expect(turn.say).toMatch(/currently free/i);
+    expect(turn.then).toBeUndefined();
+    await turn.after?.();
+    expect(opened).toBe(false);
+  });
 });

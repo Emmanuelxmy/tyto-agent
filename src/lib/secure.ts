@@ -18,7 +18,9 @@ export const KEYS = {
 } as const;
 
 // Keys older builds wrote that "delete my data" must also remove.
-const LEGACY_KEYS = ['tyto_last_send_debug', 'tyto_last_error_v1'];
+// `tyto_first_use` is included while monetization is disabled so "delete my data"
+// removes every key Tyto has ever stored on the device.
+const LEGACY_KEYS = ['tyto_last_send_debug', 'tyto_last_error_v1', 'tyto_first_use'];
 
 export async function readKey(key: string): Promise<string | null> {
   try {

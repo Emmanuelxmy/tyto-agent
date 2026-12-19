@@ -2,17 +2,10 @@ import { createStore, useStore } from '../lib/store';
 import { readKey, writeKey } from '../lib/secure';
 import { settleWithin } from '../lib/timeout';
 
-// Yearly or monthly subscription through Apple's in-app purchase (StoreKit),
-// via expo-iap. Both products live in one App Store subscription group, so a
-// subscriber can switch between them in Settings.
-//
-// OFF for now: Tyto is free, with no paywall, no free-day countdown and no
-// contact with the App Store. Everything below is kept for later; to bring it
-// back, build with EXPO_PUBLIC_PAYWALL=on. Anything else, including nothing at
-// all, means free, so a missing setting can never lock someone out of their
-// email. When it is on and anything about the store fails, Tyto stays usable: a blind
-// user locked out of their email by a StoreKit hiccup is worse than a missed
-// payment.
+// Off for now: Tyto is free while App Store financial and tax setup is
+// completed. Anything but EXPO_PUBLIC_PAYWALL=on means free, so a missing
+// setting can never lock someone out of their email. Bringing it back also needs
+// `expo-iap` installed and wired back in below, and a new build.
 
 export type Plan = 'yearly' | 'monthly';
 export const PRODUCT_IDS: Record<Plan, string> = {
@@ -52,7 +45,7 @@ interface BillingState {
 
 export const billingStore = createStore<BillingState>({ status: PAYWALL_ENABLED ? 'unknown' : 'active', offers: {}, freeUntil: 0 });
 
-// Paywall only when there's no subscription and the free days are used up.
+// Paywall only when enabled, there's no subscription, and the free days are used up.
 export function needsPaywall(state: BillingState, now = Date.now(), enabled = PAYWALL_ENABLED): boolean {
   if (!enabled) return false;
   if (state.status !== 'inactive') return false;
@@ -128,12 +121,9 @@ export function paywallSpeech(offers: Offers): string {
 
 // ─── Store connection ────────────────────────────────────────────────────────
 
-// Absent in builds made before the subscription existed; then billing is
-// simply skipped.
-let iap: any = null;
-try {
-  iap = require('expo-iap');
-} catch {}
+// StoreKit (`expo-iap`) is removed while monetization is disabled for the free
+// launch, so zero IAP SDK code or StoreKit calls ship in this binary.
+const iap: any = null;
 
 let connected = false;
 let pending: ((r: PurchaseResult) => void) | null = null;
@@ -152,6 +142,10 @@ async function refresh(): Promise<void> {
 
 // Never let a silent App Store hold up launch: after 8 seconds, open the app.
 export async function initBilling(): Promise<void> {
+  if (!PAYWALL_ENABLED || !iap) {
+    billingStore.set((s) => ({ ...s, status: 'active', offers: {} }));
+    return;
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<void>((resolve) => {
     timer = setTimeout(() => {
@@ -224,5 +218,6 @@ export async function restore(): Promise<boolean> {
 }
 
 export async function manageSubscription(): Promise<void> {
+  if (!PAYWALL_ENABLED) return;
   try { await iap?.deepLinkToSubscriptions?.({}); } catch {}
 }

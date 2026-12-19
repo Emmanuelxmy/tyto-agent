@@ -1,4 +1,5 @@
 import type { AiClient } from '../ai/client';
+import { PAYWALL_ENABLED } from '../billing/subscription';
 import type { Gmail, MailMessage, MailSummary, MessageRef, Tab } from '../gmail/api';
 import { GmailError, TABS } from '../gmail/api';
 import { around, clip, dateSentences } from '../gmail/digest';
@@ -29,7 +30,7 @@ export interface AssistantDeps {
     signOut(): Promise<void>;
     deleteEverything(): Promise<void>;
     manageSubscription(): Promise<void>;
-    // False while Tyto is free. Left out means there is a subscription.
+    // Left out means whatever this build is set to.
     subscriptionsOn?(): boolean;
     id?: () => Promise<string | null>;
   };
@@ -761,8 +762,8 @@ export class Assistant {
         this.expect = 'delete_data';
         return { say: "This signs you out and erases everything Tyto keeps on this phone: your sign-in, your settings, and the names it remembers. Your emails aren't touched. Should I go ahead?" };
       case 'subscription':
-        if (this.deps.account.subscriptionsOn?.() === false) {
-          return { say: "Tyto is free right now, so there's nothing to pay or cancel. If you subscribed before, you'll find it in iPhone Settings, under your name, in Subscriptions." };
+        if (!(this.deps.account.subscriptionsOn?.() ?? PAYWALL_ENABLED)) {
+          return { say: "Tyto is currently free, so there's nothing to pay or cancel. If you subscribed before, you'll find it in iPhone Settings, under your name, in Subscriptions." };
         }
         return {
           say: "I'll open your subscription settings. You can cancel or change your plan there.",

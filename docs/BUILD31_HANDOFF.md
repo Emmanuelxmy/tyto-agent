@@ -13,15 +13,16 @@ for each before doing it.
 - Interface and send safeguards: the source tree of `d1b6645`.
 - Pausing, pacing, VoiceOver volume, kept drafts, free mode: `a9fa3e8`.
 - Conversation, briefings and drafting together: `b696fd3`.
+- Free launch from `relaunch`: `c814a31`. The purchase library is removed.
 
-Built on top of `b696fd3`, so its history is already on GitHub. The other two are
+Built on top of `b696fd3`, so its history is already on GitHub. `d1b6645` and `a9fa3e8` are
 included as content, not as parent commits. See `docs/CONVERSATION.md` for how
 overlaps were settled.
 
 ## Before building
 
 1. `git status` is clean and `git branch --show-current` says `release/build-31`.
-2. `npm ci && npm run check`. Expect 549 tests in 43 suites, all passing.
+2. `npm ci && npm run check`. Expect 552 tests in 43 suites, all passing.
 3. `npx eas-cli env:list --environment production`: `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID`
    is there, and `EXPO_PUBLIC_PAYWALL` is missing or not `on`. Tyto is free.
 4. `npx eas-cli build:version:get -p ios`: expect 30. The production profile adds
@@ -37,8 +38,9 @@ Submit to TestFlight only after Emmanuel says so:
 
     npx eas-cli submit -p ios --latest
 
-Do not send this as an over-the-air update. `runtimeVersion` is still `1.1.0`, so
-an update would reach everyone on build 30 at once, untested.
+This needs a new build, not an over-the-air update: a native library was removed
+and `runtimeVersion` is now `1.2.0`, so updates from this branch can't reach
+people on build 30.
 
 ## Server
 
