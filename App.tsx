@@ -8,6 +8,7 @@ import { ErrorBoundary } from './src/ui/ErrorScreen';
 import MainScreen from './src/ui/MainScreen';
 import Onboarding from './src/ui/Onboarding';
 import Paywall from './src/ui/Paywall';
+import { adoptAccount } from './src/session';
 import { colors } from './src/ui/theme';
 import { loadVoiceSettings } from './src/voice/settings';
 
@@ -46,7 +47,7 @@ function Root() {
 
   const finishSetup = useCallback(() => {
     startFreePeriod().catch(() => {});
-    setInSetup(false);
+    adoptAccount().catch(() => {}).finally(() => setInSetup(false));
     // Right after setup, open the mic straight away so the first command is
     // one sentence away.
     setAutoStart(true);

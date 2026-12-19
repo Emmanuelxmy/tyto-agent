@@ -76,10 +76,23 @@ export function narrow(people: Contact[], said: string, asked = ''): Contact[] {
 
 const spokenAddress = (c: Contact) => `${c.email.split('@')[0].replace(/\./g, ' dot ').replace(/_/g, ' underscore ')} at ${organisation(c.email)}`;
 
+// Full spoken email address including TLD so ".com" vs ".org" vs ".ca" is clear.
+export function fullSpokenAddress(email: string): string {
+  const [local = '', domain = ''] = email.trim().toLowerCase().split('@');
+  if (!domain) return email;
+  const speakPart = (s: string) => s.replace(/\./g, ' dot ').replace(/_/g, ' underscore ').replace(/-/g, ' dash ').replace(/\+/g, ' plus ');
+  return `${speakPart(local)} at ${speakPart(domain)}`;
+}
+
 const sameName = (c: Contact, others: Contact[]) =>
   others.some((o) => o.email !== c.email && plain(spokenName(o)) === plain(spokenName(c)));
 
-// What to call someone, with the address only when another has the same name.
+const sameOrg = (c: Contact, others: Contact[]) => {
+  const org = organisation(c.email);
+  return Boolean(org) && others.some((o) => o.email !== c.email && organisation(o.email) === org);
+};
+
+// What to call someone, with the address when another has the same name.
 export function callThem(c: Contact, others: Contact[] = []): string {
   if (!c.name) return c.email;
   return sameName(c, others) ? `${spokenName(c)}, ${spokenAddress(c)}` : spokenName(c);
@@ -87,7 +100,7 @@ export function callThem(c: Contact, others: Contact[] = []): string {
 
 export function describePeople(people: Contact[]): string {
   return people
-    .map((c, i) => `${i + 1}, ${sameName(c, people) ? `${spokenName(c)}, ${spokenAddress(c)}` : `${spokenName(c)}, at ${organisation(c.email)}`}`)
+    .map((c, i) => `${i + 1}, ${sameName(c, people) || sameOrg(c, people) ? `${spokenName(c)}, ${spokenAddress(c)}` : `${spokenName(c)}, at ${organisation(c.email)}`}`)
     .join('. ');
 }
 

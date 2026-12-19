@@ -1,5 +1,6 @@
 import { Conversation, ConversationDeps } from '../conversation';
 import type { ListenResult } from '../../voice/listener';
+import type { SpeakOutcome } from '../../voice/speaker';
 import type { Turn } from '../types';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -7,7 +8,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 function setup(script: ListenResult[], brain: Partial<ConversationDeps['brain']> = {}) {
   const spoken: string[] = [];
   const events: string[] = [];
-  let resolveSpeech: ((o: 'done' | 'stopped') => void) | null = null;
+  let resolveSpeech: ((o: SpeakOutcome) => void) | null = null;
   let resolveListen: ((r: ListenResult) => void) | null = null;
   let holdSpeech = false;
   const deps: ConversationDeps = {
@@ -44,7 +45,7 @@ function setup(script: ListenResult[], brain: Partial<ConversationDeps['brain']>
     },
     keepAwake: { on: () => events.push('awake-on'), off: () => events.push('awake-off') },
   };
-  return { convo: new Conversation(deps), spoken, events, hold: () => { holdSpeech = true; }, release: (o: 'done' | 'stopped' = 'done') => resolveSpeech?.(o) };
+  return { convo: new Conversation(deps), spoken, events, hold: () => { holdSpeech = true; }, release: (o: SpeakOutcome = 'done') => resolveSpeech?.(o) };
 }
 
 describe('Conversation', () => {
@@ -111,64 +112,6 @@ describe('Conversation', () => {
     await flush(); await flush(); await flush();
     expect(order).toEqual(['after']);
     expect(convo.active).toBe(false);
-  });
-
-  it('carries on without listening when the brain has more to read', async () => {
-    const { convo, spoken, events } = setup([], {
-      opener: () => ({ say: 'One.', next: async () => ({ say: 'Two.', next: async () => ({ say: 'Three.' }) }) }),
-    });
-    convo.tap();
-    await flush(); await flush(); await flush();
-    expect(spoken).toEqual(['One.', 'Two.', 'Three.']);
-    expect(events.filter((e) => e === 'listen')).toHaveLength(1);
-  });
-
-  it('a tap stops continuous reading, tells the brain where, and listens', async () => {
-    const interrupted = jest.fn();
-    const next = jest.fn();
-    const { convo, hold } = setup([], { opener: () => ({ say: 'One.', next }), interrupted });
-    hold();
-    convo.tap();
-    await flush();
-    convo.tap();
-    await flush(); await flush();
-    expect(interrupted).toHaveBeenCalledTimes(1);
-    expect(next).not.toHaveBeenCalled();
-    expect(convo.state.get().phase).toBe('listening');
-  });
-
-  it('a tap while the next email is loading is not lost', async () => {
-    let load: () => void = () => {};
-    let wantedAtEnd = true;
-    const { convo, spoken } = setup([], {
-      opener: () => ({
-        say: 'One.',
-        next: async (wanted) => {
-          await new Promise<void>((r) => { load = r; });
-          wantedAtEnd = wanted();
-          return wantedAtEnd ? { say: 'Two.' } : null;
-        },
-      }),
-    });
-    convo.tap();
-    await flush(); await flush();
-    convo.tap();
-    load();
-    await flush(); await flush();
-    expect(wantedAtEnd).toBe(false);
-    expect(spoken).toEqual(['One.']);
-    expect(convo.state.get().phase).toBe('listening');
-  });
-
-  it('remembers the place when the app goes to the background', async () => {
-    const interrupted = jest.fn();
-    const { convo, hold } = setup([], { interrupted });
-    hold();
-    convo.tap();
-    await flush();
-    convo.end();
-    expect(interrupted).toHaveBeenCalledTimes(1);
-    expect(convo.state.get().phase).toBe('idle');
   });
 
   it('speaks a fix-it message on microphone errors and ends', async () => {

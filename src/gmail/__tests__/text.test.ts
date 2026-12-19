@@ -1,5 +1,5 @@
 import {
-  cleanBody, decodePartData, extractBody, htmlToText, parseAddress, parseAddressList,
+  cleanBody, decodePartData, extractAttachments, extractBody, htmlToText, parseAddress, parseAddressList,
   shortSubject, splitSentences, spokenName, spokenTime, toSpeakable,
 } from '../text';
 
@@ -14,6 +14,20 @@ describe('decodePartData', () => {
   it('falls back to Latin-1 on invalid UTF-8', () => {
     const latin1 = Buffer.from([0x43, 0x61, 0x66, 0xe9]).toString('base64');
     expect(decodePartData(latin1)).toBe('Café');
+  });
+});
+
+describe('extractAttachments', () => {
+  it('collects non-text attachments with filenames and attachment IDs', () => {
+    const payload = {
+      mimeType: 'multipart/mixed',
+      parts: [
+        { mimeType: 'text/plain', body: { data: b64url('See attached.') } },
+        { mimeType: 'application/pdf', filename: 'syllabus.pdf', body: { attachmentId: 'att-1' } },
+        { mimeType: 'image/png', filename: 'receipt.png', body: { attachmentId: 'att-2' } },
+      ],
+    };
+    expect(extractAttachments(payload)).toEqual(['syllabus.pdf', 'receipt.png']);
   });
 });
 

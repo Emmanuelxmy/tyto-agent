@@ -1,7 +1,7 @@
 import type { AiClient } from '../../ai/client';
 import type { MailMessage, MailSummary, MessageRef, Tab } from '../../gmail/api';
 import { GmailError } from '../../gmail/api';
-import type { OutgoingMessage } from '../../gmail/mime';
+import { stripAngleBrackets, type OutgoingMessage } from '../../gmail/mime';
 import type { Contact } from '../../gmail/contacts';
 import { parseAddress } from '../../gmail/text';
 import type { AssistantDeps } from '../assistant';
@@ -11,19 +11,29 @@ export const NOW = new Date(2026, 9, 18, 15, 0).getTime();
 export interface FakeEmail {
   id: string;
   from: string;
+  to?: string;
   subject: string;
   body: string;
   minutesAgo: number;
   unread?: boolean;
   replyTo?: string;
   tab?: Tab; // Gmail inbox tab; Primary when left out
+  sent?: boolean;
+  messageId?: string;
+  sendAttemptId?: string;
+  attachments?: string[];
 }
 
 export function makeMail(emails: FakeEmail[]) {
   const sent: { msg: OutgoingMessage; threadId?: string }[] = [];
+  const sentFolder: FakeEmail[] = emails.filter((e) => e.sent);
+  const inboxEmails: FakeEmail[] = emails.filter((e) => !e.sent);
   const actions: string[] = [];
   let sendError: Error | null = null;
+  let sendImpl: ((msg: OutgoingMessage, threadId?: string) => Promise<void>) | null = null;
   let tabsDown = false;
+  const brokenTabs = new Set<Tab>();
+  const allEmails = () => [...inboxEmails, ...sentFolder];
   const toMessage = (e: FakeEmail): MailMessage => ({
     id: e.id,
     threadId: `t-${e.id}`,
@@ -32,54 +42,93 @@ export function makeMail(emails: FakeEmail[]) {
     date: NOW - e.minutesAgo * 60000,
     unread: e.unread ?? true,
     replyTo: e.replyTo ? parseAddress(e.replyTo) : null,
-    to: [{ name: 'Me', email: 'me@example.com' }],
-    messageId: `<${e.id}@mail.example.com>`,
+    to: [parseAddress(e.to ?? 'Me <me@example.com>') ?? { name: 'Me', email: 'me@example.com' }],
+    messageId: e.messageId ?? `<${e.id}@mail.example.com>`,
     references: '',
     body: e.body,
+    ...(e.attachments?.length ? { attachments: e.attachments } : {}),
   });
   const ref = (e: FakeEmail): MessageRef => ({ id: e.id, threadId: `t-${e.id}` });
   const isUnread = (e: FakeEmail) => (e.unread ?? true) && !actions.includes(`read:${e.id}`);
   const page = (list: FakeEmail[], max: number) => ({ refs: list.slice(0, max).map(ref), hasMore: list.length > max });
   const mail: AssistantDeps['mail'] = {
     async unread(max = 50) {
-      return page(emails.filter((e) => isUnread(e) && !e.tab), max);
+      return page(inboxEmails.filter((e) => isUnread(e) && !e.tab), max);
     },
     async unreadInTab(tab, max = 50) {
-      if (tabsDown) throw new GmailError('network', 0);
-      return page(emails.filter((e) => isUnread(e) && e.tab === tab), max);
+      if (tabsDown || brokenTabs.has(tab)) throw new GmailError('network', 0);
+      return page(inboxEmails.filter((e) => isUnread(e) && e.tab === tab), max);
     },
     async unreadAnywhere(max = 50) {
-      return page(emails.filter(isUnread), max);
+      return page(inboxEmails.filter(isUnread), max);
     },
     async search(query: string, max = 10) {
-      const m = query.match(/from:(?:"([^"]+)"|(\S+))/);
-      const from = (m?.[1] ?? m?.[2])?.toLowerCase();
+      const inSent = /(?:^|\s)in:sent\b/.test(query);
+      const fromMatch = query.match(/from:(?:"([^"]+)"|(\S+))/);
+      const from = (fromMatch?.[1] ?? fromMatch?.[2])?.toLowerCase();
+      const toMatch = query.match(/to:(?:"([^"]+)"|(\S+))/);
+      const to = (toMatch?.[1] ?? toMatch?.[2])?.toLowerCase();
+      const msgIdMatch = query.match(/rfc822msgid:(\S+)/i);
+      const rfcMsgId = msgIdMatch ? stripAngleBrackets(msgIdMatch[1]).toLowerCase() : undefined;
       const words = query
-        .replace(/from:(?:"[^"]+"|\S+)/, '')
+        .replace(/(?:from|to|rfc822msgid):(?:"[^"]+"|\S+)/gi, '')
         .split(/\s+/)
         .filter((w) => w && !w.startsWith('-') && !w.includes(':'))
         .map((w) => w.toLowerCase());
-      const hits = emails.filter((e) =>
-        (!from || e.from.toLowerCase().includes(from)) &&
-        words.every((w) => `${e.subject} ${e.body}`.toLowerCase().includes(w)));
+      const pool = inSent ? sentFolder : inboxEmails;
+      const hits = pool.filter((e) => {
+        const storedMsgId = stripAngleBrackets(e.messageId ?? `<${e.id}@mail.example.com>`).toLowerCase();
+        return (
+          (!from || e.from.toLowerCase().includes(from)) &&
+          (!to || (e.to ?? '').toLowerCase().includes(to)) &&
+          (!rfcMsgId || storedMsgId === rfcMsgId) &&
+          words.every((w) => `${e.subject} ${e.body}`.toLowerCase().includes(w))
+        );
+      });
       return hits.slice(0, max).map(ref);
+    },
+    async headers(id: string) {
+      const e = allEmails().find((item) => item.id === id);
+      if (!e) return [];
+      return [
+        { name: 'Message-ID', value: e.messageId ?? `<${e.id}@mail.example.com>` },
+        ...(e.sendAttemptId ? [{ name: 'X-Tyto-Send-Id', value: e.sendAttemptId }] : []),
+        { name: 'To', value: e.to ?? 'me@example.com' },
+        { name: 'Subject', value: e.subject },
+      ];
     },
     async summaries(refs: MessageRef[]): Promise<MailSummary[]> {
       return refs.map((r) => {
-        const { body, replyTo, to, messageId, references, ...summary } = toMessage(emails.find((e) => e.id === r.id)!);
+        const { body, replyTo, to, messageId, references, attachments, ...summary } = toMessage(allEmails().find((e) => e.id === r.id)!);
+        void attachments;
         return summary;
       });
     },
     async message(id: string) {
-      return toMessage(emails.find((e) => e.id === id)!);
+      return toMessage(allEmails().find((e) => e.id === id)!);
     },
     async send(msg: OutgoingMessage, threadId?: string) {
+      if (sendImpl) {
+        return sendImpl(msg, threadId);
+      }
       if (sendError) {
         const e = sendError;
         sendError = null;
         throw e;
       }
       sent.push({ msg, threadId });
+      sentFolder.unshift({
+        id: `sent-${sent.length}`,
+        from: 'Me <me@example.com>',
+        to: msg.to,
+        subject: msg.subject,
+        body: msg.body,
+        minutesAgo: 0,
+        unread: false,
+        sent: true,
+        messageId: msg.clientMessageId,
+        sendAttemptId: msg.sendAttemptId,
+      });
     },
     async markRead(id: string) { actions.push(`read:${id}`); },
     async archive(threadId: string) { actions.push(`archive:${threadId}`); },
@@ -87,7 +136,31 @@ export function makeMail(emails: FakeEmail[]) {
     async trash(threadId: string) { actions.push(`trash:${threadId}`); },
     async untrash(threadId: string) { actions.push(`untrash:${threadId}`); },
   };
-  return { mail, sent, actions, failSendOnce: (e: Error = new Error('network down')) => { sendError = e; }, breakTabs: () => { tabsDown = true; } };
+  return {
+    mail,
+    sent,
+    sentFolder,
+    actions,
+    failSendOnce: (e: Error = new Error('network down')) => { sendError = e; },
+    onSend: (fn: ((msg: OutgoingMessage, threadId?: string) => Promise<void>) | null) => { sendImpl = fn; },
+    recordServerAccepted: (msg: OutgoingMessage, threadId?: string) => {
+      sent.push({ msg, threadId });
+      sentFolder.unshift({
+        id: `sent-${sent.length}`,
+        from: 'Me <me@example.com>',
+        to: msg.to,
+        subject: msg.subject,
+        body: msg.body,
+        minutesAgo: 0,
+        unread: false,
+        sent: true,
+        messageId: msg.clientMessageId,
+        sendAttemptId: msg.sendAttemptId,
+      });
+    },
+    breakTabs: () => { tabsDown = true; },
+    breakTab: (tab: Tab) => { brokenTabs.add(tab); },
+  };
 }
 
 // AI stand-in. By default it's "offline" (returns null) so tests exercise the

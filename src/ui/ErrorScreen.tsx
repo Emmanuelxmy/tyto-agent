@@ -2,6 +2,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
 import * as Updates from 'expo-updates';
 import { speaker } from '../voice/speaker';
+import { letVoiceOverFinish } from '../voice/voiceover';
 import { colors } from './theme';
 
 const MESSAGE = 'Sorry, Tyto ran into a problem. Tap anywhere to restart it.';
@@ -29,13 +30,22 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
 
   componentDidCatch(error: Error) {
     console.error('[tyto] render error', error);
-    speaker.speak(MESSAGE).catch(() => {});
+    letVoiceOverFinish({ spokenLabel: MESSAGE }).then(() => {
+      speaker.speak(MESSAGE).catch(() => {});
+    });
   }
 
   render() {
     if (!this.state.error) return this.props.children;
     return (
-      <Pressable style={styles.root} onPress={restart} accessible accessibilityRole="button" accessibilityLabel={MESSAGE}>
+      <Pressable
+        style={styles.root}
+        onPress={restart}
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={MESSAGE}
+        accessibilityHint="Double-tap anywhere to restart Tyto"
+      >
         <Text style={styles.title}>Something went wrong</Text>
         <Text style={styles.body}>Tap anywhere to restart Tyto.</Text>
       </Pressable>

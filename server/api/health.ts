@@ -1,5 +1,5 @@
 import { allowedClientIds } from '../lib/google';
-import { checkModel, MODEL, runTask } from '../lib/tasks';
+import { checkModels, FAST_MODEL, runTask, SMART_MODEL } from '../lib/tasks';
 
 // GET /api/health — is the deployment configured? Reveals nothing secret.
 // GET /api/health?deep=1 — also runs one real "interpret" request end to end
@@ -8,9 +8,18 @@ let lastDeepCheck = 0;
 
 export async function GET(request: Request): Promise<Response> {
   const anthropicKey = !!process.env.ANTHROPIC_API_KEY;
-  const modelReachable = anthropicKey ? await checkModel() : false;
+  const reachable = anthropicKey ? await checkModels() : { fast: false, smart: false };
+  const modelReachable = reachable.fast;
   const googleClients = allowedClientIds().length;
-  const body: Record<string, unknown> = { model: MODEL, anthropicKey, modelReachable, googleClients };
+  const body: Record<string, unknown> = {
+    model: FAST_MODEL,
+    smartModel: SMART_MODEL,
+    anthropicKey,
+    modelReachable,
+    // Reported, but not part of `ok`: without it the fast model answers alone.
+    smartModelReachable: reachable.smart,
+    googleClients,
+  };
 
   if (new URL(request.url).searchParams.get('deep') === '1' && modelReachable) {
     if (Date.now() - lastDeepCheck < 60_000) {

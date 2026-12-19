@@ -15,8 +15,9 @@ export type Command =
   | { kind: 'read_all' }                   // keep reading, email after email, until told to stop
   | { kind: 'one_at_a_time' }
   | { kind: 'prefer'; full: boolean }      // always read in full / main point first
-  | { kind: 'hold' }                       // "give me a minute"
   | { kind: 'resume_draft' }
+  | { kind: 'check_sent' }
+  | { kind: 'dismiss_pending_send' }
   | { kind: 'check_tabs'; tab?: Tab }     // "other tabs" / "check my promotions"
   | { kind: 'continue' }                  // "more" / "keep going": next page of the list, or the rest of a long email
   | { kind: 'open'; index: number }       // 0-based position in the list just read out
@@ -26,6 +27,7 @@ export type Command =
   | { kind: 'next' }
   | { kind: 'previous' }
   | { kind: 'reread' }
+  | { kind: 'mark_read' }
   | { kind: 'reply'; to?: string; body?: string }
   | { kind: 'compose'; to?: string; body?: string }
   | { kind: 'archive' }
@@ -44,6 +46,10 @@ export type Command =
   | { kind: 'no' }
   | { kind: 'thanks' }
   | { kind: 'goodbye' }
+  | { kind: 'pause' }
+  | { kind: 'resume' }
+  | { kind: 'volume' }                    // "I can't hear you"
+  | { kind: 'version' }
   | { kind: 'greeting' }
   | { kind: 'unknown' };
 
@@ -118,6 +124,12 @@ function cleanName(raw: string): string | undefined {
   return name;
 }
 
+// Understood at any point, even while dictating an email, so "pause" can never
+// end up as the message.
+export function isPauseRequest(text: string): boolean {
+  return /^(?:(?:please|tyto|ok|okay|hey) )*pause(?: (?:please|tyto|listening|reading|it|that|for (?:a|one) (?:moment|minute|second|bit)))*$/.test(normalize(text));
+}
+
 type Rule = [RegExp, (m: RegExpMatchArray) => Command | null];
 
 const rules: Rule[] = [
@@ -133,8 +145,6 @@ const rules: Rule[] = [
   [/^(?:read )?(?:them )?one (?:at a time|by one)$|^(?:stop|wait|pause) (?:after|between) (?:each|every|each one|every one|each e-?mail|every e-?mail|them|e-?mails)$|^(?:stop reading continuously|stop continuous reading)$/, () => ({ kind: 'one_at_a_time' })],
   [/^(?:always|from now on) read (?:me )?(?:them|it|everything|e-?mails?|the (?:full|whole) (?:e-?mail|message|thing)|(?:e-?mails? |messages? |them |everything )?(?:in full|word for word|verbatim))$|^(?:don't|do not|never|stop) (?:summari[sz]e|summari[sz]ing|shorten|shortening)(?: (?:them|my e-?mails?|anything|things|for me))?$|^no (?:more )?summaries$/, () => ({ kind: 'prefer', full: true })],
   [/^(?:always )?(?:give me|start with|just give me) (?:the )?(?:main points?|highlights|summaries|short versions?)(?: first)?$|^(?:from now on|always) (?:summari[sz]e|give me the (?:gist|short version|main point))(?: (?:them|first))?$/, () => ({ kind: 'prefer', full: false })],
-  [/^(?:wait|hold on|hang on|pause|one (?:moment|second|sec|minute)|just a (?:moment|second|sec|minute)|give me a (?:moment|second|sec|minute|bit)|let me think(?: about it)?|i need a (?:moment|second|minute)|i'?ll think about it|not yet i'?m thinking)$/, () => ({ kind: 'hold' })],
-  [/^(?:resume|pick up where (?:we|you|i) left off|where were we|go on from there|carry on reading)$/, () => ({ kind: 'continue' })],
   [/^(?:(?:go |get )?back to|finish|resume|continue|open|read)(?: me)? (?:my|the|that) (?:draft|reply|e-?mail i was writing|message i was writing)$|^where'?s my draft$|^what about my draft$/, () => ({ kind: 'resume_draft' })],
 
   // ── questions about an email ──
@@ -172,11 +182,16 @@ const rules: Rule[] = [
   [/^(?:the )?one before (?:that|this|it)$|^(?:go )?back to the (?:last|previous) (?:one|e-?mail|message)$|^(?:read |open )?the previous (?:one|e-?mail|message)(?: again)?$/, () => ({ kind: 'previous' })],
   [/^(?:next|skip|skip it|skip this|skip that|skip this one|skip that one|move on|next one|the next one|next e-?mail|next message|go to the next(?: one)?|go next)$/, () => ({ kind: 'next' })],
   [/^(?:previous|prev|back|go back|previous one|the previous one|previous e-?mail|previous message|the one before|one before|last one|the last one)$/, () => ({ kind: 'previous' })],
-  [/^(?:more|continue|keep going|keep reading|go on|carry on|read more|tell me more|read the rest|the rest|what else|next (?:five|page|ones|batch|few)|more (?:e-?mails?|messages?)|and then)$/, () => ({ kind: 'continue' })],
+  [/^(?:more|continue|keep going|keep reading|go on|carry on|read more|tell me more|read the rest|the rest|what else|next (?:five|page|ones|batch|few)|more (?:e-?mails?|messages?)|and then|go on from there|carry on reading)$/, () => ({ kind: 'continue' })],
+
+  [/^(?:resume|unpause|un pause|pick up where (?:i|we|you) left off|where (?:was i|were we))$/, () => ({ kind: 'resume' })],
+  [new RegExp(`^(?:read|play)(?: me)? (?:them all|all of them|all|everything|every (?:e-?mail|message)|them one after (?:another|the other))$|^(?:read|play)(?: me)?(?: all)?(?: my| the)? ${MAIL} (?:continuously|non ?-?stop|without stopping|back to back|one after (?:another|the other))$|^(?:keep reading|read) (?:continuously|non ?-?stop|without stopping)$|^continuous reading$`), () => ({ kind: 'read_all' })],
 
   // ── inbox overview ──
   [new RegExp(`^(?:list|read (?:me )?(?:the|a) (?:full |whole )?list(?: of)?|give me (?:the|a) (?:full |whole )?list(?: of)?|go down the list)(?: (?:them|them all|all|all of them|everything|my|the|new|unread|${MAIL}))*$|^(?:the )?(?:full |whole )?list$|^(?:what are|who are) (?:the others|the rest|they all)(?: from)?$`), () => ({ kind: 'list_inbox' })],
   [/^(?:is there |do i have |have i got )?(?:anything|any ?thing) (?:important|urgent|i need to (?:do|deal with|know|answer)|that needs (?:me|an answer|a reply))(?: today)?$|^(?:give me (?:a|the) )?(?:quick )?(?:briefing|update|rundown|overview)$|^catch me up$|^what(?:'s| is) (?:in my inbox|going on|waiting(?: for me)?)$|^what(?:'ve| have) i got$/, () => ({ kind: 'check_inbox' })],
+  [/^(?:(?:check|read|open|show)\s+)?(?:my\s+|the\s+)?sent(?:\s+(?:folder|mail|e-?mails?|messages?|box))?$|^did (?:it|that) (?:send|go through)$/, () => ({ kind: 'check_sent' })],
+  [/^(?:dismiss|clear|ignore)(?: (?:the |that )?(?:warning|alert|notice|send warning|it))?$|^forget (?:the |that )?(?:warning|alert|notice)$/, () => ({ kind: 'dismiss_pending_send' })],
   [new RegExp(`^(?:(?:check|read|open|hear|go to|go through|show|just)\\s+)?(?:me\\s+)?(?:my\\s+|the\\s+)?(?:new\\s+|unread\\s+)?(promotions?|promos?|social|updates?|forums?)(?:\\s+(?:tab|folder|category|${MAIL}))?$`), (m) => ({ kind: 'check_tabs', tab: TAB_NAMES.find(([re]) => re.test(m[1]))![1] })],
   [new RegExp(`^(?:(?:check|read|open|hear|go to|go through|show)\\s+)?(?:me\\s+)?(?:my\\s+|the\\s+)?others?(?:\\s+(?:ones|tabs?|folders?|categories|${MAIL}))?$`), () => ({ kind: 'check_tabs' })],
   [new RegExp(`^(?:check|read|get|scan|go through|look at|open|what'?s in|what is in|show)(?:\\s+(?:my|the|me|all|all my|me my))*\\s+(?:new\\s+|unread\\s+)?${MAIL}$`), () => ({ kind: 'check_inbox' })],
@@ -199,6 +214,7 @@ const rules: Rule[] = [
   [new RegExp(`^(?:e-?mail|message|write to|send (?:an? )?(?:e-?mail|message) to)\\s+(.+?)(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => composeFrom(m[1], m[2], true)],
 
   // ── acting on the open email ──
+  [/^mark(?: (?:it|this|that|this e-?mail|the e-?mail|this message|the message))?(?: as)? read$/, () => ({ kind: 'mark_read' })],
   [new RegExp(`^archive(?:\\s+${PRONOUN})?$|^(?:move|put) (?:it|this|that) (?:in|to|into) (?:the )?archive$`), () => ({ kind: 'archive' })],
   [new RegExp(`^(?:delete|trash|bin|throw away|throw out|get rid of|remove)(?:\\s+${PRONOUN})?$|^(?:move|put|throw) (?:it|this|that) (?:in|to|into) (?:the )?(?:trash|bin)$`), () => ({ kind: 'trash' })],
   [/^(?:undo|undo that|undo it|take that back|bring it back|put it back|restore it|oops|wait undo)$/, () => ({ kind: 'undo' })],
@@ -208,13 +224,17 @@ const rules: Rule[] = [
   [/^(?:slower|slow down|slow it down|go slower|talk slower|speak slower|read slower|a bit slower|a little slower|too fast|you'?re too fast|you'?re fast)$/, () => ({ kind: 'slower' })],
   [/^(?:change|switch|different|another|new|next|try another|try a different|use a different|use another|pick a different)(?: the| your)? voices?$|^(?:change|switch) (?:your|the) voice$/, () => ({ kind: 'change_voice' })],
 
+  [/^(?:louder|speak up|talk louder|speak louder|too quiet|you'?re too quiet|i can'?t hear you|volume|volume up|turn (?:it|the volume) up)$/, () => ({ kind: 'volume' })],
+  [/^(?:what|which) (?:version|build)(?: (?:is this|are you|am i (?:on|using)|of tyto(?: is this)?))?$|^(?:version|build)(?: number)?$/, () => ({ kind: 'version' })],
+
   // ── conversation ──
+  [/^(?:pause|pause (?:tyto|listening|reading|it|that|for (?:a|one) (?:moment|minute|second|bit))|stop|stop listening|stop talking|stop reading|be quiet|quiet|shut up|wait|wait a (?:minute|moment|second|sec)|hold on|hang on|(?:give me )?(?:a|one|just a) (?:minute|moment|second|sec)|give me a bit|let me think(?: about it)?|i need a (?:moment|second|minute)|i'?ll think about it|not yet i'?m thinking|be right back|i'?ll be right back)$/, () => ({ kind: 'pause' })],
   [/^(?:help|help me|what can (?:you do|i say|i ask)|what do i say|what should i say|how does this work|how do i use this|how do i use you|what are my options|options|commands|i'?m lost|i'?m stuck|i'?m confused|i don'?t know|i don'?t know what to say)$/, () => ({ kind: 'help' })],
   [/^(?:repeat|repeat that|repeat it|say (?:that|it) again|again|what did you say|pardon|pardon me|sorry|come again|what|huh|one more time|can you repeat(?: that)?|i didn'?t catch that|say again)$/, () => ({ kind: 'repeat' })],
   [/^(?:yes|yeah|yep|yup|ya|yah|sure|ok|okay|please|yes please|go ahead|do it|please do|sounds good|alright|all right|of course|definitely|correct|right|confirm|that'?s right|yes do it|absolutely)$/, () => ({ kind: 'yes' })],
   [/^(?:no|nope|nah|no thanks|no thank you|not now|not right now|not yet|none|nothing|none of them|i'?m good|i'?m fine|i'?m ok|i'?m okay|don'?t|cancel|never ?mind|forget it|no that'?s okay|no it'?s fine)$/, () => ({ kind: 'no' })],
   [/^(?:thanks|thank you|thank you so much|thanks a lot|cheers|great|perfect|cool|nice|awesome|got it)$/, () => ({ kind: 'thanks' })],
-  [/^(?:goodbye|good bye|bye|bye bye|bye tyto|see you|see ya|later|stop|stop listening|stop talking|be quiet|quiet|shut up|that'?s all|that'?s it|that will be all|i'?m done|all done|done|we'?re done|exit|quit|go to sleep|sleep|thanks that'?s all|thank you that'?s all|thanks bye|thank you bye|that'?s all for now|nothing else)$/, () => ({ kind: 'goodbye' })],
+  [/^(?:goodbye|good bye|bye|bye bye|bye tyto|see you|see ya|later|that'?s all|that'?s it|that will be all|i'?m done|all done|done|we'?re done|exit|quit|go to sleep|sleep|thanks that'?s all|thank you that'?s all|thanks bye|thank you bye|that'?s all for now|nothing else)$/, () => ({ kind: 'goodbye' })],
   [/^(?:hi|hello|hey|hey there|hi there|hello there|good (?:morning|afternoon|evening)|what'?s up|howdy|yo|morning)$/, () => ({ kind: 'greeting' })],
 ];
 

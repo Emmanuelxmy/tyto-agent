@@ -1,18 +1,23 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { ai } from './ai/client';
-import { manageSubscription } from './billing/subscription';
-import { authStore, signOut } from './auth/google';
+import { manageSubscription, PAYWALL_ENABLED } from './billing/subscription';
+import { authStore, getAccountId, signOut } from './auth/google';
 import { Assistant } from './brain/assistant';
 import { Conversation } from './brain/conversation';
+import { secureDraftStore } from './brain/draftStore';
+import { securePendingSendStore } from './brain/pendingSend';
+import { SendSignal } from './brain/sendSignal';
 import { gmail } from './gmail/api';
-import { cachedContact, findContacts, knownNames, rememberContact } from './gmail/contacts';
+import { cachedContact, findContacts, knownNames, rememberContact, selfNameHints } from './gmail/contacts';
 import { resetOnboarded } from './lib/onboarding';
-import { KEYS, readKey, wipeAll, writeKey } from './lib/secure';
-import { remainingFrom } from './brain/references';
+import { deleteKey, KEYS, readKey, wipeAll, writeKey } from './lib/secure';
+import { spokenVersion } from './lib/version';
+import { releaseAudioSessionSoon } from './voice/audioSession';
 import { cues } from './voice/cues';
 import { listener } from './voice/listener';
 import { faster, loadVoiceSettings, nextVoice, slower } from './voice/settings';
-import { speaker, spokenLineStore, wordBeatStore } from './voice/speaker';
+import { speaker } from './voice/speaker';
+import { waitForVoiceOverSilence } from './voice/voiceover';
 
 // Wires the real Gmail, AI, voice and storage into the assistant and the
 // conversation loop. Tests build the same objects with fakes instead.
@@ -20,13 +25,18 @@ import { speaker, spokenLineStore, wordBeatStore } from './voice/speaker';
 let readInFull = false;
 readKey(KEYS.readInFull).then((v) => { readInFull = v === 'yes'; }).catch(() => {});
 
-// Which word of the current sentence group Tyto has reached, so "keep going"
-// resumes at the sentence that was cut off. Only listens to the speaker.
-let beatsAtLine = 0;
-spokenLineStore.subscribe(() => { beatsAtLine = wordBeatStore.get(); });
+// The only owner of send haptics. The spoken receipt comes from the same
+// accepted event, through the assistant's turn.
+export const sendSignal = new SendSignal({
+  begin: () => cues.sendBegin(),
+  pulse: () => cues.sendPulse(),
+  success: () => cues.success(),
+  attention: () => cues.attention(),
+  cancel: () => cues.sendCancel(),
+});
 
 function makeAssistant(): Assistant {
-  return new Assistant({
+  const next = new Assistant({
     mail: gmail,
     ai,
     contacts: {
@@ -44,11 +54,13 @@ function makeAssistant(): Assistant {
     },
     account: {
       canModify: () => authStore.get().canModify,
+      id: getAccountId,
       signOut: async () => {
         await signOut();
         resetSession();
       },
       manageSubscription,
+      subscriptionsOn: () => PAYWALL_ENABLED,
       deleteEverything: async () => {
         await signOut();
         await wipeAll();
@@ -58,19 +70,50 @@ function makeAssistant(): Assistant {
         resetSession();
       },
     },
+    pendingSend: securePendingSendStore,
+    drafts: secureDraftStore,
+    version: spokenVersion,
+    // A fresh scope per assistant: a late answer meant for a signed-out
+    // account can't reach the screen or the haptics.
+    onSendEvent: sendSignal.newScope(),
   });
+  // An unconfirmed send from an earlier run should show as soon as it's known.
+  next.loadPendingSend().then(() => conversation.refresh()).catch(() => {});
+  return next;
 }
 
 let assistant = makeAssistant();
-// Names from past emails, so the recognizer hears "Manu", not "mama".
+// Names from past emails and the signed-in address, so the recognizer hears
+// "Manu" or "Yansouni" instead of "mama" or "sony".
 let nameHints: string[] = [];
-const refreshNameHints = () => knownNames().then((n) => { nameHints = n; }).catch(() => {});
+const refreshNameHints = () =>
+  Promise.all([knownNames().catch(() => []), gmail.myAddress().catch(() => '')])
+    .then(([known, me]) => {
+      nameHints = Array.from(new Set([...selfNameHints(me), ...known])).slice(0, 50);
+    })
+    .catch(() => {});
 
 // A new account (or a wiped one) starts with a clean slate.
 export function resetSession(): void {
   gmail.forgetAccount();
   assistant = makeAssistant();
   nameHints = [];
+  conversation.refresh();
+}
+
+// Whose mail the assistant holds. Signing in again as the same person (an
+// expired sign-in) keeps an open draft; a different account must not inherit
+// the last one's draft, open email or remembered names.
+let currentAccount: Promise<string | null> = getAccountId().catch(() => null);
+export async function adoptAccount(): Promise<void> {
+  const before = await currentAccount;
+  const now = await getAccountId().catch(() => null);
+  currentAccount = Promise.resolve(now);
+  if (now === before) return;
+  // Also when the last account is unknown: the names could be anyone's, and
+  // they are looked up again when needed.
+  await deleteKey(KEYS.contacts);
+  resetSession();
 }
 
 const KEEP_AWAKE_TAG = 'tyto-conversation';
@@ -78,17 +121,25 @@ const KEEP_AWAKE_TAG = 'tyto-conversation';
 export const conversation = new Conversation({
   speaker,
   listener,
-  cues,
-  brain: {
-    opener: () => {
-      refreshNameHints();
-      return assistant.opener();
-    },
-    handle: (text) => assistant.handle(text),
-    onSilence: (n) => assistant.onSilence(n),
-    interrupted: () => assistant.interrupted(remainingFrom(spokenLineStore.get(), wordBeatStore.get() - beatsAtLine)),
-    hints: () => [...assistant.hints(), ...nameHints],
+  cues: {
+    ...cues,
+    beforeListen: () => waitForVoiceOverSilence(),
   },
+  brain: {
+    opener: (resumed) => {
+      refreshNameHints();
+      return assistant.opener(resumed);
+    },
+    advance: (wanted) => assistant.advance(wanted),
+    onPartial: (text) => assistant.onPartial(text),
+    handle: (text, meta) => assistant.handle(text, meta),
+    onSilence: (n) => assistant.onSilence(n),
+    hints: () => [...assistant.hints(), ...nameHints],
+    onSessionEnd: () => assistant.onSessionEnd(),
+    view: () => assistant.view(),
+    onCommand: () => sendSignal.acknowledge(),
+  },
+  releaseAudio: releaseAudioSessionSoon,
   // A blind user can go minutes without touching the screen mid-email;
   // auto-lock would kill the mic.
   keepAwake: {

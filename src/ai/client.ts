@@ -15,6 +15,16 @@ import type { Command } from '../brain/commands';
 
 const TIMEOUT_MS = 12000;
 
+// Server input ceilings (server/lib/tasks.ts). Callers check these instead of
+// silently truncating long dictation, drafts, or edit instructions.
+export const AI_LIMITS = {
+  dictation: 6000,
+  body: 6000,
+  instruction: 1500,
+  subject: 300,
+  interpretText: 1500,
+} as const;
+
 async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
   const token = await getIdentityToken();
   if (!token) return null;
@@ -41,8 +51,12 @@ async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
   }
 }
 
-const str = (v: unknown, max = 2000): string | undefined =>
-  typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined;
+const str = (v: unknown, max?: number): string | undefined => {
+  if (typeof v !== 'string') return undefined;
+  const trimmed = v.trim();
+  if (!trimmed) return undefined;
+  return max === undefined ? trimmed : trimmed.slice(0, max);
+};
 
 export interface Interpreted {
   command: Command;
@@ -65,7 +79,7 @@ export function toCommand(raw: RawInterpretation | null): Interpreted | null {
   // "him" is whoever is being discussed, which the phone knows and the AI doesn't.
   const pronoun = !!named && /^(?:him|her|them|he|she|they|it|that|this|that one|this one)$/i.test(named);
   const name = pronoun ? undefined : named;
-  const text = str(raw.text, 4000);
+  const text = str(raw.text);
   const say = str(raw.say, 400);
   switch (raw.kind) {
     case 'open':
@@ -87,11 +101,13 @@ export function toCommand(raw: RawInterpretation | null): Interpreted | null {
       return { command: { kind: 'unknown' }, say };
     case 'gist':
       return { command: { kind: 'gist', ...(name ? { sender: name } : {}) } };
+    case 'hold':
+      return { command: { kind: 'pause' } };
     case 'when': case 'need': case 'who':
       return { command: { kind: 'ask', aspect: raw.kind } };
     case 'read_in_full': case 'main_point_first':
       return { command: { kind: 'prefer', full: raw.kind === 'read_in_full' } };
-    case 'list_inbox': case 'meaning': case 'other': case 'read_all': case 'one_at_a_time': case 'hold': case 'resume_draft':
+    case 'list_inbox': case 'meaning': case 'other': case 'read_all': case 'one_at_a_time': case 'resume_draft':
     case 'check_inbox': case 'continue': case 'open_latest': case 'open_current': case 'next':
     case 'previous': case 'reread': case 'archive': case 'trash': case 'undo': case 'repeat':
     case 'help': case 'faster': case 'slower': case 'change_voice': case 'sign_out':
@@ -110,8 +126,10 @@ export function toCommand(raw: RawInterpretation | null): Interpreted | null {
 // `v: 2` tells the server this app knows the newer kinds and the `missing`
 // field. Older servers ignore it, and older apps keep getting the old answers.
 export async function interpret(text: string, asked: string, situation: string, recent: string[] = []): Promise<Interpreted | null> {
+  const clean = text.trim();
+  if (!clean || clean.length > AI_LIMITS.interpretText) return null;
   return toCommand(await call<RawInterpretation>({
-    task: 'interpret', v: 2, text, asked: asked.slice(0, 500), situation: situation.slice(0, 500),
+    task: 'interpret', v: 2, text: clean, asked: asked.slice(0, 500), situation: situation.slice(0, 500),
     recent: recent.slice(-3).map((s) => s.slice(0, 200)),
   }));
 }
@@ -121,10 +139,14 @@ export type ConfirmDecision =
   | { kind: 'revise'; instruction: string };
 
 export async function decideOnDraft(text: string, subject: string, body: string): Promise<ConfirmDecision | null> {
-  const raw = await call<{ kind: string; instruction: string | null }>({ task: 'confirm', text, subject, body: body.slice(0, 6000) });
+  const cleanText = text.trim();
+  if (!cleanText || cleanText.length > AI_LIMITS.interpretText || body.length > AI_LIMITS.body || subject.length > AI_LIMITS.subject) {
+    return null;
+  }
+  const raw = await call<{ kind: string; instruction: string | null }>({ task: 'confirm', text: cleanText, subject, body });
   if (!raw) return null;
   if (raw.kind === 'revise') {
-    const instruction = str(raw.instruction, 1500) ?? text;
+    const instruction = str(raw.instruction, AI_LIMITS.instruction) ?? cleanText;
     return { kind: 'revise', instruction };
   }
   if (['send', 'cancel', 'read_back', 'start_over', 'unclear'].includes(raw.kind)) {
@@ -143,20 +165,34 @@ export interface Draft {
 
 // A reply keeps the original's subject, so the server may leave it empty.
 function toDraft(raw: Draft | null, isReply: boolean): Draft | null {
-  const subject = str(raw?.subject, 300) ?? '';
+  const subject = str(raw?.subject, AI_LIMITS.subject) ?? '';
   // The server marks off the draft with triple quotes; the model may copy them.
-  const body = str(typeof raw?.body === 'string' ? raw.body.replace(/^\s*"""|"""\s*$/g, '') : undefined, 8000);
+  const body = str(typeof raw?.body === 'string' ? raw.body.replace(/^\s*"""|"""\s*$/g, '') : undefined);
   return body && (subject || isReply) ? { subject, body } : null;
 }
 
 export async function draftEmail(opts: { dictation: string; isReply: boolean }): Promise<Draft | null> {
-  return toDraft(await call<Draft>({ task: 'draft', dictation: opts.dictation.slice(0, 6000), isReply: opts.isReply }), opts.isReply);
+  const clean = opts.dictation.trim();
+  // Never silently truncate long dictation; let the composer preserve every word locally.
+  if (!clean || clean.length > AI_LIMITS.dictation) return null;
+  return toDraft(await call<Draft>({ task: 'draft', dictation: clean, isReply: opts.isReply }), opts.isReply);
 }
 
 // `said`: what they dictated and the changes they've asked for, in their words.
 export async function reviseEmail(draft: Draft, instruction: string, isReply: boolean, said: string[] = []): Promise<Draft | null> {
+  const cleanInstruction = instruction.trim();
+  // Never silently truncate long drafts or instructions.
+  if (
+    !cleanInstruction ||
+    cleanInstruction.length > AI_LIMITS.instruction ||
+    draft.body.length > AI_LIMITS.body ||
+    draft.subject.length > AI_LIMITS.subject
+  ) {
+    return null;
+  }
   const raw = await call<Draft>({
-    task: 'revise', v: 2, subject: draft.subject, body: draft.body.slice(0, 6000), instruction: instruction.slice(0, 1500), isReply,
+    task: 'revise', v: 2, subject: draft.subject, body: draft.body, instruction: cleanInstruction, isReply,
+    // Background only, so shortening it loses nothing from the draft.
     said: [...said.slice(0, 1), ...said.slice(1).slice(-5)].map((s) => s.slice(0, 1500)),
   });
   const missing = str(raw?.missing, 80)?.replace(/[.?!\s]+$/, '');

@@ -1,4 +1,4 @@
-import { bareAddress, buildMime, buildRawMessage, encodeHeaderValue, replySubject } from '../mime';
+import { bareAddress, buildMime, buildRawMessage, createSendIdentifiers, encodeHeaderValue, replySubject, stripAngleBrackets } from '../mime';
 
 function fromBase64Url(s: string): string {
   return Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('binary');
@@ -43,5 +43,23 @@ describe('mime', () => {
     expect(replySubject('Lunch')).toBe('Re: Lunch');
     expect(replySubject('RE: Lunch')).toBe('RE: Lunch');
     expect(replySubject('')).toBe('Re: (no subject)');
+  });
+
+  it('emits unique RFC 5322 Message-ID and X-Tyto-Send-Id headers for outgoing send correlation', () => {
+    const id1 = createSendIdentifiers(1_700_000_000_000);
+    const id2 = createSendIdentifiers(1_700_000_000_000);
+    expect(id1.clientMessageId).not.toBe(id2.clientMessageId);
+    expect(id1.sendAttemptId).not.toBe(id2.sendAttemptId);
+    expect(stripAngleBrackets(id1.clientMessageId)).not.toMatch(/[<>]/);
+
+    const mime = buildMime({
+      to: 'a@b.com',
+      subject: 'Hello',
+      body: 'World',
+      clientMessageId: id1.clientMessageId,
+      sendAttemptId: id1.sendAttemptId,
+    });
+    expect(mime).toContain(`Message-ID: ${id1.clientMessageId}\r\n`);
+    expect(mime).toContain(`X-Tyto-Send-Id: ${id1.sendAttemptId}\r\n`);
   });
 });

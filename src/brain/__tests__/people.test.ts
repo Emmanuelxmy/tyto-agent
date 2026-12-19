@@ -6,7 +6,11 @@ const tremblay = { name: 'Emmanuel Tremblay', email: 'et@mail.mcgill.ca', score:
 const people = { emmanuel: [roy, tremblay] };
 const talk = async (a: Assistant, ...lines: string[]) => {
   let say = '';
-  for (const l of lines) say = (await a.handle(l)).say;
+  for (const l of lines) {
+    const turn = await a.handle(l);
+    turn.onSpoken?.('done');
+    say = turn.say;
+  }
   return say;
 };
 

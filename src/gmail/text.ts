@@ -5,8 +5,9 @@
 
 export interface GmailPart {
   mimeType?: string;
+  filename?: string;
   headers?: { name: string; value: string }[];
-  body?: { data?: string; size?: number };
+  body?: { data?: string; size?: number; attachmentId?: string };
   parts?: GmailPart[];
 }
 
@@ -73,6 +74,24 @@ export function extractBody(payload: GmailPart | undefined): string {
     return /<\/?[a-z][\s\S]*?>/i.test(raw) ? htmlToText(raw) : raw;
   }
   return '';
+}
+
+// Collect readable names of attachments so Tyto can honestly announce when an
+// email includes files it cannot read aloud.
+export function extractAttachments(payload: GmailPart | undefined): string[] {
+  const names: string[] = [];
+  const walk = (part: GmailPart | undefined) => {
+    if (!part) return;
+    const filename = (part.filename ?? '').trim();
+    const disposition = part.headers?.find((h) => h.name.toLowerCase() === 'content-disposition')?.value ?? '';
+    const isAttachment = Boolean(filename) || /\battachment\b/i.test(disposition) || Boolean(part.body?.attachmentId);
+    if (isAttachment && !/^text\/(?:plain|html)$/i.test(part.mimeType ?? '')) {
+      names.push(filename || (part.mimeType ? part.mimeType.split('/')[1] || 'file' : 'file'));
+    }
+    for (const child of part.parts ?? []) walk(child);
+  };
+  walk(payload);
+  return names;
 }
 
 // ─── HTML → text ─────────────────────────────────────────────────────────────

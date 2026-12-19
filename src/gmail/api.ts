@@ -1,7 +1,7 @@
 import { expireSession, getAccessToken, RefreshError } from '../auth/google';
 import { fetchWithTimeout } from '../lib/timeout';
 import { buildRawMessage, OutgoingMessage } from './mime';
-import { Address, cleanBody, extractBody, GmailPart, parseAddress, parseAddressList } from './text';
+import { Address, cleanBody, extractAttachments, extractBody, GmailPart, parseAddress, parseAddressList } from './text';
 
 const BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
@@ -35,9 +35,10 @@ export interface MailMessage extends MailSummary {
   references: string;
   body: string;       // cleaned plain text (quotes + signature removed)
   bulk?: boolean;     // the headers say it's a mailing list or automated mail
+  attachments?: string[];
 }
 
-export type GmailErrorCode = 'signed_out' | 'auth' | 'permission' | 'rate' | 'server' | 'not_found' | 'bad_request' | 'network' | 'unknown';
+export type GmailErrorCode = 'signed_out' | 'auth' | 'permission' | 'rate' | 'server' | 'not_found' | 'bad_request' | 'network' | 'in_flight' | 'unknown';
 
 export class GmailError extends Error {
   constructor(readonly code: GmailErrorCode, readonly status: number, detail = '') {
@@ -61,6 +62,8 @@ export class GmailError extends Error {
         return "Gmail didn't accept that.";
       case 'network':
         return "I can't reach Gmail. Check your internet connection and try again.";
+      case 'in_flight':
+        return "I'm still sending your email. Please wait a moment.";
       default:
         return 'Something went wrong talking to Gmail. Try that again.';
     }
@@ -77,7 +80,12 @@ function codeFor(status: number, body: string): GmailErrorCode {
   return 'unknown';
 }
 
-async function request(path: string, init: RequestInit = {}, retried = false): Promise<any> {
+interface RequestOptions {
+  allowAuthRetry?: boolean;
+  requireJson?: boolean;
+}
+
+async function request(path: string, init: RequestInit = {}, retried = false, opts: RequestOptions = {}): Promise<any> {
   const token = await getAccessToken({ forceRefresh: retried }).catch((e) => {
     const status = e instanceof RefreshError ? e.status : 0;
     throw new GmailError(status ? 'server' : 'network', status, 'token refresh');
@@ -92,13 +100,24 @@ async function request(path: string, init: RequestInit = {}, retried = false): P
   } catch (e) {
     throw new GmailError('network', 0, e instanceof Error ? e.message : '');
   }
-  if (res.status === 401 && !retried) return request(path, init, true);
+  if (res.status === 401 && !retried && opts.allowAuthRetry !== false) return request(path, init, true, opts);
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     if (res.status === 401) await expireSession();
     throw new GmailError(codeFor(res.status, body), res.status, body.slice(0, 200));
   }
-  return res.status === 204 ? null : res.json().catch(() => null);
+  if (res.status === 204) {
+    if (opts.requireJson) throw new GmailError('network', 204, 'empty response');
+    return null;
+  }
+  if (opts.requireJson) {
+    try {
+      return await res.json();
+    } catch (e) {
+      throw new GmailError('network', res.status, e instanceof Error ? e.message : 'invalid response');
+    }
+  }
+  return res.json().catch(() => null);
 }
 
 // Run async work over a list with bounded concurrency — firing 50 parallel
@@ -134,7 +153,10 @@ function toSummary(msg: any): MailSummary {
 
 async function listRefs(query: string, max: number): Promise<{ refs: MessageRef[]; hasMore: boolean }> {
   const params = new URLSearchParams({ q: query, maxResults: String(max) });
-  const data = await request(`/messages?${params}`);
+  // An unreadable answer must be an error: treated as an empty list it would
+  // become "you're all caught up".
+  const data = await request(`/messages?${params}`, {}, false, { requireJson: true });
+  if (!data || typeof data !== 'object') throw new GmailError('network', 0, 'unreadable list');
   const seen = new Set<string>();
   const refs: MessageRef[] = [];
   // Several unread messages in one conversation should be one item in the list.
@@ -147,6 +169,7 @@ async function listRefs(query: string, max: number): Promise<{ refs: MessageRef[
 }
 
 let myAddressCache: string | null = null;
+let sendInFlight = false;
 
 export const gmail = {
   unread(max = 50) {
@@ -189,6 +212,7 @@ export const gmail = {
   async message(id: string): Promise<MailMessage> {
     const msg = await request(`/messages/${id}?format=full`);
     const headers: Header[] = msg.payload?.headers ?? [];
+    const attachments = extractAttachments(msg.payload as GmailPart);
     return {
       ...toSummary(msg),
       replyTo: parseAddress(header(headers, 'Reply-To')),
@@ -199,14 +223,31 @@ export const gmail = {
       bulk: !!header(headers, 'List-Unsubscribe') || !!header(headers, 'List-Id')
         || /^(?:bulk|list|junk)$/i.test(header(headers, 'Precedence'))
         || /^auto-(?:generated|replied)/i.test(header(headers, 'Auto-Submitted')),
+      ...(attachments.length ? { attachments } : {}),
     };
   },
 
   async send(msg: OutgoingMessage, threadId?: string): Promise<void> {
-    await request('/messages/send', {
-      method: 'POST',
-      body: JSON.stringify({ raw: buildRawMessage(msg), ...(threadId ? { threadId } : {}) }),
-    });
+    if (sendInFlight) {
+      throw new GmailError('in_flight', 0, 'send already in progress');
+    }
+    sendInFlight = true;
+    try {
+      const data = await request(
+        '/messages/send',
+        {
+          method: 'POST',
+          body: JSON.stringify({ raw: buildRawMessage(msg), ...(threadId ? { threadId } : {}) }),
+        },
+        false,
+        { allowAuthRetry: false, requireJson: true },
+      );
+      if (!data || typeof data.id !== 'string' || !data.id.trim()) {
+        throw new GmailError('network', 0, 'unconfirmed send response');
+      }
+    } finally {
+      sendInFlight = false;
+    }
   },
 
   async markRead(id: string): Promise<void> {

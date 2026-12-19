@@ -6,8 +6,11 @@ import { settleWithin } from '../lib/timeout';
 // via expo-iap. Both products live in one App Store subscription group, so a
 // subscriber can switch between them in Settings.
 //
-// On unless EXPO_PUBLIC_PAYWALL=off (an escape hatch that ships as an OTA
-// update). When anything about the store fails, Tyto stays usable: a blind
+// OFF for now: Tyto is free, with no paywall, no free-day countdown and no
+// contact with the App Store. Everything below is kept for later; to bring it
+// back, build with EXPO_PUBLIC_PAYWALL=on. Anything else, including nothing at
+// all, means free, so a missing setting can never lock someone out of their
+// email. When it is on and anything about the store fails, Tyto stays usable: a blind
 // user locked out of their email by a StoreKit hiccup is worse than a missed
 // payment.
 
@@ -17,7 +20,7 @@ export const PRODUCT_IDS: Record<Plan, string> = {
   monthly: 'com.emmanuelxmy.tyto.monthly',
 };
 const ALL_IDS = Object.values(PRODUCT_IDS);
-export const PAYWALL_ENABLED = process.env.EXPO_PUBLIC_PAYWALL !== 'off';
+export const PAYWALL_ENABLED = process.env.EXPO_PUBLIC_PAYWALL === 'on';
 
 // Everyone gets this many days of full use before the paywall, counted from
 // the first time they finish setup, so they hear what Tyto does with their
@@ -50,18 +53,23 @@ interface BillingState {
 export const billingStore = createStore<BillingState>({ status: PAYWALL_ENABLED ? 'unknown' : 'active', offers: {}, freeUntil: 0 });
 
 // Paywall only when there's no subscription and the free days are used up.
-export function needsPaywall(state: BillingState, now = Date.now()): boolean {
+export function needsPaywall(state: BillingState, now = Date.now(), enabled = PAYWALL_ENABLED): boolean {
+  if (!enabled) return false;
   if (state.status !== 'inactive') return false;
   return state.freeUntil > 0 && now >= state.freeUntil;
 }
 
 export async function loadFreePeriod(): Promise<void> {
+  if (!PAYWALL_ENABLED) return;
   const first = Number(await readKey(FIRST_USE_KEY));
   if (first > 0) billingStore.set((s) => ({ ...s, freeUntil: first + FREE_DAYS * DAY_MS }));
 }
 
 // Called when setup finishes; starts the free days the first time only.
 export async function startFreePeriod(now = Date.now()): Promise<void> {
+  // Not while Tyto is free, or people's free days would already be used up on
+  // the day the subscription comes back.
+  if (!PAYWALL_ENABLED) return;
   const first = Number(await readKey(FIRST_USE_KEY));
   const start = first > 0 ? first : now;
   if (!(first > 0)) await writeKey(FIRST_USE_KEY, String(start));

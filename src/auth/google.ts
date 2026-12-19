@@ -217,14 +217,28 @@ export async function getAccessToken(opts: { forceRefresh?: boolean } = {}): Pro
   }
 }
 
-function jwtExpiry(jwt: string): number {
+function jwtPayload(jwt: string): Record<string, unknown> | null {
   try {
     const payload = jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
     const json = JSON.parse(atob(payload + '='.repeat((4 - (payload.length % 4)) % 4)));
-    return typeof json.exp === 'number' ? json.exp * 1000 : 0;
+    return json && typeof json === 'object' ? (json as Record<string, unknown>) : null;
   } catch {
-    return 0;
+    return null;
   }
+}
+
+function jwtExpiry(jwt: string): number {
+  const json = jwtPayload(jwt);
+  return typeof json?.exp === 'number' ? json.exp * 1000 : 0;
+}
+
+// Opaque account identifier from the Google ID token (`sub`) for scoping local
+// safety records without storing email addresses or message content.
+export async function getAccountId(): Promise<string | null> {
+  const idToken = await readKey(KEYS.idToken);
+  if (!idToken) return null;
+  const sub = jwtPayload(idToken)?.sub;
+  return typeof sub === 'string' && sub.trim() ? sub.trim() : null;
 }
 
 // Identity for Tyto's own server. Google returns a fresh ID token alongside
@@ -259,5 +273,7 @@ export async function signOut(): Promise<void> {
       body: new URLSearchParams({ token }).toString(),
     }).catch(() => {});
   }
+  await deleteKey(KEYS.pendingSend);
+  await deleteKey(KEYS.draft);
   await expireSession();
 }

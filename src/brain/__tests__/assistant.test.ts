@@ -4,7 +4,10 @@ import { INBOX, makeDeps } from './fakes';
 
 async function say(a: Assistant, ...lines: string[]) {
   let last = { say: '' } as Awaited<ReturnType<Assistant['handle']>>;
-  for (const line of lines) last = await a.handle(line);
+  for (const line of lines) {
+    last = await a.handle(line);
+    last.onSpoken?.('done');
+  }
   return last;
 }
 
@@ -28,6 +31,9 @@ describe('reading email', () => {
     await a.handle('list my email');
     const first = await a.handle('yes');
     expect(first.say).toMatch(/^From Sarah Jones, 2 hours ago\. Subject: Coffee Thursday\?\. Want to grab coffee Thursday at 3\?/);
+    // Must not be marked read until playback finishes cleanly.
+    expect(mail.actions).not.toContain('read:a');
+    first.onSpoken?.('done');
     expect(mail.actions).toContain('read:a');
     const second = await a.handle('next');
     expect(second.say).toMatch(/^From Alex Lee, 5 hours ago\. Subject: Budget\. Approved\. Ship it\./);
@@ -49,17 +55,18 @@ describe('reading email', () => {
     expect((await a.handle('number 7')).say).toBe('There are only 3 in the list.');
   });
 
-  it('pages long lists five at a time', async () => {
+  it('stops after three emails in a long list and asks', async () => {
     const many = Array.from({ length: 12 }, (_, i) => ({ id: `m${i}`, from: `Person ${i} <p${i}@x.com>`, subject: `Subject ${i}`, body: 'x', minutesAgo: 10 + i }));
     const { deps } = makeDeps({ emails: many });
     const a = new Assistant(deps);
     const first = await a.handle('list my email');
     expect(first.say).toMatch(/^You have 12 unread emails\. 1, Person 0/);
-    expect(first.say).toMatch(/5, Person 4: Subject 4, 14 minutes ago\. Want me to read the first one\? Or say a number, or "more" for the next 5\.$/);
+    expect(first.say).toMatch(/3, Person 2: Subject 2, 12 minutes ago\. Want me to read the first one\? Or say a number, or "more" for the next 3\.$/);
     const second = await a.handle('more');
-    expect(second.say).toMatch(/^6, Person 5.*10, Person 9.*Say a number to hear one, or "more" for the next 2\.$/);
+    expect(second.say).toMatch(/^4, Person 3.*6, Person 5.*Say a number to hear one, or "more" for the next 3\.$/);
+    await a.handle('more');
     const third = await a.handle('more');
-    expect(third.say).toMatch(/^11, Person 10.*12, Person 11.*Say a number to hear one\.$/);
+    expect(third.say).toMatch(/^10, Person 9.*12, Person 11.*Say a number to hear one\.$/);
     expect((await a.handle('number 12')).say).toMatch(/^From Person 11/);
   });
 
@@ -123,10 +130,23 @@ describe('when a send fails', () => {
     const a = new Assistant(deps);
     await say(a, 'email sarah', 'hello');
     mail.failSendOnce(new GmailError('network', 0, 'sending'));
-    expect((await a.handle('send')).say).toBe(
-      "The connection dropped while I was sending, so I can't tell if it went out. I've kept your draft. Say \"send\" to send it again, or \"cancel\".",
+    const failed = await a.handle('send');
+    failed.onSpoken?.('done');
+    expect(failed.say).toBe(
+      'Connection dropped. I can\'t tell if that sent. Let\'s check Sent before trying again. I kept your draft. Say "check sent", "read it back", or "cancel".',
     );
-    expect((await a.handle('send')).say).toBe('Sent to Sarah Jones.');
+    expect((await a.handle('send')).say).toMatch(/duplicate/i);
+    expect(mail.sent).toHaveLength(0);
+    const review = await a.handle('read it back');
+    expect(review.say).toMatch(/duplicate/i);
+    expect(review.say).toContain('To Sarah Jones. Subject: Drafted subject. Polished: hello');
+    review.onSpoken?.('done');
+    // Plain "send" still refuses under duplicate risk; explicit "send anyway" is required.
+    expect((await a.handle('send')).say).toMatch(/duplicate/i);
+    expect(mail.sent).toHaveLength(0);
+    const reviewAgain = await a.handle('read it back');
+    reviewAgain.onSpoken?.('done');
+    expect((await a.handle('send anyway')).say).toBe('Sent to Sarah Jones.');
     expect(mail.sent).toHaveLength(1);
   });
 
@@ -138,7 +158,11 @@ describe('when a send fails', () => {
     const turn = await a.handle('send');
     expect(turn.then).toBe('end');
     expect(turn.say).toMatch(/lost access.*kept your draft/);
-    expect(a.opener().say).toMatch(/^You have a draft to Sarah Jones/);
+    const resumed = a.opener();
+    expect(resumed.say).toMatch(/^You have a draft to Sarah Jones/);
+    resumed.onSpoken?.('done');
+    expect((await a.handle('send')).say).toBe('Sent to Sarah Jones.');
+    expect(mail.sent).toHaveLength(1);
   });
 });
 
@@ -152,9 +176,14 @@ describe('writing email', () => {
     expect(draft).toEqual({ say: 'An email to Sarah Jones. What should it say?', listen: 'dictation' });
     const readback = await a.handle("um I'm running late");
     expect(readback.say).toBe("To Sarah Jones. Subject: Drafted subject. Polished: um I'm running late Send it, change it, or cancel?");
-    // "send it tomorrow" is not "send".
+    readback.onSpoken?.('done');
+    // "send it tomorrow" is not "send" and makes the prior readback stale.
     await a.handle('send it tomorrow');
     expect(mail.sent).toHaveLength(0);
+    expect((await a.handle('send')).say).toMatch(/read the current draft back/i);
+    expect(mail.sent).toHaveLength(0);
+    const fresh = await a.handle('read it back');
+    fresh.onSpoken?.('done');
     expect((await a.handle('send')).say).toBe('Sent to Sarah Jones.');
     expect(mail.sent[0].msg).toMatchObject({ to: 'sarah@example.com', subject: 'Drafted subject', body: "Polished: um I'm running late" });
   });
@@ -204,10 +233,14 @@ describe('writing email', () => {
     await say(a, 'email sarah', 'running late');
     const revised = await a.handle('can you make it shorter');
     expect(revised.say).toMatch(/^Okay, here's the new version\. To Sarah Jones\. .*\[make it shorter\] Send it, change it, or cancel\?$/);
-    // The fake AI says "send" to anything, but there's no affirmative word here.
-    expect((await a.handle('the thing about lunch')).say).toMatch(/Just to be sure/);
+    revised.onSpoken?.('done');
+    // The fake AI says "send" to everything, but AI can never authorize a send.
+    expect((await a.handle('the thing about lunch')).say).toMatch(/didn't send it/i);
+    expect((await a.handle('yep go ahead')).say).toMatch(/didn't send it/i);
     expect(mail.sent).toHaveLength(0);
-    await a.handle('yep go ahead');
+    const fresh = await a.handle('read it back');
+    fresh.onSpoken?.('done');
+    expect((await a.handle('send it')).say).toBe('Sent to Sarah Jones.');
     expect(mail.sent).toHaveLength(1);
   });
 
@@ -215,8 +248,10 @@ describe('writing email', () => {
     const { deps, mail } = makeDeps({ people: { sarah: [sarah] } });
     const a = new Assistant(deps);
     await say(a, 'email sarah', 'running late');
-    mail.failSendOnce();
-    expect((await a.handle('send')).say).toMatch(/Your draft is safe\. Say "send" to try again/);
+    mail.failSendOnce(new GmailError('rate', 429));
+    expect((await a.handle('send')).say).toMatch(/Your draft is safe\. Say "read it back"/);
+    expect(mail.sent).toHaveLength(0);
+    await say(a, 'read it back');
     expect((await a.handle('send')).say).toBe('Sent to Sarah Jones.');
     expect(mail.sent).toHaveLength(1);
   });
@@ -235,7 +270,7 @@ describe('writing email', () => {
     const a = new Assistant(deps);
     await say(a, 'email sarah', 'running late', 'make it shorter');
     mail.failSendOnce();
-    expect((await a.handle('send')).say).toContain('Your draft is safe');
+    expect((await a.handle('send')).say).toContain('I kept your draft');
     expect((await a.handle('go back')).say).toContain('Polished: running late ');
     expect(mail.sent).toHaveLength(0);
   });
@@ -245,20 +280,24 @@ describe('writing email', () => {
     const { deps, mail } = makeDeps({ emails });
     const a = new Assistant(deps);
     await say(a, 'check my email', 'yes');
-    expect((await a.handle('reply')).say).toBe('Replying to Sarah. What would you like to say?');
-    expect((await a.handle('sounds great')).say).toBe('Your reply to Sarah says: Polished: sounds great Send it, change it, or cancel?');
+    expect((await a.handle('reply')).say).toBe('Replying to Sarah. Replies go to a different address, sarah dot personal at example dot com. What would you like to say?');
+    const readback = await a.handle('sounds great');
+    expect(readback.say).toBe('Your reply to Sarah. Replies go to a different address, sarah dot personal at example dot com. Subject: Re: Coffee Thursday?. Polished: sounds great Send it, change it, or cancel?');
+    readback.onSpoken?.('done');
     await a.handle('send');
-    expect(mail.sent[0]).toEqual({
+    expect(mail.sent[0]).toMatchObject({
       msg: { to: 'sarah.personal@example.com', subject: 'Re: Coffee Thursday?', body: 'Polished: sounds great', inReplyTo: '<a@mail.example.com>', references: '' },
       threadId: 't-a',
     });
+    expect(mail.sent[0].msg.clientMessageId).toMatch(/^<tyto-.+@tyto\.app>$/);
+    expect(mail.sent[0].msg.sendAttemptId).toMatch(/^tyto-/);
   });
 
   it('replies with the message in one go', async () => {
     const { deps } = makeDeps({ emails: INBOX });
     const a = new Assistant(deps);
     await say(a, 'number one');
-    expect((await a.handle('reply saying yes thursday works')).say).toBe('Your reply to Sarah Jones says: Polished: yes thursday works Send it, change it, or cancel?');
+    expect((await a.handle('reply saying yes thursday works')).say).toBe('Your reply to Sarah Jones. Subject: Re: Coffee Thursday?. Polished: yes thursday works Send it, change it, or cancel?');
   });
 
   it('routes free-form requests through the AI', async () => {

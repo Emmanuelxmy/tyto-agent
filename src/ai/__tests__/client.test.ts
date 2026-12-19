@@ -1,5 +1,5 @@
 jest.mock('../../auth/google', () => ({ getIdentityToken: async () => 'token' }));
-import { draftEmail, interpret, reviseEmail, toCommand } from '../client';
+import { AI_LIMITS, decideOnDraft, draftEmail, interpret, reviseEmail, toCommand } from '../client';
 
 const answer = (result: unknown) => {
   global.fetch = jest.fn(async () => new Response(JSON.stringify({ ok: true, result }), { status: 200 })) as any;
@@ -27,6 +27,19 @@ describe('edited drafts from the server', () => {
     expect(await reviseEmail({ subject: 'Noon', body: 'x' }, 'monday', false)).toEqual({ subject: 'Noon', body: 'See you Monday.' });
     answer({ subject: 'Noon', body: 'She said "see you Monday."' });
     expect((await reviseEmail({ subject: 'Noon', body: 'x' }, 'monday', false))?.body).toBe('She said "see you Monday."');
+  });
+
+  it('never silently truncates long dictation, drafts, or instructions exceeding server limits', async () => {
+    const fetchSpy = jest.fn();
+    global.fetch = fetchSpy as any;
+
+    const tooLong = 'a'.repeat(AI_LIMITS.dictation + 50);
+    expect(await draftEmail({ dictation: tooLong, isReply: false })).toBeNull();
+    expect(await reviseEmail({ subject: 'Hi', body: tooLong }, 'fix grammar', false)).toBeNull();
+    expect(await reviseEmail({ subject: 'Hi', body: 'ok' }, 'x'.repeat(AI_LIMITS.instruction + 10), false)).toBeNull();
+    expect(await decideOnDraft('hello', 'Hi', tooLong)).toBeNull();
+    expect(await interpret('x'.repeat(AI_LIMITS.interpretText + 10), '', '')).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 

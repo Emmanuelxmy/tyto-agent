@@ -18,20 +18,14 @@ TestFlight link's tester limit below what's left.
 3. Fill in Test Information: support email TytoApp@proton.me, the privacy policy link, the review notes below.
 4. Turn on the public link and set a tester limit.
 
-Purchases in TestFlight are free. Say so in the post, or people will worry about being charged.
-
 ## 2. App Store
 
-**Subscriptions.** `com.emmanuelxmy.tyto.annual` and `com.emmanuelxmy.tyto.monthly`
-must be in one group, with a price, a name, a description and a review
-screenshot, and be submitted together with the app version. The Paid Apps
-agreement, tax and bank details must be active.
-
-**Free days.** The app gives 3 free days itself. If you also set up a free trial
-in App Store Connect, people get both, and the subscription screen says so.
+**Free.** Price the app at zero and do not attach the subscriptions to this
+version: the app never shows them, and Apple rejects purchases its reviewers can't
+find. Answer "no" to in-app purchases in the listing.
 
 **Screenshots** (6.9-inch iPhone). Start; "You have 3 unread emails"; a reply
-being read back; the subscription screen. Use the demo account, never real mail.
+being read back. Use the demo account, never real mail.
 
 **Name:** Tyto: Email by Voice
 **Subtitle:** Gmail for blind and low vision
@@ -54,8 +48,8 @@ being read back; the subscription screen. Use the demo account, never real mail.
 > it stays there. Only your own spoken words go to an AI service, to understand
 > what you asked and tidy up what you dictate.
 >
-> The first 3 days are free. After that, Tyto needs a yearly or monthly
-> subscription, which renews automatically until you cancel in Settings.
+> Tyto waits for you after every email. Say "pause", and it stops talking and
+> listening until you're ready.
 >
 > Tyto works with Gmail accounts, in English. It is not made by or affiliated with Google.
 >
@@ -68,8 +62,8 @@ being read back; the subscription screen. Use the demo account, never real mail.
 > "check my email", "yes", "reply", then a sentence, then "send".
 > Sign in with the demo Gmail account supplied. If Google shows "hasn't verified
 > this app", choose Advanced, then Go to Tyto, and tick every checkbox.
-> The subscription screen appears 3 days after first setup. To see it sooner, set
-> the iPhone's date 4 days ahead and reopen the app. A recording is attached.
+> Press and hold the screen to pause; tap to carry on. The app is free and has no
+> purchases. A recording is attached.
 
 **Demo Gmail account.** Make a new one just for this, with no personal mail. Put in
 about five emails, including one in Promotions. Google may ask a reviewer in

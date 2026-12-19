@@ -14,6 +14,26 @@ export interface OutgoingMessage {
   inReplyTo?: string;
   // The original's References header; the reply appends inReplyTo to it.
   references?: string;
+  // Unique outgoing RFC 5322 Message-ID for exact Sent-folder correlation.
+  clientMessageId?: string;
+  // Unique per-attempt opaque correlation ID (X-Tyto-Send-Id).
+  sendAttemptId?: string;
+}
+
+let sendIdSeq = 0;
+
+export function createSendIdentifiers(now = Date.now()): { sendAttemptId: string; clientMessageId: string } {
+  sendIdSeq += 1;
+  const rand = Math.random().toString(36).slice(2, 10);
+  const sendAttemptId = `tyto-${now.toString(36)}-${sendIdSeq.toString(36)}-${rand}`;
+  return {
+    sendAttemptId,
+    clientMessageId: `<${sendAttemptId}@tyto.app>`,
+  };
+}
+
+export function stripAngleBrackets(id: string): string {
+  return id.trim().replace(/^<+|>+$/g, '');
 }
 
 export function utf8ToBase64(s: string): string {
@@ -48,6 +68,17 @@ export function buildMime(msg: OutgoingMessage): string {
     'Content-Type: text/plain; charset="UTF-8"',
     'Content-Transfer-Encoding: base64',
   ];
+  const clientMessageId = sanitizeHeader(msg.clientMessageId ?? '');
+  if (clientMessageId) {
+    const formatted = clientMessageId.startsWith('<') && clientMessageId.endsWith('>')
+      ? clientMessageId
+      : `<${stripAngleBrackets(clientMessageId)}>`;
+    headers.push(`Message-ID: ${formatted}`);
+  }
+  const sendAttemptId = sanitizeHeader(msg.sendAttemptId ?? '');
+  if (sendAttemptId) {
+    headers.push(`X-Tyto-Send-Id: ${sendAttemptId}`);
+  }
   const inReplyTo = sanitizeHeader(msg.inReplyTo ?? '');
   if (inReplyTo) {
     const refs = sanitizeHeader(msg.references ?? '');

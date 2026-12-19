@@ -43,15 +43,3 @@ export function pick(options: MailSummary[], said: string, strict = false): numb
   if (strict && best * 2 < asked.length) return -1;
   return best > 0 && scores.filter((s) => s === best).length === 1 ? scores.indexOf(best) : -1;
 }
-
-// What's left to say from the sentence being spoken when they tapped. `spoken`
-// is how many words of `chunk` had started; 0 if unknown.
-export function remainingFrom(chunk: string, spoken: number): string {
-  const sentences = chunk.match(/[^.!?…]+(?:[.!?…]+["'”)\]]*\s*|$)/g) ?? [chunk];
-  let count = 0;
-  for (let i = 0; i < sentences.length; i++) {
-    count += sentences[i].trim().split(/\s+/).length;
-    if (spoken <= count) return sentences.slice(i).join('').trim();
-  }
-  return chunk.trim();
-}

@@ -13,6 +13,8 @@ export const KEYS = {
   voiceId: 'tyto_voice_id',
   contacts: 'tyto_contact_cache_v1',
   readInFull: 'tyto_read_in_full',
+  pendingSend: 'tyto_pending_send_v1',
+  draft: 'tyto_draft_v1',
 } as const;
 
 // Keys older builds wrote that "delete my data" must also remove.

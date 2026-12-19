@@ -8,9 +8,9 @@
       "port": 8081
     },
     {
-      "name": "Tyto demo (no paywall)",
+      "name": "Tyto with the paywall on",
       "runtimeExecutable": "env",
-      "runtimeArgs": ["EXPO_PUBLIC_PAYWALL=off", "npx", "expo", "start", "--dev-client", "--clear"],
+      "runtimeArgs": ["EXPO_PUBLIC_PAYWALL=on", "npx", "expo", "start", "--dev-client", "--clear"],
       "port": 8081
     },
     {

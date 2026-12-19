@@ -1,5 +1,5 @@
 import { createStore } from '../lib/store';
-import { RECOGNITION_SESSION } from './audioSession';
+import { noteAudioUse, RECOGNITION_SESSION } from './audioSession';
 import { deviceLocale } from './settings';
 
 // Native module; absent in Expo Go and in Jest. Required lazily so the
@@ -9,22 +9,27 @@ try {
   native = require('expo-speech-recognition').ExpoSpeechRecognitionModule;
 } catch {}
 
-export type ListenMode = 'command' | 'dictation';
+// 'decision' is a command given after hearing an email or a list: same short
+// pause ends it, but there is time to think before the first word.
+export type ListenMode = 'command' | 'decision' | 'dictation';
 
 export type ListenResult =
-  | { kind: 'heard'; text: string }
+  | { kind: 'heard'; text: string; sessionId?: number; startedAt?: number; heardAt?: number; stale?: boolean }
   | { kind: 'silence' }
-  | { kind: 'cancelled' }
-  | { kind: 'error'; reason: 'permission' | 'network' | 'unavailable' | 'other' };
+  // `interrupted`: iOS took the microphone (a call, Siri). `text` is what was
+  // heard up to then; it is never acted on, only kept.
+  | { kind: 'cancelled'; interrupted?: boolean; text?: string }
+  | { kind: 'error'; reason: 'permission' | 'network' | 'unavailable' | 'audio_route' | 'other' };
 
 // How long a pause ends the turn. Commands are short, so a brief pause means
 // "done". Dictating an email involves thinking mid-sentence, so it waits longer.
-const PAUSE_MS: Record<ListenMode, number> = { command: 1100, dictation: 2400 };
+const PAUSE_MS: Record<ListenMode, number> = { command: 1100, decision: 1100, dictation: 2400 };
 // How long to wait for the first word before giving up.
-const NO_SPEECH_MS: Record<ListenMode, number> = { command: 7000, dictation: 10000 };
-const MAX_MS: Record<ListenMode, number> = { command: 20000, dictation: 120000 };
+const NO_SPEECH_MS: Record<ListenMode, number> = { command: 7000, decision: 20000, dictation: 10000 };
+const MAX_MS: Record<ListenMode, number> = { command: 20000, decision: 40000, dictation: 120000 };
 
 interface Session {
+  id: number;
   mode: ListenMode;
   resolve: (r: ListenResult) => void;
   committed: string;  // finalized segments (see onResult)
@@ -32,9 +37,11 @@ interface Session {
   startedAt: number;
   lastChangeAt: number;
   intent: 'listening' | 'finishing' | 'cancelling';
-  // Set by the native 'start' event. A late 'aborted'/'end' from the previous
-  // recognition can arrive after a new one begins; those are ignored.
+  // Set by the native 'start' event. A late 'result'/'aborted'/'end' from the
+  // previous recognition can arrive after a new one begins; those are ignored.
   nativeStarted: boolean;
+  // Told once, when the recognizer reports it is hearing.
+  onReady?: () => void;
   watchdog: ReturnType<typeof setInterval>;
   fallback?: ReturnType<typeof setTimeout>;
 }
@@ -46,28 +53,34 @@ function join(a: string, b: string): string {
   return [a, b].map((s) => s.trim()).filter(Boolean).join(' ');
 }
 
-class Listener {
+export class Listener {
   private session: Session | null = null;
+  private nextSessionId = 0;
 
-  constructor() {
-    if (!native?.addListener) return;
-    native.addListener('start', () => {
-      if (this.session) this.session.nativeStarted = true;
+  constructor(private readonly nativeMod: any = native) {
+    if (!this.nativeMod?.addListener) return;
+    this.nativeMod.addListener('start', () => {
+      const s = this.session;
+      if (!s) return;
+      s.nativeStarted = true;
+      const ready = s.onReady;
+      s.onReady = undefined;
+      try { ready?.(); } catch {}
     });
-    native.addListener('result', (e: any) => this.onResult(e));
-    native.addListener('error', (e: any) => this.onError(e));
-    native.addListener('end', () => this.onEnd());
-    native.addListener('volumechange', (e: any) => {
+    this.nativeMod.addListener('result', (e: any) => this.onResult(e));
+    this.nativeMod.addListener('error', (e: any) => this.onError(e));
+    this.nativeMod.addListener('end', () => this.onEnd());
+    this.nativeMod.addListener('volumechange', (e: any) => {
       // The native value runs from -2 (silence) to 10; room noise sits
       // around 0–1 and speech around 4–8, so map 1→0 and 7→1.
       const db = typeof e?.value === 'number' ? e.value : 0;
-      if (this.session) micLevelStore.set(Math.max(0, Math.min(1, (db - 1) / 6)));
+      if (this.session?.nativeStarted) micLevelStore.set(Math.max(0, Math.min(1, (db - 1) / 6)));
     });
   }
 
   available(): boolean {
     try {
-      return !!native?.isRecognitionAvailable?.();
+      return !!this.nativeMod?.isRecognitionAvailable?.();
     } catch {
       return false;
     }
@@ -75,7 +88,7 @@ class Listener {
 
   async hasPermission(): Promise<boolean> {
     try {
-      return !!(await native?.getPermissionsAsync?.())?.granted;
+      return !!(await this.nativeMod?.getPermissionsAsync?.())?.granted;
     } catch {
       return false;
     }
@@ -83,18 +96,19 @@ class Listener {
 
   async requestPermission(): Promise<boolean> {
     try {
-      return !!(await native?.requestPermissionsAsync?.())?.granted;
+      return !!(await this.nativeMod?.requestPermissionsAsync?.())?.granted;
     } catch {
       return false;
     }
   }
 
-  listen(mode: ListenMode, hints: string[] = []): Promise<ListenResult> {
+  listen(mode: ListenMode, hints: string[] = [], onReady?: () => void): Promise<ListenResult> {
     this.cancel();
-    if (!native) return Promise.resolve({ kind: 'error', reason: 'unavailable' });
+    if (!this.nativeMod) return Promise.resolve({ kind: 'error', reason: 'unavailable' });
     return new Promise((resolve) => {
       const now = Date.now();
       const session: Session = {
+        id: ++this.nextSessionId,
         mode,
         resolve,
         committed: '',
@@ -103,12 +117,14 @@ class Listener {
         lastChangeAt: now,
         intent: 'listening',
         nativeStarted: false,
+        onReady,
         watchdog: setInterval(() => this.tick(), 150),
       };
       this.session = session;
+      noteAudioUse();
       micLevelStore.set(0);
       try {
-        native.start({
+        this.nativeMod.start({
           lang: deviceLocale(),
           interimResults: true,
           // Continuous mode never stops on its own; our pause detection
@@ -134,12 +150,18 @@ class Listener {
     this.stopNative(s, 'finishing');
   }
 
+  // Words heard so far in the open turn, so a pause can keep a half-dictated
+  // message.
+  partial(): string {
+    return this.session ? this.text(this.session).trim() : '';
+  }
+
   // Throw the turn away (app backgrounded, conversation ended).
   cancel(): void {
     const s = this.session;
     if (!s) return;
     s.intent = 'cancelling';
-    try { native?.abort?.(); } catch {}
+    try { this.nativeMod?.abort?.(); } catch {}
     this.settle({ kind: 'cancelled' });
   }
 
@@ -149,7 +171,9 @@ class Listener {
 
   private onResult(e: any) {
     const s = this.session;
-    if (!s) return;
+    // Ignore late recognition results from a previous session before the new
+    // native session has actually started, or once cancelled.
+    if (!s || !s.nativeStarted || s.intent === 'cancelling') return;
     const text = String(e?.results?.[0]?.transcript ?? '').trim();
     // On iOS 18+ a continuous session reports one "final" result per pause,
     // and the next segment starts fresh — so finals are banked and interim
@@ -157,6 +181,7 @@ class Listener {
     // send one growing transcript and a single final at the end; the same
     // bookkeeping covers both.
     if (e?.isFinal) {
+      if (!text) return;
       s.committed = join(s.committed, text);
       s.current = '';
     } else {
@@ -170,10 +195,11 @@ class Listener {
     const s = this.session;
     if (!s) return;
     const code: string = e?.error ?? '';
-    if (code === 'aborted' && !s.nativeStarted) return;
+    if (!s.nativeStarted && (code === 'aborted' || code === 'no-speech' || code === 'speech-timeout')) return;
     if (code === 'aborted' && s.intent === 'cancelling') return this.settle({ kind: 'cancelled' });
-    if (code === 'interrupted') return this.settle({ kind: 'cancelled' });
+    if (code === 'interrupted') return this.settle({ kind: 'cancelled', interrupted: true, text: this.text(s).trim() });
     if (this.text(s)) return this.settleWithText(s);
+    if (code === 'audio-capture') return this.settle({ kind: 'error', reason: 'audio_route' });
     if (code === 'no-speech' || code === 'speech-timeout' || code === 'aborted') return this.settle({ kind: 'silence' });
     if (code === 'not-allowed') return this.settle({ kind: 'error', reason: 'permission' });
     if (code === 'network') return this.settle({ kind: 'error', reason: 'network' });
@@ -202,14 +228,18 @@ class Listener {
   // If they never arrive, settle with what we already have.
   private stopNative(s: Session, intent: Session['intent']) {
     s.intent = intent;
-    try { native?.stop?.(); } catch {}
+    try { this.nativeMod?.stop?.(); } catch {}
     s.fallback = setTimeout(() => this.settleWithText(s), 1500);
   }
 
   private settleWithText(s: Session) {
     if (this.session !== s) return;
     const said = this.text(s).trim();
-    this.settle(said ? { kind: 'heard', text: said } : { kind: 'silence' });
+    this.settle(
+      said
+        ? { kind: 'heard', text: said, sessionId: s.id, startedAt: s.startedAt, heardAt: Date.now() }
+        : { kind: 'silence' },
+    );
   }
 
   private settle(result: ListenResult) {
@@ -221,7 +251,7 @@ class Listener {
     micLevelStore.set(0);
     // Make sure the recognizer is really off before Tyto speaks again.
     if (result.kind !== 'cancelled') {
-      try { native?.abort?.(); } catch {}
+      try { this.nativeMod?.abort?.(); } catch {}
     }
     s.resolve(result);
   }

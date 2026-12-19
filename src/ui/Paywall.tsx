@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   billingStore, initBilling, paywallSpeech, Plan, PRIVACY_URL, purchase, restore, TERMS_URL, useBilling, yearlySavings,
 } from '../billing/subscription';
 import { cues } from '../voice/cues';
 import { speaker } from '../voice/speaker';
+import { focusForVoiceOver, letVoiceOverFinish } from '../voice/voiceover';
 import Dust from './Dust';
 import { colors } from './theme';
 
@@ -16,14 +17,29 @@ export default function Paywall() {
   const { offers } = useBilling();
   const [busy, setBusy] = useState(false);
   const spoken = useRef('');
+  const primaryRef = useRef<View>(null);
 
   useEffect(() => {
     const line = paywallSpeech(offers);
     if (spoken.current === line) return;
     spoken.current = line;
-    speaker.speak(line).catch(() => {});
+    let cancelled = false;
+    focusForVoiceOver(primaryRef);
+    letVoiceOverFinish({ spokenLabel: line.slice(0, 80) }).then(() => {
+      if (!cancelled && AppState.currentState === 'active') speaker.speak(line).catch(() => {});
+    });
+    return () => { cancelled = true; };
   }, [offers]);
-  useEffect(() => () => speaker.stop(), []);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s !== 'active') speaker.stop();
+      else focusForVoiceOver(primaryRef);
+    });
+    return () => {
+      sub.remove();
+      speaker.stop();
+    };
+  }, []);
 
   const say = (text: string) => speaker.speak(text).catch(() => {});
 
@@ -72,7 +88,17 @@ export default function Paywall() {
   return (
     <View style={styles.root}>
       <Dust phase={busy ? 'thinking' : 'idle'} horizon={0.22} />
-      <Pressable style={styles.primary} onPress={() => buy(primaryPlan)} disabled={busy} accessible accessibilityRole="button" accessibilityLabel={primaryLabel}>
+      <Pressable
+        ref={primaryRef}
+        style={styles.primary}
+        onPress={() => buy(primaryPlan)}
+        disabled={busy}
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={primaryLabel}
+        accessibilityHint="Double-tap to subscribe"
+        accessibilityState={{ disabled: busy, busy }}
+      >
         <View style={styles.text} accessible={false}>
           {primary ? (
             <>
@@ -96,6 +122,8 @@ export default function Paywall() {
           accessible
           accessibilityRole="button"
           accessibilityLabel={`Monthly, ${monthly.price} a month${trial ? `, first ${trial} free` : ''}`}
+          accessibilityHint="Double-tap to subscribe monthly"
+          accessibilityState={{ disabled: busy, busy }}
         >
           <Text style={styles.secondaryTitle}>Or {monthly.price} / month</Text>
           <Text style={styles.hint}>Tap here for monthly</Text>
@@ -103,13 +131,33 @@ export default function Paywall() {
       )}
 
       <View style={styles.links}>
-        <Pressable onPress={onRestore} disabled={busy} accessibilityRole="button" hitSlop={12}>
+        <Pressable
+          onPress={onRestore}
+          disabled={busy}
+          accessibilityRole="button"
+          accessibilityLabel="Restore purchases"
+          accessibilityHint="Double-tap to restore an existing Apple subscription"
+          accessibilityState={{ disabled: busy, busy }}
+          hitSlop={12}
+        >
           <Text style={styles.link}>Restore purchases</Text>
         </Pressable>
-        <Pressable onPress={() => Linking.openURL(TERMS_URL)} accessibilityRole="link" hitSlop={12}>
+        <Pressable
+          onPress={() => Linking.openURL(TERMS_URL)}
+          accessibilityRole="link"
+          accessibilityLabel="Terms of use"
+          accessibilityHint="Opens in Safari"
+          hitSlop={12}
+        >
           <Text style={styles.link}>Terms of use</Text>
         </Pressable>
-        <Pressable onPress={() => Linking.openURL(PRIVACY_URL)} accessibilityRole="link" hitSlop={12}>
+        <Pressable
+          onPress={() => Linking.openURL(PRIVACY_URL)}
+          accessibilityRole="link"
+          accessibilityLabel="Privacy policy"
+          accessibilityHint="Opens in Safari"
+          hitSlop={12}
+        >
           <Text style={styles.link}>Privacy policy</Text>
         </Pressable>
       </View>

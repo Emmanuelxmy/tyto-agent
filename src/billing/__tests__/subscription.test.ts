@@ -56,12 +56,12 @@ describe('subscription wording', () => {
 describe('free days', () => {
   const now = 1_000_000;
   it('shows the paywall only after the free days, and never to subscribers', () => {
-    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: now + 1 }, now)).toBe(false);
-    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: now }, now)).toBe(true);
-    expect(needsPaywall({ status: 'active', offers: {}, freeUntil: now - 1 }, now)).toBe(false);
-    expect(needsPaywall({ status: 'unknown', offers: {}, freeUntil: now - 1 }, now)).toBe(false);
+    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: now + 1 }, now, true)).toBe(false);
+    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: now }, now, true)).toBe(true);
+    expect(needsPaywall({ status: 'active', offers: {}, freeUntil: now - 1 }, now, true)).toBe(false);
+    expect(needsPaywall({ status: 'unknown', offers: {}, freeUntil: now - 1 }, now, true)).toBe(false);
   });
   it('never shows it before setup has started the free days', () => {
-    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: 0 }, now)).toBe(false);
+    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: 0 }, now, true)).toBe(false);
   });
 });

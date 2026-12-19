@@ -4,7 +4,11 @@ import { splitSentences } from '../gmail/text';
 import { enterPlaybackSession } from './audioSession';
 import { voiceIsInstalled, voiceStore } from './settings';
 
-export type SpeakOutcome = 'done' | 'stopped';
+// Distinct playback outcomes so sensitive actions (send authorization, marking
+// mail read) ONLY accept verified 'done' completion — never silence-inferred
+// 'uncertain', 'stopped', 'cancelled', 'timeout', or 'failed'.
+// 'interrupted': iOS froze the voice mid-sentence (a call, Siri, an alarm).
+export type SpeakOutcome = 'done' | 'stopped' | 'cancelled' | 'timeout' | 'uncertain' | 'failed' | 'interrupted';
 
 // The sentence currently being spoken, for the on-screen caption.
 export const spokenLineStore = createStore('');
@@ -20,40 +24,66 @@ function estimateMs(text: string, rate: number): number {
   return (words / (2.6 * Math.max(0.5, rate))) * 1000;
 }
 
+// Once words are arriving they keep arriving; a gap this long while iOS still
+// claims to be speaking means the system has paused it. Longer than it takes to
+// say one very long number or web address.
+const STALL_MS = 8000;
+
+const countWords = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Text-to-speech that always finishes. iOS sometimes drops the "done"
-// callback (and an uninstalled voice makes it fail silently), which used to
-// leave Tyto frozen mid-conversation. Every utterance here resolves: on the
-// callback, when polling sees the synthesizer has gone quiet, or on a
-// generous timeout. Long text is spoken a few sentences at a time so stopping
-// is instant and a single lost callback can't stall a whole email.
-class Speaker {
+// Text-to-speech that always settles, while strictly distinguishing verified
+// completion ('done') from interruption ('stopped'), cancellation ('cancelled'),
+// timeout ('timeout'), silence-after-start ('uncertain'), and failure ('failed').
+// Silence after speech begins never upgrades to 'done': iOS can drop or
+// interrupt audio mid-utterance (phone call, Bluetooth switch, VoiceOver).
+export class Speaker {
   private generation = 0;
   private settleCurrent: ((o: SpeakOutcome) => void) | null = null;
+  private doneWords = 0;  // in the chunks already finished
+  private chunkWords = 0; // in the chunk being spoken
+
+  // Words of the latest text iOS has finished saying, so a paused email can
+  // pick up at the same sentence.
+  wordsSpoken(): number {
+    return this.doneWords + this.chunkWords;
+  }
 
   async speak(text: string): Promise<SpeakOutcome> {
-    this.interrupt();
+    this.interrupt('cancelled');
     const gen = ++this.generation;
+    this.doneWords = 0;
+    this.chunkWords = 0;
     const chunks = splitSentences(text.trim(), CHUNK_CHARS);
     if (!chunks.length) return 'done';
     await enterPlaybackSession();
+    if (gen !== this.generation) return 'stopped';
     await delay(60);
+    if (gen !== this.generation) return 'stopped';
     for (const chunk of chunks) {
       if (gen !== this.generation) return 'stopped';
       spokenLineStore.set(chunk);
-      if ((await this.say(chunk, gen)) === 'stopped') return 'stopped';
+      const outcome = await this.say(chunk, gen);
+      if (outcome !== 'done') return outcome;
+      this.doneWords += countWords(chunk);
+      this.chunkWords = 0;
     }
     return gen === this.generation ? 'done' : 'stopped';
   }
 
   stop(): void {
     this.generation++;
-    this.interrupt();
+    this.interrupt('stopped');
   }
 
-  private interrupt() {
-    this.settleCurrent?.('stopped');
+  cancel(): void {
+    this.generation++;
+    this.interrupt('cancelled');
+  }
+
+  private interrupt(reason: 'stopped' | 'cancelled') {
+    this.settleCurrent?.(reason);
     Speech.stop().catch(() => {});
   }
 
@@ -64,6 +94,7 @@ class Speaker {
       let started = false;
       let settled = false;
       let quietPolls = 0;
+      let lastWordAt = 0;
       const startedAt = Date.now();
 
       const settle = (outcome: SpeakOutcome) => {
@@ -72,13 +103,20 @@ class Speaker {
         clearInterval(poll);
         clearTimeout(backstop);
         if (this.settleCurrent === settle) this.settleCurrent = null;
-        // Never heard a sound: most likely a broken voice. Try once more
-        // with the system default instead of skipping the text.
-        if (outcome === 'done' && !started && retry && voice && gen === this.generation) {
-          resolve(this.say(text, gen, false));
+        if (gen !== this.generation) {
+          resolve(outcome === 'cancelled' ? 'cancelled' : 'stopped');
           return;
         }
-        resolve(gen === this.generation ? outcome : 'stopped');
+        // Never heard a sound: most likely a broken voice. Try once more
+        // with the system default instead of skipping the text.
+        if (outcome !== 'stopped' && outcome !== 'cancelled' && !started && retry && voice) {
+          enterPlaybackSession()
+            // Interrupted meanwhile: speaking now would go into the open mic.
+            .then((): SpeakOutcome | Promise<SpeakOutcome> => (gen === this.generation ? this.say(text, gen, false) : 'stopped'))
+            .then(resolve);
+          return;
+        }
+        resolve(outcome === 'done' && !started ? 'failed' : outcome);
       };
       this.settleCurrent = settle;
 
@@ -87,22 +125,42 @@ class Speaker {
         const speaking = await Speech.isSpeakingAsync().catch(() => false);
         if (speaking) started = true;
         quietPolls = speaking ? 0 : quietPolls + 1;
-        if (quietPolls >= 3) settle('done');
+        if (speaking && lastWordAt && Date.now() - lastWordAt > STALL_MS) {
+          if (!settled && gen === this.generation) Speech.stop().catch(() => {});
+          settle('interrupted');
+          return;
+        }
+        // Silence without an explicit onDone callback cannot prove the entire
+        // chunk finished — report 'uncertain' if speech began, or 'failed' if not.
+        if (quietPolls >= 3) settle(started ? 'uncertain' : 'failed');
       }, 400);
-      const backstop = setTimeout(() => settle('done'), estimateMs(text, speed) * 2 + 8000);
+      const backstop = setTimeout(() => {
+        if (!settled && gen === this.generation) {
+          Speech.stop().catch(() => {});
+        }
+        settle('timeout');
+      }, estimateMs(text, speed) * 2 + 8000);
 
-      Speech.speak(text, {
-        rate: speed,
-        voice,
-        volume: 1,
-        onStart: () => { started = true; },
-        onBoundary: () => {
-          if (gen === this.generation) wordBeatStore.set((n) => n + 1);
-        },
-        onDone: () => { started = true; settle('done'); },
-        onStopped: () => settle('stopped'),
-        onError: () => settle('done'),
-      });
+      try {
+        Speech.speak(text, {
+          rate: speed,
+          voice,
+          volume: 1,
+          useApplicationAudioSession: true,
+          onStart: () => { started = true; },
+          onBoundary: (e?: { charIndex?: number }) => {
+            if (gen !== this.generation || settled) return;
+            lastWordAt = Date.now();
+            if (typeof e?.charIndex === 'number') this.chunkWords = countWords(text.slice(0, e.charIndex));
+            wordBeatStore.set((n) => n + 1);
+          },
+          onDone: () => { started = true; settle('done'); },
+          onStopped: () => settle('stopped'),
+          onError: () => settle('failed'),
+        });
+      } catch {
+        settle('failed');
+      }
     });
   }
 }

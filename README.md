@@ -1,8 +1,8 @@
 # Tyto
 
 An iPhone app for reading and sending Gmail entirely by voice, made for blind
-and low-vision people. Tap anywhere, talk, listen. The first 3 days are free,
-then it needs a yearly or monthly subscription.
+and low-vision people. Tap anywhere, talk, listen. It is free for now: the
+subscription code is kept but switched off (see Subscription).
 
 - **App:** Expo SDK 54 / React Native, iOS only. Code in `src/`.
 - **Server:** two tiny Vercel functions in `server/` that hold the Anthropic
@@ -16,13 +16,14 @@ then it needs a yearly or monthly subscription.
 | Say | Tyto |
 |---|---|
 | "check my email", "what's new" | A short briefing: how many, and the emails that ask something or give a date, quoted. See `docs/CONVERSATION.md`. Says how many are waiting in Updates, Forums, Social and Promotions, and offers to read them |
-| "list them" | Lists unread email in the main inbox, five at a time: sender, subject, when |
+| "list them" | Lists unread email in the main inbox, three at a time: sender, subject, when |
 | "what did David say", "when is it due" | Quotes the line that matters, then offers the whole email |
-| "read them all", "give me a minute", "keep going" | Reads on without stopping; waits; picks up where you stopped |
 | "other tabs", "check my promotions" | Lists unread email from those tabs |
 | "find the email about the lease", "emails from Sarah about dinner" | Searches all mail; reads matches as a numbered list |
 | "yes" / "number three" / "the one from Sarah" | Reads that email in full (long ones in parts — "keep going"), marks it read |
-| "next", "go back", "read it again" | Moves through the list |
+| "next", "go back", "read it again" | Moves through the list. Tyto never moves on by itself |
+| "read them all" | Reads one email after another until you tap. Only ever on request. "Keep going" picks it up again |
+| "pause", "hold on", "give me a minute" | Stops talking and listening, and keeps your place. Tap to carry on |
 | "reply", "reply saying I'll be there at six" | Drafts a threaded reply, reads it back, waits for "send" |
 | "email Sarah about dinner" | Finds Sarah in your mail, drafts, reads back, waits for "send" |
 | "make it shorter", "say Friday instead" (at the draft) | Edits the draft |
@@ -32,9 +33,18 @@ then it needs a yearly or monthly subscription.
 | "sign out", "delete my data", "privacy" | Account + data controls, all by voice |
 
 A tap starts a conversation, cuts Tyto off mid-sentence, or ends your turn
-early. After every reply the mic reopens (a short chime says so); two
-silences in a row end the conversation. Nothing is ever sent without an
-explicit "send".
+early. After every reply the mic reopens (a short chime says so) and Tyto waits:
+20 seconds for the first word when there is mail to decide about. Two silences in
+a row pause it. Nothing is ever sent without an explicit "send".
+
+Pausing turns the voice and the microphone off until the next tap, then picks up
+at the same sentence, question or draft. Besides saying "pause": press and hold
+the screen, double-tap with two fingers (VoiceOver), or use "Pause or resume" in
+VoiceOver's Actions rotor. Calls, Siri and leaving the app pause it too. An unsent
+draft is kept in the phone's keychain, so it survives Tyto being closed.
+
+With VoiceOver on, Tyto's voice mixes with VoiceOver instead of lowering it
+(`src/voice/audioSession.ts`). It never changes the system volume.
 
 Sentences with free-form content ("tell her I'm running late", "did the
 landlord ever get back to me about the deposit") go to Claude to understand;
@@ -62,6 +72,7 @@ src/
   brain/commands.ts     instant phrase → command matcher
   brain/assistant.ts    what each command does (inbox, reading, replies, settings)
   brain/compose.ts      the draft flow: recipient → message → read back → send/change/cancel
+  brain/draftStore.ts   the unsent draft, kept across restarts
   brain/conversation.ts the speak → chime → listen → think loop, and what a tap does
   gmail/                Gmail API, MIME building, email-text cleanup, contact lookup
   voice/                speech out (speaker), speech in (listener), chimes, voice settings
@@ -148,17 +159,18 @@ Set a monthly spend limit on the Anthropic console; it is the real cap on cost.
   decides that during review. Verification also needs a domain we own; see
   `docs/LAUNCH.md`.
 
-## Subscription
+## Subscription (off)
 
-Yearly or monthly auto-renewing subscription via Apple in-app purchase
-(`expo-iap`, `src/billing/subscription.ts`), product IDs
-`com.emmanuelxmy.tyto.annual` and `com.emmanuelxmy.tyto.monthly`, in one
-subscription group. Prices and trials come from App Store Connect. The
-paywall (top of screen = yearly, bottom = monthly) appears once the 3 free days
-are over (`FREE_DAYS`, counted on the phone from the end of setup), is narrated, and keeps the Restore / Terms / Privacy links Apple
-requires. "Manage my subscription" by voice opens iOS subscription settings.
-Set `EXPO_PUBLIC_PAYWALL=off` in EAS env and push an OTA update to switch it
-off. If the App Store can't be reached, Tyto lets the user in.
+Tyto is free. `PAYWALL_ENABLED` in `src/billing/subscription.ts` is false unless
+`EXPO_PUBLIC_PAYWALL=on`, so there is no paywall, no free-day count and no contact
+with the App Store. The server has never checked for a subscription; it only
+limits AI requests per person per day. Make sure `EXPO_PUBLIC_PAYWALL` is not set
+to `on` in the EAS production environment.
+
+To bring it back: set `EXPO_PUBLIC_PAYWALL=on`, then restore the price wording in
+the store listing, website and test script. Phones that used builds up to 30
+already have an old first-use date, so decide first whether those people get new
+free days. Products: `com.emmanuelxmy.tyto.annual` and `.monthly`, one group.
 
 ## Costs
 

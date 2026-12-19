@@ -1,4 +1,4 @@
-import { AccessibilityInfo, AccessibilityRole } from 'react-native';
+import { AccessibilityInfo, AccessibilityRole, findNodeHandle } from 'react-native';
 import { settleWithin } from '../lib/timeout';
 
 // iOS won't let an app turn VoiceOver off, so Tyto takes turns with it.
@@ -9,13 +9,132 @@ import { settleWithin } from '../lib/timeout';
 // turn it on for each app, and VoiceOver keeps reminding them to.)
 export const STARTS_AUDIO = 'startsMedia' as AccessibilityRole;
 
-// About as long as VoiceOver needs to read the name of a screen that just
-// opened.
-const READING_MS = 1200;
+const DEFAULT_WAIT_MS = 1200;
+const MIN_ADAPTIVE_MS = 1200;
+const MAX_ADAPTIVE_MS = 4000;
+const POST_ANNOUNCEMENT_GAP_MS = 150;
 
-// Call before talking without being tapped. No pause when VoiceOver is off.
-export async function letVoiceOverFinish(): Promise<void> {
+let activeAnnouncement: Promise<void> | null = null;
+
+export async function isVoiceOverEnabled(): Promise<boolean> {
   let on = false;
-  await settleWithin(AccessibilityInfo.isScreenReaderEnabled().then((v) => { on = v; }), 300);
-  if (on) await new Promise((r) => setTimeout(r, READING_MS));
+  try {
+    await settleWithin(
+      AccessibilityInfo.isScreenReaderEnabled().then((v) => { on = Boolean(v); }),
+      300,
+    );
+  } catch {
+    return false;
+  }
+  return on;
+}
+
+function estimateVoiceOverMs(spokenLabel?: string, maxMs = MAX_ADAPTIVE_MS): number {
+  if (!spokenLabel || !spokenLabel.trim()) return DEFAULT_WAIT_MS;
+  const words = spokenLabel.trim().split(/\s+/).length;
+  // Accommodate slower VoiceOver speaking rates (~260ms/word + focus settle).
+  return Math.max(MIN_ADAPTIVE_MS, Math.min(maxMs, 500 + words * 260));
+}
+
+export interface VoiceOverWaitOptions {
+  // The focused accessibility label/hint VoiceOver is expected to speak.
+  spokenLabel?: string;
+  // Resolve early when iOS emits 'announcementFinished'.
+  waitForAnnouncement?: boolean;
+  // Upper bound so a missed iOS event can never stall the UI.
+  maxMs?: number;
+}
+
+// Wait for VoiceOver to finish reading a newly focused element or active
+// announcement before Tyto speaks or opens the microphone. Zero pause when
+// VoiceOver is off.
+export async function letVoiceOverFinish(opts: VoiceOverWaitOptions = {}): Promise<void> {
+  const on = await isVoiceOverEnabled();
+  if (!on) return;
+
+  if (activeAnnouncement) {
+    await settleWithin(activeAnnouncement, opts.maxMs ?? MAX_ADAPTIVE_MS);
+  }
+
+  const waitMs = estimateVoiceOverMs(opts.spokenLabel, opts.maxMs);
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    let sub: { remove?: () => void } | null = null;
+    let gapTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (gapTimer) clearTimeout(gapTimer);
+      try { sub?.remove?.(); } catch {}
+      resolve();
+    };
+
+    const timer = setTimeout(finish, waitMs);
+
+    if (opts.waitForAnnouncement && typeof AccessibilityInfo.addEventListener === 'function') {
+      try {
+        sub = AccessibilityInfo.addEventListener('announcementFinished', () => {
+          if (settled) return;
+          gapTimer = setTimeout(finish, POST_ANNOUNCEMENT_GAP_MS);
+        });
+      } catch {}
+    }
+  });
+}
+
+// Wait only if a Tyto-initiated VoiceOver announcement is currently in flight,
+// preventing the microphone from opening over system speech.
+export async function waitForVoiceOverSilence(maxMs = MAX_ADAPTIVE_MS): Promise<void> {
+  if (!activeAnnouncement) return;
+  await settleWithin(activeAnnouncement, maxMs);
+}
+
+// Announce text through VoiceOver and track completion via iOS's
+// 'announcementFinished' event (with a safe ceiling so we never hang).
+export async function announceForVoiceOver(text: string): Promise<void> {
+  const clean = text.trim();
+  if (!clean) return;
+  if (!(await isVoiceOverEnabled())) return;
+
+  const ceilingMs = Math.max(1500, Math.min(6000, 600 + clean.split(/\s+/).length * 280));
+  const pending = new Promise<void>((resolve) => {
+    let settled = false;
+    let sub: { remove?: () => void } | null = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { sub?.remove?.(); } catch {}
+      resolve();
+    };
+    const timer = setTimeout(finish, ceilingMs);
+    if (typeof AccessibilityInfo.addEventListener === 'function') {
+      try {
+        sub = AccessibilityInfo.addEventListener('announcementFinished', finish);
+      } catch {}
+    }
+    try {
+      AccessibilityInfo.announceForAccessibility?.(clean);
+    } catch {
+      finish();
+    }
+  });
+
+  activeAnnouncement = pending;
+  try {
+    await pending;
+  } finally {
+    if (activeAnnouncement === pending) activeAnnouncement = null;
+  }
+}
+
+// Restore VoiceOver focus after returning from Google OAuth consent, Settings,
+// cancellation, or app backgrounding.
+export function focusForVoiceOver(ref: { current: any } | null): void {
+  try {
+    const tag = ref?.current ? findNodeHandle(ref.current) : null;
+    if (tag != null) AccessibilityInfo.setAccessibilityFocus?.(tag);
+  } catch {}
 }

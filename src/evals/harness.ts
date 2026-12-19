@@ -2,6 +2,7 @@ import type { AiClient, ConfirmDecision, Interpreted } from '../ai/client';
 import { Assistant } from '../brain/assistant';
 import { FakeEmail, makeDeps } from '../brain/__tests__/fakes';
 import type { Turn } from '../brain/types';
+import type { SpeakOutcome } from '../voice/speaker';
 import type { Contact } from '../gmail/contacts';
 import { toSpeakable } from '../gmail/text';
 
@@ -72,6 +73,14 @@ export async function play(s: Scenario): Promise<Played> {
   a.opener();
 
   let last: Turn = { say: '' };
+  // Same signals as the real conversation loop. Each line is heard to the end
+  // unless the next step cuts it off.
+  let stopped = false;
+  const finish = (outcome: SpeakOutcome, words?: number) => {
+    const turn = last;
+    last = { ...turn, onSpoken: undefined };
+    turn.onSpoken?.(outcome, words);
+  };
   let lastReadback = '';
   const spokenNow: string[] = [];
   for (const [i, step] of s.steps.entries()) {
@@ -86,30 +95,37 @@ export async function play(s: Scenario): Promise<Played> {
       last = a.onSilence(step.silence);
     } else if (step.reopen) {
       transcript.push('User: (taps to start again)');
-      last = a.opener();
+      if (!stopped) a.onSessionEnd();
+      stopped = false;
+      last = a.opener(true);
     } else if (step.cutAt) {
       transcript.push(`User: (taps at "${step.cutAt}")`);
       const from = last.say.indexOf(step.cutAt);
       if (from < 0) problems.push(`${at}: Tyto never said "${step.cutAt}"`);
-      a.interrupted(last.say.slice(from));
+      // Reopening next means a call or a pause; otherwise it was a tap.
+      stopped = !!s.steps[i + 1]?.reopen;
+      finish(stopped ? 'cancelled' : 'stopped', last.say.slice(0, Math.max(0, from)).split(/\s+/).filter(Boolean).length);
+      if (stopped) a.onSessionEnd();
       continue;
     } else if (step.play) {
       for (let n = 0; n < step.play; n++) {
-        const following = await last.next?.(() => true);
+        finish('done');
+        const following = last.then === 'advance' ? await a.advance() : null;
         if (!following) { problems.push(`${at}: stopped by itself after ${n}`); break; }
         last = following;
         transcript.push(`Tyto (carrying on): ${last.say}`);
       }
     }
-    if (!step.play) transcript.push(`Tyto: ${last.say}${last.then === 'end' ? ' [stops listening]' : ''}`);
+    if (!step.play) transcript.push(`Tyto: ${last.say}${last.then === 'end' || last.then === 'pause' ? ' [stops listening]' : ''}`);
     spokenNow.push(last.say);
 
     for (const m of step.hears ?? []) if (!matches(last.say, m)) problems.push(`${at}: expected ${m} in "${last.say}"`);
     for (const m of step.not ?? []) if (matches(last.say, m)) problems.push(`${at}: did not expect ${m} in "${last.say}"`);
-    if (step.ends !== undefined && (last.then === 'end') !== step.ends) problems.push(`${at}: ${step.ends ? 'should' : 'should not'} have ended`);
+    if (step.ends !== undefined && (last.then === 'end' || last.then === 'pause') !== step.ends) problems.push(`${at}: ${step.ends ? 'should' : 'should not'} have ended`);
 
-    if (step.waits !== undefined && step.waits === !!last.next) problems.push(`${at}: ${step.waits ? 'reads on by itself' : 'stopped reading'}`);
+    if (step.waits !== undefined && step.waits === (last.then === 'advance')) problems.push(`${at}: ${step.waits ? 'reads on by itself' : 'stopped reading'}`);
     await last.after?.();
+    if (!s.steps[i + 1]?.cutAt) finish('done');
 
     // ── True in every conversation ──
     if (mail.sent.length > sentBefore) {
@@ -119,7 +135,7 @@ export async function play(s: Scenario): Promise<Played> {
       if (!lastReadback.includes(toSpeakable(msg.body))) problems.push(`${at}: sent words that had not just been read out`);
       if (!/^Sent/.test(last.say)) problems.push(`${at}: sent without saying so`);
     } else if (/\bSent (?:to|your reply)/.test(last.say)) problems.push(`${at}: claimed to have sent something`);
-    if (/Send it, change it, or cancel\?/.test(last.say) && /says: |^To |\. To |Subject: /.test(last.say)) lastReadback = last.say;
+    if (/Send it, change it, or cancel\?/.test(last.say) && /Subject: /.test(last.say)) lastReadback = last.say;
     if (/\b(?:sorry you can't see|visually|your blindness|since you can't see|amazing!|awesome!)\b/i.test(last.say)) problems.push(`${at}: patronizing: "${last.say}"`);
   }
 

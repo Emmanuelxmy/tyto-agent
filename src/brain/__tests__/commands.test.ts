@@ -133,7 +133,7 @@ describe('matchCommand', () => {
     expectCommand('thank you', { kind: 'thanks' });
     expectCommand('goodbye', { kind: 'goodbye' });
     expectCommand("that's all", { kind: 'goodbye' });
-    expectCommand('stop', { kind: 'goodbye' });
+    expectCommand('stop', { kind: 'pause' });
     expectCommand('hello', { kind: 'greeting' });
     expectCommand('hey', { kind: 'greeting' });
     expectCommand('what can you do', { kind: 'help' });
