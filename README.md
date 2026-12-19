@@ -165,5 +165,5 @@ off. If the App Store can't be reached, Tyto lets the user in.
 | | |
 |---|---|
 | Apple Developer Program | $99 / year |
-| Claude Haiku 5.5 | ~$0.0002 per request; a heavy user is ~$0.30 / month |
+| Claude Haiku 5.5 | ~$0.0002 per request; a heavy user is ~$0.56 / month (estimate, see `docs/CONVERSATION.md`) |
 | Vercel Hobby, EAS free tier | $0 (15 iOS builds / month) |

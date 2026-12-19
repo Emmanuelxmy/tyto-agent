@@ -52,6 +52,8 @@ const ASKING = /^(?:(?:ok|okay|yes|yeah|no|actually|wait|um|uh|and|but|hmm|maybe
 // Any of these and "send" isn't a plain yes, whatever the AI makes of it.
 const NOT_YET = /\b(?:don't|dont|do not|not|never|wait|hold|before|after|until|unless|later|tomorrow|tonight|instead|if|but|first|when|once|except|should i|did you|have you|change|add|remove)\b/;
 
+const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|dump|get rid|never ?mind|(?:don't|do not) (?:want|send|bother)|changed my mind)\b/;
+
 const CONFIRM_PROMPT = 'Send it, change it, or cancel?';
 
 function capitalizeSentence(s: string): string {
@@ -102,6 +104,10 @@ export class Composer {
   private unfinished = '';
   // Drafts set aside while they do something else, most recent last.
   private parked: Work[] = [];
+  // The last draft thrown away, in case "cancel" was misheard.
+  private thrown: Work | null = null;
+  // The draft being sent, with its history, until Gmail accepts it.
+  private sending: Work | null = null;
 
   constructor(private contacts: ContactsDeps, private ai: AiClient) {}
 
@@ -138,9 +144,36 @@ export class Composer {
 
   park(): void {
     if (!this.step) return;
-    const { step, draft, candidates, found, pendingMessage, askedFor, versions, said, unfinished } = this;
-    this.parked.push({ step, draft, candidates, found, pendingMessage, askedFor, versions, said, unfinished });
+    this.parked.push(this.snapshot());
     this.cancel();
+  }
+
+  private snapshot(): Work {
+    const { step, draft, candidates, found, pendingMessage, askedFor, versions, said, unfinished } = this;
+    return { step, draft, candidates, found, pendingMessage, askedFor, versions, said, unfinished };
+  }
+
+  private throwAway(): Turn {
+    if (!this.draft.body) {
+      this.cancel();
+      return { say: 'Okay, cancelled. What next?' };
+    }
+    this.thrown = { ...this.snapshot(), step: 'confirm', unfinished: '' };
+    this.cancel();
+    return { say: `Okay, I've thrown that draft away. Say "undo" if that was a mistake. What next?` };
+  }
+
+  // Bring back a draft that was thrown away. Read out again, like any other.
+  recover(): Turn | null {
+    const work = this.thrown;
+    if (!work || this.step) return null;
+    this.thrown = null;
+    Object.assign(this, work);
+    return { say: `It's back. ${this.readback()}` };
+  }
+
+  forgetThrown(): void {
+    this.thrown = null;
   }
 
   // Back to the draft set aside last. Always read out again before it can be sent.
@@ -188,12 +221,14 @@ export class Composer {
 
   // Put a draft back on the table after a failed send.
   restore(draft: ReadyDraft): void {
+    if (this.sending) Object.assign(this, this.sending);
     this.draft = draft;
     this.step = 'confirm';
   }
 
   async start(opts: { to?: string; message?: string; replyTo?: MailMessage }): Promise<Turn> {
     this.cancel();
+    this.thrown = null;
     const message = opts.message?.trim() ?? '';
     if (opts.replyTo) {
       this.draft = this.replyDraft(opts.replyTo);
@@ -252,13 +287,11 @@ export class Composer {
       return { turn: { say: `Okay, I've left the draft as it was. ${CONFIRM_PROMPT}` } };
     }
     if (CANCEL.has(said)) {
-      const wasReady = this.step === 'confirm' || this.step === 'change';
-      this.cancel();
-      return { turn: { say: wasReady ? "Okay, I've thrown that draft away. What next?" : 'Okay, cancelled. What next?' } };
+      return { turn: this.throwAway() };
     }
     if (HELP.has(said)) return { turn: this.help() };
     if (LEAVE.has(said)) {
-      return { turn: { say: "Okay. I'll keep your draft for now — tap the screen when you want to finish it.", then: 'end' } };
+      return { turn: { say: "Okay. I'll keep your draft while Tyto stays open. Tap the screen when you want to finish it.", then: 'end' } };
     }
 
     if (SEND.has(said) && this.stage === 'dictating') {
@@ -495,8 +528,9 @@ export class Composer {
         if (AFFIRMATIVE.test(said) && !NOT_YET.test(said)) return this.ready();
         return { turn: { say: `Just to be sure — say "send" to send it, or "cancel".` } };
       case 'cancel':
-        this.cancel();
-        return { turn: { say: "Okay, I've thrown that draft away. What next?" } };
+        // Nor can it throw their words away on a guess.
+        if (GIVE_UP.test(said)) return { turn: this.throwAway() };
+        return { turn: { say: 'Your draft is still here. Say "cancel" to throw it away, "send" to send it, or tell me what to change.' } };
       case 'read_back':
         return { turn: { say: this.readback() } };
       case 'start_over':
@@ -510,6 +544,7 @@ export class Composer {
 
   private ready(): ComposeOutcome {
     const draft = { ...this.draft };
+    this.sending = this.snapshot();
     this.cancel();
     return { send: draft };
   }

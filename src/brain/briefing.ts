@@ -44,6 +44,17 @@ export function highlights(notes: Noted[]): Noted[] {
 
 export const note = (message: MailMessage): Noted => ({ message, digest: digest(message) });
 
+// Who else wrote. Tyto can miss the point of an email, so one from a person is
+// always named, never quietly left out.
+export function alsoFrom(others: Noted[]): string {
+  const people = Array.from(new Set(others.filter((n) => !n.digest.bulk).map((n) => spokenName(n.message.from))));
+  const automated = others.filter((n) => n.digest.bulk).length;
+  if (!people.length) return '';
+  const named = people.length > 4 ? [...people.slice(0, 3), `${people.length - 3} more people`] : people;
+  const list = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}` : named[0];
+  return ` There's also email from ${list}${automated ? `, and ${automated} that look${automated === 1 ? 's' : ''} automated` : ''}.`;
+}
+
 // "Mom, about Dinner, and Alex Lee, about Budget"
 export function nameThem(messages: { from: MailMessage['from']; subject: string }[]): string {
   const items = messages.map((m) => `${spokenName(m.from)}${about(m) ? `, about ${about(m)}` : ''}`);

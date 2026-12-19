@@ -27,7 +27,9 @@ export function differentSenders(a: MailSummary, b: MailSummary, asked: string):
 }
 
 // The one option that fits what they said, or -1 if none or several do.
-export function pick(options: MailSummary[], said: string): number {
+// `strict` is for remarks that may not be about an email at all: most of the
+// words have to fit, not just one.
+export function pick(options: MailSummary[], said: string, strict = false): number {
   const plain = normalize(said).replace(/^(?:no |yes |the |that |number |um |uh )+/, '').replace(/ (?:one|email|message|please)$/, '');
   if (plain === 'last') return options.length - 1;
   if (plain in ORDINAL) return ORDINAL[plain] < options.length ? ORDINAL[plain] : -1;
@@ -38,6 +40,7 @@ export function pick(options: MailSummary[], said: string): number {
     return asked.filter((w) => theirs.has(w)).length;
   });
   const best = Math.max(...scores);
+  if (strict && best * 2 < asked.length) return -1;
   return best > 0 && scores.filter((s) => s === best).length === 1 ? scores.indexOf(best) : -1;
 }
 

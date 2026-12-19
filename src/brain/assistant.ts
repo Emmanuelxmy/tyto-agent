@@ -3,7 +3,7 @@ import type { Gmail, MailMessage, MailSummary, MessageRef, Tab } from '../gmail/
 import { GmailError, TABS } from '../gmail/api';
 import { around, clip, dateSentences } from '../gmail/digest';
 import { shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
-import { about, highlights, nameThem, note, Noted, pointLine } from './briefing';
+import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, matchCommand, normalize } from './commands';
 import { asSpoken, Composer, ContactsDeps, ReadyDraft } from './compose';
 import { differentSenders, isFrom, pick, senderKey } from './references';
@@ -38,6 +38,9 @@ const READ_PART_CHARS = 2600;
 // from Gmail to the phone and cost no AI requests, only a moment's wait.
 const BRIEF_SAMPLE = 8;
 const PARALLEL = 4;
+// Silence is all a listener gets while emails load, so a briefing goes ahead
+// with the ones that have arrived by then and says how many that was.
+const BRIEF_PATIENCE_MS = 4000;
 // Short enough that the gist of an email is the email.
 const SHORT_EMAIL = 240;
 
@@ -281,7 +284,7 @@ export class Assistant {
     // "Want to hear either of those?" — "David", or "the school one".
     if (!local && this.list.length && said.split(' ').length <= 5) {
       const known = this.known();
-      const named = pick(known, said.replace(/^(?:yes|yeah|ok|okay|sure|um|uh|maybe)\s+/, ''));
+      const named = pick(known, said.replace(/^(?:yes|yeah|ok|okay|sure|um|uh|maybe)\s+/, ''), true);
       if (named >= 0) return this.openMessage(known[named], this.list.findIndex((r) => r.id === known[named].id));
     }
 
@@ -436,7 +439,7 @@ export class Assistant {
       case 'hold':
         this.paused = true;
         return { say: "Of course. Tap when you're ready.", then: 'end' };
-      case 'resume_draft': return this.composer.unpark() ?? { say: "You don't have a draft open." };
+      case 'resume_draft': return this.composer.unpark() ?? this.composer.recover() ?? { say: "You don't have a draft open." };
       case 'check_tabs': return this.checkTabs(cmd.tab);
       case 'continue': return this.continue();
       case 'open': return this.openAt(cmd.index);
@@ -500,7 +503,7 @@ export class Assistant {
       case 'goodbye': {
         this.paused = false;
         const draft = this.composer.parkedName;
-        return { say: draft ? `Okay, talk soon. I'm keeping your draft to ${draft}.` : 'Okay, talk soon.', then: 'end' };
+        return { say: draft ? `Okay, talk soon. I'm keeping your draft to ${draft} while Tyto stays open.` : 'Okay, talk soon.', then: 'end' };
       }
       case 'greeting':
         this.expect = 'check_inbox';
@@ -559,7 +562,8 @@ export class Assistant {
     if ('say' in found) return found;
     const { refs, count } = found;
     const sample = refs.slice(0, BRIEF_SAMPLE);
-    const notes = (await this.fetchAll(sample)).map(note);
+    const { messages, looked: seen } = await this.newest(sample);
+    const notes = messages.map(note);
     if (!notes.length) return this.listPage(count);
     const top = highlights(notes);
     const named = top.length ? top : refs.length <= 3 ? notes : notes.slice(0, 1);
@@ -576,15 +580,15 @@ export class Assistant {
       return { ...turn, say: `${count} ${turn.say}` };
     }
     const rest = refs.length - named.length;
-    const looked = refs.length > sample.length || this.listHasMore ? `the newest ${sample.length}` : '';
+    const looked = refs.length > seen || this.listHasMore ? `the newest ${seen === 1 ? 'one' : seen}` : '';
+    const others = notes.filter((n) => !first.has(n.message.id));
     if (!top.length) {
       const quick = `I didn't spot a question or a deadline${looked ? ` in ${looked}` : ''}.`;
       if (!rest) return { say: `${count} ${nameThem(named.map((n) => n.message))}. ${quick} Where would you like to start?` };
-      return { say: `${count} ${quick} The newest is from ${nameThem([named[0].message])}. Want to hear it, or the whole list?` };
+      return { say: `${count} ${quick} The newest is from ${nameThem([named[0].message])}.${alsoFrom(others)} Want to hear the newest, or the whole list?` };
     }
     const lines = top.map((n) => pointLine(n, n.digest.points[0], this.now)).join(' ');
-    const others = notes.filter((n) => !first.has(n.message.id)).map((n) => n.message);
-    const also = !rest ? '' : rest <= 2 && others.length === rest ? ` There's also ${nameThem(others)}.` : looked ? ` That's from ${looked}.` : '';
+    const also = !rest ? '' : rest <= 2 && others.length === rest ? ` There's also ${nameThem(others.map((n) => n.message))}.` : `${alsoFrom(others)}${looked ? ` That's from ${looked}.` : ''}`;
     return { say: `${count} ${lines}${also} Want to hear ${top.length > 1 ? 'either of those' : 'that one'} first?` };
   }
 
@@ -686,8 +690,7 @@ export class Assistant {
   }
 
   // A few at a time. One that has since been deleted is skipped.
-  private async fetchAll(refs: MessageRef[]): Promise<MailMessage[]> {
-    const out: (MailMessage | null)[] = new Array(refs.length).fill(null);
+  private async fetchAll(refs: MessageRef[], out: (MailMessage | null | undefined)[]): Promise<void> {
     let next = 0;
     const worker = async () => {
       while (next < refs.length) {
@@ -696,11 +699,28 @@ export class Assistant {
           out[i] = await this.fetch(refs[i]);
         } catch (e) {
           if (!(e instanceof GmailError && e.code === 'not_found')) throw e;
+          out[i] = null;
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(PARALLEL, refs.length) }, worker));
-    return out.filter((m): m is MailMessage => m !== null);
+  }
+
+  // The newest emails that arrive in time, with no gaps, so "the newest five"
+  // is true. One that fails to load shortens the briefing; it doesn't end it.
+  private async newest(refs: MessageRef[]): Promise<{ messages: MailMessage[]; looked: number }> {
+    const out: (MailMessage | null | undefined)[] = refs.map(() => undefined);
+    let failure: unknown;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.fetchAll(refs, out).catch((e) => { failure = e; }),
+      new Promise<void>((done) => { timer = setTimeout(done, BRIEF_PATIENCE_MS); }),
+    ]);
+    clearTimeout(timer);
+    if (failure instanceof GmailError && (failure.code === 'signed_out' || failure.code === 'auth')) throw failure;
+    const gap = out.indexOf(undefined);
+    const loaded = gap < 0 ? out : out.slice(0, gap);
+    return { messages: loaded.filter((m): m is MailMessage => !!m), looked: loaded.length };
   }
 
   // Do something with the email under discussion; if it isn't clear which that
@@ -1141,6 +1161,7 @@ export class Assistant {
     if (kind === 'archive') await this.deps.mail.archive(threadId);
     else await this.deps.mail.trash(threadId);
     this.lastAction = { kind, threadId };
+    this.composer.forgetThrown();
     const done = kind === 'archive' ? 'Archived.' : 'Moved to the trash.';
     const hasNext = this.openIndex >= 0 && this.openIndex < this.list.length - 1;
     if (hasNext) this.expect = 'read_first';
@@ -1148,6 +1169,8 @@ export class Assistant {
   }
 
   private async undo(): Promise<Turn> {
+    const draft = this.composer.recover();
+    if (draft) return draft;
     const action = this.lastAction;
     if (!action) return { say: "There's nothing to undo." };
     if (action.kind === 'archive') await this.deps.mail.unarchive(action.threadId);

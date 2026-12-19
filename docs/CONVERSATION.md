@@ -34,12 +34,31 @@ policy and probably a Google security assessment.
 | `src/evals/` | Regression conversations: `npx jest src/evals` |
 | `server/evals/` | 24 checks on the real model: `npm run eval -- --live` |
 
+## How good is it at finding the line that matters?
+
+Not good enough to rely on, so it doesn't. `src/evals/keylines.ts` holds made-up
+emails with the line a helpful person would pick. On a set written last and never
+tuned on, it gets 10 of 16 (the first version got 8) with no false alarms. Four
+of those 16 need nothing spotted; of the 12 that do, it finds 6. The other
+three sets score higher only because the patterns were adjusted to them.
+
+So a miss is never silent. A briefing names the people who wrote among the emails
+it looked at (with more than four, three names and a count), says "I didn't
+spot", not "there isn't", and offers the whole email. Doing much better means
+letting an AI read the email (see above).
+
+If an email is slow or won't load, the briefing goes ahead after 4 seconds and
+says how many it looked at.
+
 ## Sending
 
 Unchanged: named recipient, whole message read out, then "send". Stricter in
 three ways. The AI's "send" is ignored if the person said anything like "don't",
 "but", "after" or "tomorrow". A draft that was set aside is read out again
 first. "Send" in the middle of a change reads the draft again first.
+
+A cancelled draft comes back with "undo", and is read out again first. The AI
+can't throw a draft away on its own guess.
 
 ## Cost (estimates, not measurements)
 
@@ -114,6 +133,8 @@ Use a test Gmail account. From another address, send it these, in this order:
 | 15 | Airplane mode, "what's new" | Say it can't reach Gmail | |
 | 16 | Repeat 1, 2, 10 and 12 with VoiceOver on | The two voices don't overlap | |
 | 17 | Repeat 10 with Bluetooth headphones | Same | |
+| 18 | Write a draft, "cancel", then "undo" | Bring it back and read it out | |
+| 19 | With 5 to 8 unread emails, "what's new" | Name the people who wrote, not only the two it quotes | |
 
 Write down the exact words for anything that fails. 3, 5, 7, 11 and 14 must pass.
 Then ask the instructor to try it without help and watch 8 to 13: whether he

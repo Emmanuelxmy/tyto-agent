@@ -225,8 +225,18 @@ describe('writing email', () => {
     const { deps, mail } = makeDeps({ people: { sarah: [sarah] } });
     const a = new Assistant(deps);
     await say(a, 'email sarah', 'running late');
-    expect((await a.handle('cancel')).say).toBe("Okay, I've thrown that draft away. What next?");
+    expect((await a.handle('cancel')).say).toBe(`Okay, I've thrown that draft away. Say "undo" if that was a mistake. What next?`);
     expect((await a.handle('send')).say).not.toMatch(/^Sent/);
+    expect(mail.sent).toHaveLength(0);
+  });
+
+  it('keeps the wording history when Gmail refuses a send', async () => {
+    const { deps, mail } = makeDeps({ people: { sarah: [sarah] } });
+    const a = new Assistant(deps);
+    await say(a, 'email sarah', 'running late', 'make it shorter');
+    mail.failSendOnce();
+    expect((await a.handle('send')).say).toContain('Your draft is safe');
+    expect((await a.handle('go back')).say).toContain('Polished: running late ');
     expect(mail.sent).toHaveLength(0);
   });
 
