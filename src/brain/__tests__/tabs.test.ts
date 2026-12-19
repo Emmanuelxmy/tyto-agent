@@ -13,7 +13,7 @@ describe('unread email in the other inbox tabs', () => {
   it('never says "all caught up" when only another tab has unread email', async () => {
     const { deps } = makeDeps({ emails: [bill, parcel, sale] });
     expect((await new Assistant(deps).handle('check my email')).say).toBe(
-      'Nothing new in your main inbox, but you have 2 unread emails in Updates and 1 in Promotions. Want me to read them? Or say just one, like "Updates".',
+      'Nothing new in your main inbox, but you have 2 unread emails in Updates and 1 in Promotions.',
     );
   });
 
@@ -22,7 +22,7 @@ describe('unread email in the other inbox tabs', () => {
     const a = new Assistant(deps);
     await a.handle('check my email');
     expect((await a.handle('yes')).say).toBe(
-      'From your other tabs: 1, City Power: Your bill is ready, 30 minutes ago. 2, Shoe Shop: Big sale, 2 hours ago. Want me to read the first one? Or say a number.',
+      'From your other tabs: 1, City Power: Your bill is ready, 30 minutes ago. 2, Shoe Shop: Big sale, 2 hours ago.',
     );
     expect((await a.handle('yes')).say).toMatch(/^From City Power/);
     expect((await a.handle('next')).say).toMatch(/^From Shoe Shop/);
@@ -41,7 +41,7 @@ describe('unread email in the other inbox tabs', () => {
     const a = new Assistant(deps);
     await a.handle('check my email');
     await a.handle('yes');
-    expect((await a.handle('next')).say).toBe('That was the last unread email in your main inbox. You also have 1 in Updates. Want me to read it?');
+    expect((await a.handle('next')).say).toBe('That was the last unread email in your main inbox. You also have 1 in Updates.');
     expect((await a.handle('yes')).say).toMatch(/^From your other tabs: 1, City Power/);
   });
 
@@ -64,7 +64,7 @@ describe('unread email in the other inbox tabs', () => {
     const a = new Assistant(deps);
     expect((await a.handle('check my promotions')).say).toMatch(/^You have one unread email in Promotions\. 1, Shoe Shop/);
     await a.handle('yes');
-    expect((await a.handle('next')).say).toBe('That was the last unread email in Promotions. You also have 1 in Updates. Want me to read it?');
+    expect((await a.handle('next')).say).toBe('That was the last unread email in Promotions. You also have 1 in Updates.');
     expect((await a.handle('yes')).say).toMatch(/^From your other tabs: 1, City Power/);
   });
 

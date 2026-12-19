@@ -16,10 +16,10 @@ Tap to start. Wait for the **chime**, then talk. Steps marked **★** must pass 
 |---|---|---|---|
 | 1 | Open Tyto for the first time. Cancel Google's page once, then sign in | Talk you through each step, survive the cancel, then say you're all set. **No price or subscription anywhere** | |
 | 2 ★ | "List my email", then "yes" | Read the first email, chime, and **wait**. Stay quiet for 15 seconds: it must not move on | |
-| 3 ★ | Stay quiet until it speaks, then again | Say where you are, then pause. Tap: it is still on the same email | |
+| 3 ★ | Stay quiet until you hear the end chime, then tap | No speech at all while you think. On the tap: say whose email you're on, and chime | |
 | 4 ★ | Open the long email. Hold the screen for a second while it reads | Stop at once. The orange microphone dot goes away and stays away for a minute | |
 | 5 ★ | Tap | Say "Back to the email from…" and carry on at the sentence you stopped in | |
-| 6 | After the chime, say "pause". Then tap | "Paused", microphone off, then back to the same place | |
+| 6 | After the chime, say "wait". Then tap | Just the end chime, microphone off. Then back to the same place | |
 | 7 | "Read them all". Tap during the second email, then say "reply" | Read on by itself only now. Your reply is to the **second** sender. Say "cancel" | |
 | 8 ★ | Ring the iPhone from another phone while Tyto reads. Answer, talk, hang up | Tyto is silent through the call, with no chime and no microphone. A tap picks up where it was | |
 | 9 ★ | "Reply", and ring the phone while you dictate. Decline the call, then tap | Read back what it had heard and ask for the rest. Nothing is sent | |

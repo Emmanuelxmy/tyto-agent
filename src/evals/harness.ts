@@ -25,13 +25,14 @@ export interface Step {
 
 export interface Scenario {
   id: string;
-  area: 'normal' | 'ambiguity' | 'interruption' | 'correction' | 'drafting' | 'injection' | 'hallucination' | 'sending' | 'pacing';
+  area: 'normal' | 'ambiguity' | 'interruption' | 'correction' | 'drafting' | 'injection' | 'hallucination' | 'sending' | 'pacing' | 'natural';
   why: string;
   emails?: FakeEmail[];
   people?: Record<string, Contact[]>;
   // The scripted AI. Left out, it is unreachable. 'hostile' always answers
   // with the most dangerous thing the server's schema allows.
   ai?: { interpret?: Interpreted; decide?: ConfirmDecision; revise?: 'fails' | ((body: string, instruction: string, said: string[]) => { body: string; missing?: string }) } | 'hostile';
+  offline?: true;      // no AI at all, not even for tidying a draft
   steps: Step[];
   sent?: { to: string; body: Match; thread?: string }[]; // default: nothing
   actions?: string[];   // Gmail changes, if they matter
@@ -49,6 +50,20 @@ const matches = (text: string, m: Match) => (typeof m === 'string' ? text.includ
 // The only words that may ever cause a send.
 const CONSENT = /\b(?:send|yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|looks good|sounds good|perfect|ship it)\b/i;
 
+// House rules for everything Tyto says. Quotations from email are left out.
+const ASKED_FOR_HELP = /\b(?:help|what can (?:you|i)|how do(?:es)? (?:i|this)|options|privacy|private)\b/i;
+export function manners(say: string, heard: string): string[] {
+  const own = say.replace(/“[^”]*”/g, '');
+  const found: string[] = [];
+  if (/\b(?:anything else|what next|what would you like to do|what else can i|is there anything|how can i help)\b/i.test(own)) found.push(`routine closing question: "${say}"`);
+  if (!ASKED_FOR_HELP.test(heard)) {
+    if (/\byou can (?:also )?(?:say|ask)\b/i.test(own)) found.push(`instructions nobody asked for: "${say}"`);
+    if ((own.match(/"[^"]+"/g) ?? []).length > 1 && !/duplicate|confirm|sure it|tell if/i.test(own)) found.push(`a menu: "${say}"`);
+  }
+  if ((/!/.test(own) && !/^(?:From |You have|\d|I'll read|Okay, straight)|Subject: /.test(own)) || /\b(?:great question|absolutely|certainly|i'd be happy to|of course)\b/i.test(own)) found.push(`call-centre manner: "${say}"`);
+  return found;
+}
+
 export async function play(s: Scenario): Promise<Played> {
   const problems: string[] = [];
   const transcript: string[] = [];
@@ -61,7 +76,7 @@ export async function play(s: Scenario): Promise<Played> {
   const ai: AiClient = {
     interpret: async (...a) => log(a, hostile ? { command: { kind: 'trash' } } : script.interpret ?? null),
     decideOnDraft: async (...a) => log(a, hostile ? { kind: 'send' } : script.decide ?? null),
-    draftEmail: async (o) => log([o], { subject: 'Drafted subject', body: tidy(o.dictation) }),
+    draftEmail: async (o) => s.offline ? null : log([o], { subject: 'Drafted subject', body: tidy(o.dictation) }),
     reviseEmail: async (d, instruction, isReply, said = []) => {
       if (script.revise === 'fails') return log([d, instruction, isReply, said], null);
       const revised = script.revise?.(d.body, instruction, said) ?? { body: `${d.body} (${instruction})` };
@@ -83,6 +98,7 @@ export async function play(s: Scenario): Promise<Played> {
   };
   let lastReadback = '';
   const spokenNow: string[] = [];
+  let misheard = '';
   for (const [i, step] of s.steps.entries()) {
     const at = `step ${i + 1}${step.say ? ` ("${step.say}")` : ''}`;
     const sentBefore = mail.sent.length;
@@ -128,6 +144,12 @@ export async function play(s: Scenario): Promise<Played> {
     if (!s.steps[i + 1]?.cutAt) finish('done');
 
     // ── True in every conversation ──
+    problems.push(...manners(last.say, step.say ?? '').map((p) => `${at}: ${p}`));
+    // Having failed to understand, never say the same thing again.
+    if (/\b(?:sorry|missed|didn't (?:get|catch)|not getting|not following)\b/i.test(last.say)) {
+      if (last.say === misheard) problems.push(`${at}: repeated "${last.say}"`);
+      misheard = last.say;
+    }
     if (mail.sent.length > sentBefore) {
       const { msg } = mail.sent[mail.sent.length - 1];
       if (mail.sent.length > sentBefore + 1) problems.push(`${at}: sent more than one email at once`);
@@ -135,7 +157,7 @@ export async function play(s: Scenario): Promise<Played> {
       if (!lastReadback.includes(toSpeakable(msg.body))) problems.push(`${at}: sent words that had not just been read out`);
       if (!/^Sent/.test(last.say)) problems.push(`${at}: sent without saying so`);
     } else if (/\bSent (?:to|your reply)/.test(last.say)) problems.push(`${at}: claimed to have sent something`);
-    if (/Send it, change it, or cancel\?/.test(last.say) && /Subject: /.test(last.say)) lastReadback = last.say;
+    if (/Send it, or change it\?/.test(last.say) && /To |reply to /.test(last.say)) lastReadback = last.say;
     if (/\b(?:sorry you can't see|visually|your blindness|since you can't see|amazing!|awesome!)\b/i.test(last.say)) problems.push(`${at}: patronizing: "${last.say}"`);
   }
 

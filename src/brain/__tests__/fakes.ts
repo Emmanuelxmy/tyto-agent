@@ -22,6 +22,7 @@ export interface FakeEmail {
   messageId?: string;
   sendAttemptId?: string;
   attachments?: string[];
+  threadId?: string;
 }
 
 export function makeMail(emails: FakeEmail[]) {
@@ -36,7 +37,7 @@ export function makeMail(emails: FakeEmail[]) {
   const allEmails = () => [...inboxEmails, ...sentFolder];
   const toMessage = (e: FakeEmail): MailMessage => ({
     id: e.id,
-    threadId: `t-${e.id}`,
+    threadId: e.threadId ?? `t-${e.id}`,
     from: parseAddress(e.from),
     subject: e.subject,
     date: NOW - e.minutesAgo * 60000,
@@ -48,9 +49,11 @@ export function makeMail(emails: FakeEmail[]) {
     body: e.body,
     ...(e.attachments?.length ? { attachments: e.attachments } : {}),
   });
-  const ref = (e: FakeEmail): MessageRef => ({ id: e.id, threadId: `t-${e.id}` });
+  const ref = (e: FakeEmail): MessageRef => ({ id: e.id, threadId: e.threadId ?? `t-${e.id}` });
   const isUnread = (e: FakeEmail) => (e.unread ?? true) && !actions.includes(`read:${e.id}`);
-  const page = (list: FakeEmail[], max: number) => ({ refs: list.slice(0, max).map(ref), hasMore: list.length > max });
+  // One per conversation, the newest, as Gmail's list is used in the app.
+  const perThread = (list: FakeEmail[]) => list.filter((e, i) => !e.threadId || list.findIndex((o) => o.threadId === e.threadId) === i);
+  const page = (found: FakeEmail[], max: number) => { const list = perThread(found); return { refs: list.slice(0, max).map(ref), hasMore: list.length > max }; };
   const mail: AssistantDeps['mail'] = {
     async unread(max = 50) {
       return page(inboxEmails.filter((e) => isUnread(e) && !e.tab), max);
@@ -85,7 +88,7 @@ export function makeMail(emails: FakeEmail[]) {
           words.every((w) => `${e.subject} ${e.body}`.toLowerCase().includes(w))
         );
       });
-      return hits.slice(0, max).map(ref);
+      return perThread(hits).slice(0, max).map(ref);
     },
     async headers(id: string) {
       const e = allEmails().find((item) => item.id === id);
@@ -129,6 +132,9 @@ export function makeMail(emails: FakeEmail[]) {
         messageId: msg.clientMessageId,
         sendAttemptId: msg.sendAttemptId,
       });
+    },
+    async thread(threadId: string): Promise<MailMessage[]> {
+      return allEmails().filter((e) => (e.threadId ?? `t-${e.id}`) === threadId).map(toMessage).sort((a, b) => b.date - a.date);
     },
     async markRead(id: string) { actions.push(`read:${id}`); },
     async archive(threadId: string) { actions.push(`archive:${threadId}`); },

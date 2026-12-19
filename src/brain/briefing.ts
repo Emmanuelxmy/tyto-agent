@@ -4,14 +4,12 @@ import { shortSubject, spokenName, spokenTime } from '../gmail/text';
 
 // How Tyto talks about an email without reading all of it. Everything here is
 // either a fact from the headers or a quotation, and the wording says which:
-// "asks" and "writes" introduce someone's exact words.
+// "asks", or a colon, introduces someone's exact words.
 
 export interface Noted {
   message: MailMessage;
   digest: Digest;
 }
-
-const VERB: Record<Point['kind'], string> = { question: 'asks', request: 'writes', change: 'writes', deadline: 'mentions a date' };
 
 const isToday = (ms: number, now: number) => new Date(ms).toDateString() === new Date(now).toDateString();
 
@@ -20,14 +18,16 @@ export function about(m: { subject: string }, words = 7): string {
   return subject === 'no subject' ? '' : subject;
 }
 
-// "David Kim, about Tomorrow's meeting, asks: “Could we do three?”"
+// "David Kim asks: “Could we do three?”" "The school about Field trip form: “…”"
 // Anything not from today says when, because "due Friday" depends on it.
 export function pointLine({ message }: Noted, point: Point, now: number, withSubject = true): string {
   const { text, cut } = clip(point.quote);
-  const subject = withSubject ? about(message) : '';
+  // A question speaks for itself; anything else needs its subject.
+  const subject = withSubject && point.kind !== 'question' ? about(message) : '';
   const when = isToday(message.date, now) ? '' : `, ${spokenTime(message.date, now)}`;
   const quote = `“${text}”`;
-  return `${spokenName(message.from)}${subject ? `, about ${subject},` : ''} ${VERB[point.kind]}${when}: ${quote}${cut ? ' and goes on.' : ''}`;
+  const who = `${spokenName(message.from)}${subject ? ` about ${subject}` : ''}`;
+  return `${who}${point.kind === 'question' ? ' asks' : ''}${when}: ${quote}${cut ? ' and goes on.' : ''}`;
 }
 
 export const MAX_HIGHLIGHTS = 2;
@@ -55,8 +55,8 @@ export function alsoFrom(others: Noted[]): string {
   return ` There's also email from ${list}${automated ? `, and ${automated} that look${automated === 1 ? 's' : ''} automated` : ''}.`;
 }
 
-// "Mom, about Dinner, and Alex Lee, about Budget"
+// "Mom about Dinner and Alex Lee about Budget"
 export function nameThem(messages: { from: MailMessage['from']; subject: string }[]): string {
-  const items = messages.map((m) => `${spokenName(m.from)}${about(m) ? `, about ${about(m)}` : ''}`);
-  return items.length > 1 ? `${items.slice(0, -1).join('; ')}; and ${items[items.length - 1]}` : items[0] ?? '';
+  const items = messages.map((m) => `${spokenName(m.from)}${about(m) ? ` about ${about(m)}` : ''}`);
+  return items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0] ?? '';
 }

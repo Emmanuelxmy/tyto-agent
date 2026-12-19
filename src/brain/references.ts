@@ -26,6 +26,14 @@ export function differentSenders(a: MailSummary, b: MailSummary, asked: string):
   return !(org === organisation(b.from?.email ?? '') && normalize(asked).replace(/\s/g, '').includes(org) && !!org);
 }
 
+// The same, by what the emails say, for "the one about Friday".
+export function pickByText(options: { body: string }[], said: string): number {
+  const asked = words(said).filter((w) => !FILLER.has(w));
+  if (!asked.length || asked.length > 5) return -1;
+  const fits = options.map((m) => { const theirs = new Set(words(m.body)); return asked.every((w) => theirs.has(w)); });
+  return fits.filter(Boolean).length === 1 ? fits.indexOf(true) : -1;
+}
+
 // The one option that fits what they said, or -1 if none or several do.
 // `strict` is for remarks that may not be about an email at all: most of the
 // words have to fit, not just one.

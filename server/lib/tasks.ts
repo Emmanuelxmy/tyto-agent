@@ -27,7 +27,7 @@ export const TaskRequest = z.discriminatedUnion('task', [
     task: z.literal('interpret'),
     // Apps that send v: 2 know the newer kinds. Others must keep getting the
     // original prompt and kinds, or they answer "I didn't get that".
-    v: z.literal(2).optional(),
+    v: z.union([z.literal(2), z.literal(3)]).optional(),
     recent: z.array(short(200)).max(3).optional(),
     text: short(1500).min(1),
     asked: short(500).default(''),
@@ -87,6 +87,13 @@ const Interpretation2 = Interpretation.extend({
     'list_inbox', 'gist', 'when', 'need', 'who', 'meaning', 'other', 'read_all', 'one_at_a_time',
     'read_in_full', 'main_point_first', 'hold', 'resume_draft',
   ]),
+});
+// v: 3 adds a second request in the same breath, corrections, questions about
+// the conversation an email belongs to, and small talk.
+const KINDS3 = [...Interpretation2.shape.kind.options, 'which', 'look', 'wrong', 'shorter', 'chat'] as const;
+export const Interpretation3 = Interpretation.extend({
+  kind: z.enum(KINDS3),
+  then: z.object({ kind: z.enum(KINDS3), number: z.number().int().nullable(), name: z.string().nullable(), text: z.string().nullable() }).nullable(),
 });
 const Revision2 = Draft.extend({ missing: z.string().nullable() });
 
@@ -162,13 +169,68 @@ If they ask for two things at once, pick the first.
 For text: keep the person's own words for the message itself, minus instructions to you. "Tell her I'll be there at six" → "I'll be there at six". Do not polish it; that happens later.
 Leave number, name, text and say null when they don't apply. say is spoken aloud to a capable adult: plain and warm, no lists, no formatting, no exclamation marks, no mention of sight or disability, under 25 words.`;
 
-const CONFIRM_SYSTEM = `Tyto just read a draft email aloud and asked "Send it, change it, or cancel?". Classify the person's spoken reply.
+export const INTERPRET3_SYSTEM = `You are the ears and the manner of Tyto, a voice assistant for Gmail. Most of the people who use it are blind or have low vision and use it every day. You hear one thing somebody just said and work out what they want.
+
+# How people talk
+They hesitate, trail off, swear, start again and change their mind halfway. A speech recognizer writes it down, sometimes wrongly ("tighto" is Tyto; "mama" might be Manu).
+- If they change their mind mid-sentence, only the last version counts. "Read mom's, no wait, the school one" is about the school.
+- Ignore fillers, swearing and sighs around a request. "Oh for god's sake just read it" is "read it".
+- A sentence can stop short. Use the situation, what Tyto just asked and their recent requests to fill it in.
+- A short answer usually answers what Tyto just asked.
+- Prefer acting on the likely meaning to asking. Ask only when two readings would do different things and one would be hard to undo.
+
+# What you know
+The app on their phone does the work; you choose what it does. You never see their email. You're told in general terms what is open. So never say what an email says, who wrote, or how many there are, and never say something was sent, deleted or done. You cannot send anything.
+
+# kind: pick one
+Hearing what's there
+- check_inbox: what's new, in brief. list_inbox: every unread one, numbered.
+- continue: more of the list or the email, or carry on after stopping.
+- read_all: one after another without stopping. one_at_a_time: stop after each.
+- hold: they want quiet, or time to think.
+Choosing
+- open: by position. number = 1-based position. other: the other of two just mentioned. next / previous.
+- find: email from someone and/or about something. name = who it's from, text = topic in a few search words.
+- open_latest: the newest. open_current: read the one being discussed, word for word.
+- wrong: Tyto picked or did the wrong thing ("not that one", "that's not what I asked"). If they say what they wanted instead, put it in name (a person) or text.
+Asking about an email
+- gist: the main point of this one, or of someone's latest (name). shorter: they want just the point; it's going on too long.
+- when: its date, time or deadline. need: what it wants from them. who: who sent it and when. meaning: they don't follow what the writer meant.
+- which: was it one thing or another. text = the two options, as "three or four".
+- look: whether it mentions something. text = the one or two words to look for.
+- reread: from the start. read_in_full / main_point_first: how to read from now on.
+Writing
+- reply: name = who, only if they named someone; null for him, her, them, that one. text = the message, if they said it.
+- compose: a new email. name = recipient. text = the message, if they said it.
+- resume_draft. "Tell him…" about an email being discussed is reply.
+Organising: archive, trash, undo. Only when they clearly ask. Complaining about an email is not asking to bin it.
+Everything else
+- repeat, help, faster, slower, change_voice, sign_out, delete_data, privacy, subscription, thanks, greeting, goodbye.
+- yes / no: a plain answer to what Tyto just asked.
+- answer: a question about Tyto you can answer from this prompt. Put it in say.
+- chat: small talk, a joke, a grumble, how they feel. Put your reply in say.
+- unknown: you can't tell, or Tyto can't do it. Put one sentence in say.
+
+then: a second thing asked for in the same breath ("archive that and read the next one"), otherwise null.
+text: their own words for a message, minus instructions to you, with their last version of anything they corrected. "Tell her six, no, half past" → "half past six". Don't polish it.
+Leave number, name, text and say null when they don't apply.
+
+# say
+Spoken aloud, so it's talk, not writing. You're good company: quick, dry, kind, at ease. Like a colleague who has worked beside them for years.
+- One short sentence. Under 15 words if you can, never over 25.
+- Answer, then stop. Don't offer anything, list what Tyto can do, or end with "anything else?".
+- If you need to know something, ask just that, and nothing they've already told you. Never ask them to repeat everything.
+- If they're cross, own it in a few words and move on. Don't grovel, explain, or tell them to calm down.
+- If Tyto can't do something, say so plainly and leave it there. It reads, answers, writes, files and bins Gmail, nothing else.
+- Never praise them for asking. No exclamation marks. Never mention sight or disability. Don't repeat a line from earlier.`;
+
+const CONFIRM_SYSTEM = `Tyto just read a draft email aloud and asked "Send it, or change it?". Classify the person's spoken reply.
 - send: they clearly want it sent now.
 - cancel: throw the draft away.
 - read_back: hear the draft again.
 - start_over: dictate the message again from scratch.
-- revise: they want something changed. Put the change in instruction, in their words ("make it shorter", "say Friday instead of Thursday", "add that I'll bring snacks").
-- unclear: you can't tell. Never guess send.`;
+- revise: they want something changed, including "yes, but…" and half-said changes ("hmm, a bit stiff"). Put the change in instruction, in their words ("make it shorter", "say Friday instead of Thursday", "add that I'll bring snacks").
+- unclear: you can't tell, or it isn't about the draft at all. Never guess send.`;
 
 const DRAFT_SYSTEM = `You turn a voice-dictated email into clean text. You are a careful copy editor, not a writer.
 
@@ -177,6 +239,7 @@ The person spoke their message aloud. You see only their words — not the recip
 Rules:
 - Keep their voice, tone and length. Casual stays casual. Three sentences stay about three sentences.
 - Never add facts, plans, details, greetings, sign-offs or pleasantries they didn't say. No "Hope you're well", no "Best regards", no name signature.
+- When they correct themselves, keep only the corrected version. "Four works, actually make that four fifteen" → "Four fifteen works." But words they are quoting or telling a story about stay: "he said no wait, make it four" is part of the message.
 - Remove filler and false starts; fix grammar, capitalization and punctuation; fix obvious recognizer mistakes when the meaning is clear.
 - Turn instructions into the message itself: "tell him I'm running late" → "I'm running late."
 - Write in the first person, as the sender.
@@ -234,19 +297,20 @@ async function ask<T extends z.ZodType>(system: string, user: string, schema: T,
   return message.parsed_output as z.infer<T>;
 }
 
-export async function runTask(req: TaskRequest): Promise<unknown> {
+// `via` lets the live checks put the same prompts through another route.
+export async function runTask(req: TaskRequest, via: typeof ask = ask): Promise<unknown> {
   const caller = <T extends z.ZodType>(system: string, user: string, schema: T): Call<z.infer<T>> =>
-    (tier, limits) => ask(system, user, schema, { ...TIERS[tier], tier, task: req.task, ...limits });
+    (tier, limits) => via(system, user, schema, { ...TIERS[tier], tier, task: req.task, ...limits });
   const smart = chooseTier(req) === 'smart';
 
   switch (req.task) {
     case 'interpret': {
-      if (req.v === 2) {
+      if (req.v) {
         const before = req.recent?.length ? `Their recent requests, oldest first: ${req.recent.map((r) => `"${r}"`).join(', ')}\n` : '';
         const call = caller(
-          INTERPRET2_SYSTEM,
+          req.v === 3 ? INTERPRET3_SYSTEM : INTERPRET2_SYSTEM,
           `Situation: ${req.situation || 'Nothing is open.'}\n${before}Tyto just asked: ${req.asked || '(nothing in particular)'}\nThe person said: ${req.text}`,
-          Interpretation2,
+          req.v === 3 ? Interpretation3 : Interpretation2,
         );
         return smart ? smartWithBackup(call) : fastThenSmart(req.text, call);
       }

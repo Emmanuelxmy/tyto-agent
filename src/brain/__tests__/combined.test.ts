@@ -25,7 +25,7 @@ describe('a draft that has been somewhere else must be read out again', () => {
     const { a, mail } = setup();
     await go(a, ...draft, ...lines.slice(0, -1));
     const back = await a.handle(lines[lines.length - 1]);
-    expect(back.say).toMatch(/Your reply to .*Send it, change it, or cancel\?/);
+    expect(back.say).toMatch(/Your reply to .*Send it, or change it\?/);
     back.onSpoken?.('stopped'); // not heard to the end
     expect((await a.handle('send')).say).not.toMatch(/^Sent/);
     expect(mail.sent).toHaveLength(0);
@@ -76,7 +76,7 @@ it('a pause drops a half-finished "which one?", so a later name cannot archive a
   const made = makeDeps({ emails: [INBOX[0], { ...INBOX[1], body: 'Can you send me the budget today?' }] });
   const a = new Assistant(made.deps);
   await go(a, "what's new");
-  expect(await go(a, 'archive it')).toMatch(/^Do you mean/);
+  expect(await go(a, 'archive it')).toMatch(/^Sarah Jones or Alex Lee\?$/);
   a.onSessionEnd();
   a.opener(true);
   await go(a, 'alex');
@@ -88,7 +88,7 @@ it('a briefing never marks mail read, and an unheard short email stays unread', 
   await go(a, "what's new");
   expect(mail.actions).toEqual([]);
   const told = await a.handle('what did mom say');
-  expect(told.say).toMatch(/whole message/);
+  expect(told.say).toMatch(/Call me when you can/);
   told.onSpoken?.('stopped');
   expect(mail.actions).toEqual([]);
 });

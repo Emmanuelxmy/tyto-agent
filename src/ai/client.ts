@@ -25,6 +25,11 @@ export const AI_LIMITS = {
   interpretText: 1500,
 } as const;
 
+// The newest request format the live server understands. An older server turns
+// the newer one down, so the app steps back once and remembers.
+let protocol: 2 | 3 = 3;
+export const _resetProtocolForTest = () => { protocol = 3; };
+
 async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
   const token = await getIdentityToken();
   if (!token) return null;
@@ -39,6 +44,7 @@ async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.ok) {
+      if (res.status === 400 && payload.v === 3) protocol = 2;
       console.warn('[ai]', payload.task, res.status, data?.error);
       return null;
     }
@@ -62,6 +68,10 @@ export interface Interpreted {
   command: Command;
   // Present for 'answer' and 'unknown': what Tyto should say.
   say?: string;
+  // A second thing asked for in the same breath.
+  more?: Command[];
+  // Small talk: an answer, not a failure to understand.
+  chat?: boolean;
 }
 
 interface RawInterpretation {
@@ -70,10 +80,17 @@ interface RawInterpretation {
   name: string | null;
   text: string | null;
   say: string | null;
+  then?: Omit<RawInterpretation, 'say' | 'then'> | null; // v: 3
 }
 
 // Map the model's answer onto a Command, dropping anything malformed.
 export function toCommand(raw: RawInterpretation | null): Interpreted | null {
+  const first = readOne(raw);
+  const second = first && raw?.then ? readOne({ ...raw.then, say: null }) : null;
+  return second && second.command.kind !== 'unknown' ? { ...first!, more: [second.command] } : first;
+}
+
+function readOne(raw: RawInterpretation | null): Interpreted | null {
   if (!raw || typeof raw.kind !== 'string') return null;
   const named = str(raw.name, 200);
   // "him" is whoever is being discussed, which the phone knows and the AI doesn't.
@@ -103,6 +120,18 @@ export function toCommand(raw: RawInterpretation | null): Interpreted | null {
       return { command: { kind: 'gist', ...(name ? { sender: name } : {}) } };
     case 'hold':
       return { command: { kind: 'pause' } };
+    case 'chat':
+      return say ? { command: { kind: 'unknown' }, say, chat: true } : { command: { kind: 'unknown' } };
+    case 'which': {
+      const [a, b] = (text ?? '').split(/\s+or\s+/i);
+      return a && b ? { command: { kind: 'which', a: a.toLowerCase(), b: b.toLowerCase() } } : null;
+    }
+    case 'look':
+      return text ? { command: { kind: 'look', text: text.toLowerCase() } } : null;
+    case 'wrong':
+      return { command: { kind: 'wrong', ...(name || text ? { instead: (name ?? text)!.toLowerCase() } : {}) } };
+    case 'shorter':
+      return { command: { kind: 'shorter' } };
     case 'when': case 'need': case 'who':
       return { command: { kind: 'ask', aspect: raw.kind } };
     case 'read_in_full': case 'main_point_first':
@@ -128,10 +157,13 @@ export function toCommand(raw: RawInterpretation | null): Interpreted | null {
 export async function interpret(text: string, asked: string, situation: string, recent: string[] = []): Promise<Interpreted | null> {
   const clean = text.trim();
   if (!clean || clean.length > AI_LIMITS.interpretText) return null;
-  return toCommand(await call<RawInterpretation>({
-    task: 'interpret', v: 2, text: clean, asked: asked.slice(0, 500), situation: situation.slice(0, 500),
+  const ask = () => call<RawInterpretation>({
+    task: 'interpret', v: protocol, text: clean, asked: asked.slice(0, 500), situation: situation.slice(0, 500),
     recent: recent.slice(-3).map((s) => s.slice(0, 200)),
-  }));
+  });
+  const tried = protocol;
+  const raw = await ask();
+  return toCommand(raw ?? (protocol === tried ? null : await ask()));
 }
 
 export type ConfirmDecision =

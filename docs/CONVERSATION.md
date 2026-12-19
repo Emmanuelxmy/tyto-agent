@@ -79,6 +79,73 @@ briefing downloads up to 8 emails from Gmail instead of 5 headers.
 No reason to change model yet. Run the live checks first; if one fails, fix the
 prompt before considering a dearer model.
 
+## How Tyto talks (natural conversation)
+
+Built on `feat/natural-conversation` from the brief in
+`Business-HQ/tyto/conversation-redesign.md`.
+
+**What was wrong.** 64 lines of code told people what to say (now 18). They were fixed
+in the code, so nothing the model understood could change them. The pending question was
+thrown away before Tyto knew whether it had understood the answer. The model could
+return one command per sentence and had no way to say "they're correcting me". And
+"stop" or "never mind" threw a draft away.
+
+**How a sentence is handled now**
+
+1. `src/brain/speech.ts` takes off ums, stutters, swearing and abandoned first halves,
+   on the phone. "Read mom's, no wait, the school one" is about the school.
+2. If that is plainly a command, it runs at once with no AI.
+3. Otherwise the model gets it (`INTERPRET3_SYSTEM` in `server/lib/tasks.ts`). It can
+   return two requests, a correction, a question about the email, or its own short
+   reply to small talk.
+4. If neither understands, the question stays open and is asked a different way. Three
+   misses in a row lead to one offer of help.
+
+**House rules**, enforced on every line by `manners()` in `src/evals/harness.ts`:
+no capability lists unless asked, no "anything else?", no repeating a failed prompt, no
+call-centre phrases. After reading an email Tyto says nothing: the chime is enough.
+Silence gets silence.
+
+**Corrections**
+
+| They say | Tyto |
+|---|---|
+| "Not that one" | Moves to the other candidate, or asks if there are several |
+| "No, I meant the school" | Same request, different email |
+| "That's not what I meant" after archiving | Puts it back |
+| "I said fifteen, not fifty", "yes, but change Friday to Monday" | Changes that one thing on the phone, reads it again |
+| "Never mind" | Not sent, draft kept. "Cancel" bins it, "undo" brings it back |
+| "Stop", "wait" | Goes quiet. Nothing is lost |
+| "Was it three or four?" | Answers from the conversation the email belongs to |
+
+**Sending is unchanged.** Only "send", "send it" or "send now", exactly as said,
+straight after the whole draft was heard. Tidied-up speech is never used to allow a
+send. The one difference: "send" too early now reads the draft out instead of
+explaining what to say. `src/evals/__tests__/chaos.test.ts` plays 1,500 muddled
+conversations against an AI that always gives the most dangerous answer it can.
+
+**Checks.** `npx jest src/evals` needs no network. `npm run eval -- --live` in `server/`
+puts 78 sentences through the real model; `-- --claude` uses a Claude Code sign-in.
+
+### For Antigravity
+
+No file in `src/voice` or `src/ui`, and not `src/brain/conversation.ts`, changed here.
+Needed from that side:
+
+- `onSilence`, "wait" and "stop" now return `{ say: '', then: 'pause' }`. The end chime
+  is the only cue, so it must always play, and never over a call.
+- Dictation ends after 2.4 seconds of quiet. The brief's three-second thinking pause
+  will cut people off until that changes.
+- A `{ say: '' }` turn that keeps listening ("lovely, thanks") just chimes again.
+
+### Not done
+
+- **Summaries in Tyto's own words.** "Alex moved Friday to four" needs something to read
+  the email. Tyto quotes the key line instead. Paraphrasing means either sending email
+  to Claude, which breaks the privacy promise made to users and Google, or a model on
+  the phone.
+- Servers without version 3 still work: the app steps back to version 2 once.
+
 ## Merged into build 31
 
 This work is combined with the pausing and send safeguards on `release/build-31`.

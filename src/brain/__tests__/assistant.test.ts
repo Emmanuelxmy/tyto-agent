@@ -16,7 +16,7 @@ describe('reading email', () => {
     const { deps } = makeDeps({ emails: INBOX });
     const turn = await new Assistant(deps).handle('list my email');
     expect(turn.say).toBe(
-      'You have 3 unread emails. 1, Sarah Jones: Coffee Thursday?, 2 hours ago. 2, Alex Lee: Budget, 5 hours ago. 3, Mom: Dinner, yesterday. Want me to read the first one? Or say a number.',
+      'You have 3 unread emails. 1, Sarah Jones: Coffee Thursday?, 2 hours ago. 2, Alex Lee: Budget, 5 hours ago. 3, Mom: Dinner, yesterday.',
     );
   });
 
@@ -61,12 +61,12 @@ describe('reading email', () => {
     const a = new Assistant(deps);
     const first = await a.handle('list my email');
     expect(first.say).toMatch(/^You have 12 unread emails\. 1, Person 0/);
-    expect(first.say).toMatch(/3, Person 2: Subject 2, 12 minutes ago\. Want me to read the first one\? Or say a number, or "more" for the next 3\.$/);
+    expect(first.say).toMatch(/3, Person 2: Subject 2, 12 minutes ago\. And 9 more\.$/);
     const second = await a.handle('more');
-    expect(second.say).toMatch(/^4, Person 3.*6, Person 5.*Say a number to hear one, or "more" for the next 3\.$/);
+    expect(second.say).toMatch(/^4, Person 3.*6, Person 5.*And 6 more\.$/);
     await a.handle('more');
     const third = await a.handle('more');
-    expect(third.say).toMatch(/^10, Person 9.*12, Person 11.*Say a number to hear one\.$/);
+    expect(third.say).toMatch(/^10, Person 9.*12, Person 11.* ago\.$/);
     expect((await a.handle('number 12')).say).toMatch(/^From Person 11/);
   });
 
@@ -75,7 +75,7 @@ describe('reading email', () => {
     const { deps } = makeDeps({ emails: [{ id: 'n', from: 'News <news@x.com>', subject: 'Weekly', body: long, minutesAgo: 5 }] });
     const a = new Assistant(deps);
     const part1 = await a.handle('read my latest email');
-    expect(part1.say).toMatch(/Want me to keep going\?$/);
+    expect(part1.say).toMatch(/There's more\.$/);
     expect(part1.say.length).toBeLessThan(2900);
     const part2 = await a.handle('yes');
     expect(part2.say).not.toMatch(/^From News/);
@@ -90,7 +90,7 @@ describe('reading email', () => {
     const { deps } = makeDeps({ emails });
     const a = new Assistant(deps);
     const found = await a.handle('find emails about dinner');
-    expect(found.say).toBe("I found 2 emails about dinner, newest first. 1, Mom: Dinner, yesterday. 2, Sarah Jones: Dinner Friday, on Friday. Want me to read the first one? Or say a number.");
+    expect(found.say).toBe("I found 2 emails about dinner, newest first. 1, Mom: Dinner, yesterday. 2, Sarah Jones: Dinner Friday, on Friday.");
     expect((await a.handle('number two')).say).toMatch(/^From Sarah Jones, on Friday\. Subject: Dinner Friday\. Dinner at 8\?/);
     expect((await a.handle('next')).say).toBe('That was the last one I found.');
     expect((await a.handle('emails from sarah about dinner')).say).toMatch(/^From Sarah Jones, on Friday\. Subject: Dinner Friday/);
@@ -107,10 +107,10 @@ describe('reading email', () => {
     const { deps, mail } = makeDeps({ emails: INBOX });
     const a = new Assistant(deps);
     await say(a, 'check my email', 'number one');
-    expect((await a.handle('archive it')).say).toBe('Archived. Want to hear the next one? Say undo if that was a mistake.');
-    expect((await a.handle('undo')).say).toBe("Okay, it's back in your inbox.");
+    expect((await a.handle('archive it')).say).toBe('Archived.');
+    expect((await a.handle('undo')).say).toBe("It's back in your inbox.");
     expect(mail.actions).toEqual(['read:a', 'archive:t-a', 'unarchive:t-a']);
-    expect((await a.handle('yes')).say).toMatch(/^Okay|^What would/);
+    expect((await a.handle('yes')).say).toBe('');
   });
 
   it('explains when an old sign-in cannot modify the inbox', async () => {
@@ -159,7 +159,7 @@ describe('when a send fails', () => {
     expect(turn.then).toBe('end');
     expect(turn.say).toMatch(/lost access.*kept your draft/);
     const resumed = a.opener();
-    expect(resumed.say).toMatch(/^You have a draft to Sarah Jones/);
+    expect(resumed.say).toMatch(/^Here's your draft/);
     resumed.onSpoken?.('done');
     expect((await a.handle('send')).say).toBe('Sent to Sarah Jones.');
     expect(mail.sent).toHaveLength(1);
@@ -173,14 +173,14 @@ describe('writing email', () => {
     const { deps, mail } = makeDeps({ people: { sarah: [sarah] } });
     const a = new Assistant(deps);
     const draft = await a.handle('email sarah');
-    expect(draft).toEqual({ say: 'An email to Sarah Jones. What should it say?', listen: 'dictation' });
+    expect(draft).toEqual({ say: 'To Sarah Jones. Go ahead.', listen: 'dictation' });
     const readback = await a.handle("um I'm running late");
-    expect(readback.say).toBe("To Sarah Jones. Subject: Drafted subject. Polished: um I'm running late Send it, change it, or cancel?");
+    expect(readback.say).toBe("To Sarah Jones. Subject: Drafted subject. Polished: um I'm running late Send it, or change it?");
     readback.onSpoken?.('done');
     // "send it tomorrow" is not "send" and makes the prior readback stale.
     await a.handle('send it tomorrow');
     expect(mail.sent).toHaveLength(0);
-    expect((await a.handle('send')).say).toMatch(/read the current draft back/i);
+    expect((await a.handle('send')).say).toMatch(/read it back first/i);
     expect(mail.sent).toHaveLength(0);
     const fresh = await a.handle('read it back');
     fresh.onSpoken?.('done');
@@ -197,7 +197,7 @@ describe('writing email', () => {
   it('picks a clear favourite without asking', async () => {
     const rare = { name: 'Sarah Lee', email: 'slee@acme.com', score: 1 };
     const { deps } = makeDeps({ people: { sarah: [sarah, rare] } });
-    expect((await new Assistant(deps).handle('email sarah')).say).toBe('An email to Sarah Jones. What should it say?');
+    expect((await new Assistant(deps).handle('email sarah')).say).toBe('To Sarah Jones. Go ahead.');
   });
 
   it('asks which person when the name is ambiguous', async () => {
@@ -205,7 +205,7 @@ describe('writing email', () => {
     const { deps, mail } = makeDeps({ people: { sarah: [sarah, work] } });
     const a = new Assistant(deps);
     expect((await a.handle('email sarah')).say).toBe('I found 2 people called sarah. 1, Sarah Jones, at example. 2, Sarah Lee, at acme. Which one?');
-    expect((await a.handle('the second one')).say).toBe('An email to Sarah Lee. What should it say?');
+    expect((await a.handle('the second one')).say).toBe('To Sarah Lee. Go ahead.');
     await say(a, 'lunch is moved to noon', 'send');
     expect(mail.sent[0].msg.to).toBe('slee@acme.com');
   });
@@ -213,15 +213,15 @@ describe('writing email', () => {
   it('asks for a name that matches nobody again', async () => {
     const { deps } = makeDeps({ people: {} });
     const a = new Assistant(deps);
-    expect((await a.handle('email zelda')).say).toMatch(/^I couldn't find anyone called zelda/);
-    expect((await a.handle('zelda@castle.org')).say).toBe('An email to zelda@castle.org. What should it say?');
+    expect((await a.handle('email zelda')).say).toMatch(/^I can't find zelda/);
+    expect((await a.handle('zelda@castle.org')).say).toBe('To zelda@castle.org. Go ahead.');
   });
 
   it('understands spoken email addresses', async () => {
     const { deps } = makeDeps();
     const a = new Assistant(deps);
     await a.handle('write an email');
-    expect((await a.handle('bob dot smith at gmail dot com')).say).toBe('An email to bob.smith@gmail.com. What should it say?');
+    expect((await a.handle('bob dot smith at gmail dot com')).say).toBe('To bob.smith@gmail.com. Go ahead.');
   });
 
   it('applies spoken edits, and the AI can never send on its own', async () => {
@@ -232,11 +232,11 @@ describe('writing email', () => {
     const a = new Assistant(deps);
     await say(a, 'email sarah', 'running late');
     const revised = await a.handle('can you make it shorter');
-    expect(revised.say).toMatch(/^Okay, here's the new version\. To Sarah Jones\. .*\[make it shorter\] Send it, change it, or cancel\?$/);
+    expect(revised.say).toMatch(/^Okay\. To Sarah Jones\. .*\[make it shorter\] Send it, or change it\?$/);
     revised.onSpoken?.('done');
     // The fake AI says "send" to everything, but AI can never authorize a send.
-    expect((await a.handle('the thing about lunch')).say).toMatch(/didn't send it/i);
-    expect((await a.handle('yep go ahead')).say).toMatch(/didn't send it/i);
+    expect((await a.handle('the thing about lunch')).say).toMatch(/not sent/i);
+    expect((await a.handle('yep go ahead')).say).toMatch(/not sent/i);
     expect(mail.sent).toHaveLength(0);
     const fresh = await a.handle('read it back');
     fresh.onSpoken?.('done');
@@ -260,7 +260,7 @@ describe('writing email', () => {
     const { deps, mail } = makeDeps({ people: { sarah: [sarah] } });
     const a = new Assistant(deps);
     await say(a, 'email sarah', 'running late');
-    expect((await a.handle('cancel')).say).toBe(`Okay, I've thrown that draft away. Say "undo" if that was a mistake. What next?`);
+    expect((await a.handle('cancel')).say).toBe("Okay, it's gone. Undo if you want it back.");
     expect((await a.handle('send')).say).not.toMatch(/^Sent/);
     expect(mail.sent).toHaveLength(0);
   });
@@ -280,9 +280,9 @@ describe('writing email', () => {
     const { deps, mail } = makeDeps({ emails });
     const a = new Assistant(deps);
     await say(a, 'check my email', 'yes');
-    expect((await a.handle('reply')).say).toBe('Replying to Sarah. Replies go to a different address, sarah dot personal at example dot com. What would you like to say?');
+    expect((await a.handle('reply')).say).toBe('Replying to Sarah. Replies go to a different address, sarah dot personal at example dot com. Go ahead.');
     const readback = await a.handle('sounds great');
-    expect(readback.say).toBe('Your reply to Sarah. Replies go to a different address, sarah dot personal at example dot com. Subject: Re: Coffee Thursday?. Polished: sounds great Send it, change it, or cancel?');
+    expect(readback.say).toBe('Your reply to Sarah. Replies go to a different address, sarah dot personal at example dot com. Polished: sounds great Send it, or change it?');
     readback.onSpoken?.('done');
     await a.handle('send');
     expect(mail.sent[0]).toMatchObject({
@@ -297,7 +297,7 @@ describe('writing email', () => {
     const { deps } = makeDeps({ emails: INBOX });
     const a = new Assistant(deps);
     await say(a, 'number one');
-    expect((await a.handle('reply saying yes thursday works')).say).toBe('Your reply to Sarah Jones. Subject: Re: Coffee Thursday?. Polished: yes thursday works Send it, change it, or cancel?');
+    expect((await a.handle('reply saying yes thursday works')).say).toBe('Your reply to Sarah Jones. Polished: yes thursday works Send it, or change it?');
   });
 
   it('routes free-form requests through the AI', async () => {
@@ -305,7 +305,7 @@ describe('writing email', () => {
     const { deps } = makeDeps({ people: { sarah: [sarah] }, ai: { interpret } });
     const turn = await new Assistant(deps).handle('shoot sarah a note telling her I will be there at six');
     expect(interpret).toHaveBeenCalled();
-    expect(turn.say).toBe("To Sarah Jones. Subject: Drafted subject. Polished: I'll be there at six Send it, change it, or cancel?");
+    expect(turn.say).toBe("To Sarah Jones. Subject: Drafted subject. Polished: I'll be there at six Send it, or change it?");
   });
 
   it('keeps working on plain commands when the AI is offline', async () => {
@@ -318,7 +318,7 @@ describe('writing email', () => {
     const a = new Assistant(deps);
     await say(a, 'email sarah', 'running late');
     expect((await a.handle('goodbye')).then).toBe('end');
-    expect(a.opener().say).toMatch(/^You have a draft to Sarah Jones\. To Sarah Jones/);
+    expect(a.opener().say).toMatch(/^Here's your draft\. To Sarah Jones/);
   });
 });
 
@@ -327,7 +327,7 @@ describe('account + settings', () => {
     const { deps, account } = makeDeps();
     const a = new Assistant(deps);
     expect((await a.handle('delete my data')).say).toMatch(/Should I go ahead\?$/);
-    expect((await a.handle('no')).say).toBe('Okay, nothing was deleted. What next?');
+    expect((await a.handle('no')).say).toBe('Okay, nothing was deleted.');
     expect(account.wiped).toBe(false);
     await a.handle('delete my data');
     const yes = await a.handle('yes');

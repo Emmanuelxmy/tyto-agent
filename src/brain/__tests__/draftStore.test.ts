@@ -37,10 +37,10 @@ describe('drafts survive Tyto being closed', () => {
     (await draftReply(one.a)).onSpoken?.('done');
     await tick();
     const two = await launch();
-    expect((await two.a.handle('send')).say).toMatch(/read the current draft back/);
+    expect((await two.a.handle('send')).say).toMatch(/read it back first/);
     expect(two.mail.sent).toHaveLength(0);
     const back = two.a.opener();
-    expect(back.say).toMatch(/^You have a draft to Sarah Jones\. .*Polished: see you at four/);
+    expect(back.say).toMatch(/^Here's your draft. .*Sarah Jones\. .*Polished: see you at four/);
     back.onSpoken?.('done');
     expect((await two.a.handle('send')).say).toMatch(/^Sent/);
     expect(two.mail.sent[0]).toMatchObject({ threadId: 't-a', msg: { to: 'sarah@example.com' } });

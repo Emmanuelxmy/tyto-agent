@@ -8,6 +8,7 @@ import { spokenName, toSpeakable } from '../gmail/text';
 import type { SpeakOutcome } from '../voice/speaker';
 import { matchCommand, normalize } from './commands';
 import { unsaidNote } from './drift';
+import { applySwap, mendDictation, swapIn, understand } from './speech';
 import type { InputMeta, Turn } from './types';
 import type { DraftStage, DraftView } from './view';
 
@@ -48,6 +49,8 @@ export interface SavedDraft {
 
 export type ComposeOutcome =
   | { turn: Turn }
+  // Didn't make sense as an answer about this draft.
+  | { turn: Turn; unclear: true }
   | { send: ReadyDraft; identifiers: SendIdentifiers; duplicateConfirmed?: boolean }
   | { checkSent: { draft: ReadyDraft; identifiers: SendIdentifiers | null } };
 
@@ -71,8 +74,10 @@ const BLOCKED_SEND_PHRASE = /\b(?:don't|do not|dont|never|not)\s+send\b|^(?:(?:w
 // Starts another email; it must not be mistaken for an answer about this one.
 const NEW_EMAIL = /^(?:please )?send (?:an?|another|a new) (?:e-?mail|message|note) to /;
 const CHANGE_PART = /^(?:the )?(?:subject(?: line)?|message|body|whole message|text|e-?mail)$/;
-const CANCEL = new Set(['cancel', 'cancel it', 'cancel that', 'cancel the email', 'never mind', 'nevermind', 'forget it', 'forget about it', 'discard', 'discard it', 'delete the draft', 'throw it away', 'scrap it', 'delete it', 'delete that', 'stop']);
-const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read that back', 'read me the draft', 'read the draft', 'read back', 'repeat', 'repeat it', 'say it again', 'what does it say', 'how does it sound', 'again', 'what did you write', 'read it to me']);
+const CANCEL = new Set(['cancel', 'cancel it', 'cancel that', 'cancel the email', 'discard', 'discard it', 'delete the draft', 'throw it away', 'scrap it', 'delete it', 'delete that']);
+// Not now. Stops the sending, keeps the writing.
+const NOT_NOW = new Set(['never mind', 'nevermind', 'forget it', 'forget about it', 'leave it', 'leave it for now', 'not now', 'maybe later', 'later']);
+const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read that back', 'read me the draft', 'read the draft', 'read back', 'repeat', 'repeat it', 'say it again', 'what does it say', 'how does it sound', 'again', 'what did you write', 'read it to me', 'read that', 'read me that', 'read me that back', 'read it back to me', 'read that back to me', 'what have i got so far', 'what have i got']);
 const CHECK_SENT = new Set(['check sent', 'check my sent', 'check sent folder', 'check my sent folder', 'check sent mail', 'check sent email', 'check sent emails', 'did it send', 'did that send', 'did it go through', 'did that go through', 'was it sent']);
 const VERIFY_ADDRESS = new Set([
   'spell', 'spell it', 'spell the address', 'spell email', 'spell the email', 'spell their address',
@@ -82,7 +87,7 @@ const VERIFY_ADDRESS = new Set([
 ]);
 const SPELL_SUBJECT = new Set(['spell subject', 'spell the subject', 'spell subject line', 'spell the subject line']);
 const USE_ORIGINAL = new Set(['original', 'use original', 'use my original words', 'keep my original words', 'revert', 'undo edit']);
-const CHANGE = new Set(['change', 'change it', 'edit', 'edit it', 'make a change', 'fix it', 'fix', 'revise', 'revise it', 'change something', 'i want to change it', 'tweak it', 'no', 'wait', 'hold on']);
+const CHANGE = new Set(['change', 'change it', 'edit', 'edit it', 'make a change', 'fix it', 'fix', 'revise', 'revise it', 'change something', 'i want to change it', 'tweak it', 'no']);
 const CHANGE_RECIPIENT = new Set(['change recipient', 'change the recipient', 'different recipient', 'change who it goes to', 'change the person']);
 const START_OVER = new Set(['start over', 'redo', 'redo it', 'rewrite it', 'try again', 'say it again from scratch', 'let me say it again', 'let me try again', 'start again']);
 // Ends a message that was cut short, using just what was already said.
@@ -96,11 +101,11 @@ const UNDO_CHANGE = /^(?:undo|undo (?:that|it|the change|the last change)|(?:put
 const FIRST_VERSION = /^(?:go back to |use |i (?:liked|prefer|preferred) )?(?:the |my )?(?:original|first)(?: (?:version|one|wording|draft))?(?: better| please)?$/;
 // Plainly an edit, so one request to the AI (make it) is enough; no need to
 // ask first what they meant. Nothing here can lead to sending.
-const EDIT = /^(?:make (?:it|that|this|the)|say\b|add\b|also (?:say|mention|add|tell|ask)|mention|include|put in|change\b.+ (?:to|into|for)\b|change the|replace|swap|remove|take out|leave out|drop the|cut|delete the (?:part|bit|line|sentence|last|first|word)|don't (?:say|mention|include)|shorten|trim|tone (?:it|that) down|soften|(?:a (?:bit|little) )?(?:more|less) \w+|(?:a (?:bit|little) )?(?:shorter|longer|warmer|friendlier|softer|firmer|nicer|simpler|politer)|it should (?:say|be)|instead of|tell (?:him|her|them) (?:also|too|that))/;
+const EDIT = /^(?:make (?:it|that|this|the)|say\b|add\b|also (?:say|mention|add|tell|ask)|mention|include|put in|change\b.+ (?:to|into|for)\b|change the|replace|swap|remove|take out|and (?:also )?(?:say|tell|ask|add|mention)|leave out|drop the|cut|delete the (?:part|bit|line|sentence|last|first|word)|don't (?:say|mention|include)|shorten|trim|tone (?:it|that) down|soften|(?:a (?:bit|little) )?(?:more|less) \w+|(?:a (?:bit|little) )?(?:shorter|longer|warmer|friendlier|softer|firmer|nicer|simpler|politer)|it should (?:say|be)|instead of|tell (?:him|her|them) (?:also|too|that))/;
 const ASKING = /^(?:(?:ok|okay|yes|yeah|no|actually|wait|um|uh|and|but|hmm|maybe|please|can you|could you|would you|can we|could we|i want to|i'd like to|i want you to|let's|just) )+/;
 const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|dump|get rid|never ?mind|(?:don't|do not) (?:want|send|bother)|changed my mind)\b/;
 
-const CONFIRM_PROMPT = 'Send it, change it, or cancel?';
+const CONFIRM_PROMPT = 'Send it, or change it?';
 const DUPLICATE_CONFIRM_PROMPT = 'Say "check sent", "send anyway", "change it", or "cancel".';
 const DUPLICATE_WARNING = 'Warning: your last attempt may already have sent, so sending again could send a duplicate. ';
 
@@ -187,6 +192,7 @@ export class Composer {
   private step: Step | null = null;
   private draft: ReadyDraft = { to: '', toName: '', subject: '', body: '', reply: null };
   private originalDictation = '';
+  private unclearCount = -1;
   private held = ''; // dictation cut short by a pause or a call
   private replyNote = ''; // said when replies go somewhere other than the sender
   private candidates: Contact[] = [];
@@ -265,8 +271,12 @@ export class Composer {
     // Answers to "what should I change?" and "what should I put?".
     if (this.unfinished || (this.step === 'change' && CHANGE_PART.test(said))) return true;
     if (NEW_EMAIL.test(said)) return false;
-    return [SEND, RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
+    return [SEND, RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, NOT_NOW, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
       || UNDO_CHANGE.test(said) || FIRST_VERSION.test(said) || BLOCKED_SEND_PHRASE.test(said);
+  }
+
+  isEdit(said: string): boolean {
+    return !!swapIn(said) || EDIT.test(said.replace(ASKING, ''));
   }
 
   isSend(said: string): boolean {
@@ -307,11 +317,11 @@ export class Composer {
   private throwAway(): Turn {
     if (!this.draft.body) {
       this.cancel();
-      return { say: 'Okay, cancelled. What next?' };
+      return { say: 'Okay.' };
     }
     this.thrown = { ...this.snapshot(), step: 'confirm', unfinished: '' };
     this.cancel();
-    return { say: `Okay, I've thrown that draft away. Say "undo" if that was a mistake. What next?` };
+    return { say: "Okay, it's gone. Undo if you want it back." };
   }
 
   // Bring back a draft that was thrown away. Read out again, like any other.
@@ -367,16 +377,16 @@ export class Composer {
       case 'body':
         if (this.held) {
           return {
-            say: `You were writing to ${who}. So far you said: ${toSpeakable(this.held)}. Say the rest, or say "that's all" to use it as it is.`,
+            say: `You were writing to ${who}. So far: ${toSpeakable(this.held)}. Carry on, or tell me that's all.`,
             listen: 'dictation',
           };
         }
         if (this.step === 'message') return { say: `You were writing to ${who}. What should it say?`, listen: 'dictation' };
         this.step = 'confirm';
-        return this.makeReadbackTurn(`You have a draft to ${who}. `);
+        return this.makeReadbackTurn("Here's your draft. ");
       default:
         this.step = 'confirm';
-        return this.makeReadbackTurn(`You have a draft to ${who}. `);
+        return this.makeReadbackTurn("Here's your draft. ");
     }
   }
 
@@ -470,7 +480,7 @@ export class Composer {
       this.draft = this.replyDraft(opts.replyTo);
       if (message) return this.writeDraft(message);
       this.step = 'message';
-      return { say: `Replying to ${this.draft.toName}. ${this.replyNote}What would you like to say?`, listen: 'dictation' };
+      return { say: `Replying to ${this.draft.toName}. ${this.replyNote}Go ahead.`, listen: 'dictation' };
     }
     this.pendingMessage = message;
     if (!opts.to) {
@@ -507,7 +517,7 @@ export class Composer {
       return this.makeReadbackTurn('Switched. ');
     }
     this.step = 'message';
-    return { say: `Okay, replying to ${this.draft.toName} instead. ${this.replyNote}What would you like to say?`, listen: 'dictation' };
+    return { say: `Okay, ${this.draft.toName} instead. ${this.replyNote}Go ahead.`, listen: 'dictation' };
   }
 
   // "Send it to Sarah instead": becomes a new email, outside the old thread.
@@ -560,7 +570,7 @@ export class Composer {
       this.invalidateReview();
       return {
         turn: {
-          say: 'I ignored an earlier voice result, so I didn\'t send it. Say "read it back", "edit", or "cancel".',
+          say: "I caught something from before, so I didn't send it.",
         },
       };
     }
@@ -580,15 +590,24 @@ export class Composer {
     if (CANCEL.has(said)) {
       return { turn: this.throwAway() };
     }
+    if (NOT_NOW.has(said)) {
+      if (!this.draft.body && !this.held) {
+        this.cancel();
+        return { turn: { say: 'Okay.' } };
+      }
+      this.park();
+      return { turn: { say: "Okay, not sent. I've kept it." } };
+    }
     if (HELP.has(said)) {
       this.invalidateReview();
       return { turn: this.help() };
     }
-    if (SEND.has(said) && (this.step === 'message' || this.step === 'body')) {
+    // Tidied up here only because the answer is no: "um, send it" isn't a message.
+    if ((this.step === 'message' || this.step === 'body') && (SEND.has(said) || SEND.has(understand(text).said))) {
       return { turn: {
         say: this.held
-          ? `I haven't written that up yet. Say the rest, or say "that's all" and I'll read it back.`
-          : "There's nothing to send yet. What would you like to say?",
+          ? "I haven't written that up yet. Carry on, or tell me that's all and I'll read it back."
+          : "There's nothing to send yet. Go ahead.",
         listen: 'dictation',
       } };
     }
@@ -602,11 +621,11 @@ export class Composer {
     }
     if (LEAVE.has(said)) {
       this.invalidateReview();
-      return { turn: { say: "Okay. I'll keep your draft for now — tap the screen when you want to finish it.", then: 'end' } };
+      return { turn: { say: "Bye for now. I've kept your draft.", then: 'end' } };
     }
     if (LEAVE_FOR_NOW.has(said)) {
       this.invalidateReview();
-      return { turn: { say: "Of course. I'll keep your draft. Tap the screen when you're ready.", then: 'pause' } };
+      return { turn: { say: '', then: 'pause' } };
     }
 
     switch (this.step) {
@@ -621,7 +640,7 @@ export class Composer {
         const switched = await this.switchPerson(said, currentTurnSeq);
         if (switched) return { turn: switched };
         if (this.turnSeq !== currentTurnSeq) {
-          return { turn: { say: 'That change is no longer current. Say "read it back" or "cancel".' } };
+          return { turn: { say: "Something changed while I was working on that, so I left it." } };
         }
         return { turn: await this.writeDraft(text, currentTurnSeq) };
       }
@@ -642,24 +661,24 @@ export class Composer {
         return { turn: await this.replaceBody(text, currentTurnSeq) };
       default:
         this.cancel();
-        return { turn: { say: 'I lost track of that email. Say "email" and a name to start again.' } };
+        return { turn: { say: "I've lost that one, sorry. Who were you writing to?" } };
     }
   }
 
   private help(): Turn {
     switch (this.step) {
       case 'to':
-        return { say: 'Say a name like "Sarah", spell the name, or say the full email address. Say "cancel" to stop.' };
+        return { say: "Give me a name, spell it, or tell me the email address." };
       case 'pick':
-        return { say: `Say the number or a detail like their last name. ${describePeople(this.candidates)}. Or say "cancel".` };
+        return { say: `${describePeople(this.candidates)}. A number will do, or a last name.` };
       case 'message':
-        return { say: 'Say what you want the email to say. Say "verify address" to check who it goes to, or "cancel".', listen: 'dictation' };
+        return { say: `Just talk, and I'll write it up and read it back. It's going to ${this.draft.toName}.`, listen: 'dictation' };
       case 'change':
-        return { say: 'Say what to change, like "make it shorter". Or say "subject", "message", "change recipient", "verify address", or "cancel".' };
+        return { say: "Tell me what's wrong with it and I'll fix it: the wording, the subject, or who it goes to." };
       default:
         return this.duplicateRisk
           ? { say: 'Say "check sent", "read it back" then "send anyway", "verify address", "edit", or "cancel".' }
-          : { say: 'Say "read it back", then "send", "send it", or "send now". Or say "verify address", "edit", "start over", or "cancel".' };
+          : { say: "Tell me anything you'd like different, or I can read it again. When it's right, say send." };
     }
   }
 
@@ -711,14 +730,14 @@ export class Composer {
         return { say: 'That recipient lookup is no longer current.' };
       }
       this.step = 'to';
-      return { say: "I couldn't search your contacts. Say their email address, or try the name again." };
+      return { say: "I couldn't look them up just now. What's their email address?" };
     }
     if (this.draftVersion !== startVersion || this.turnSeq !== expectedTurnSeq) {
       return { say: 'That recipient lookup is no longer current.' };
     }
     if (!matches.length) {
       this.step = 'to';
-      return { say: `I couldn't find anyone called ${name} in your email. Say the name again, spell it, or say their email address.` };
+      return { say: `I can't find ${name} in your email. Could you spell it, or give me the address?` };
     }
     this.found = matches;
     const winner = hint ? (described.length === 1 ? described[0] : null) : clearWinner(matches);
@@ -731,7 +750,7 @@ export class Composer {
     this.step = 'pick';
     const n = this.candidates.length;
     return { say: n === 1
-      ? `I only found ${describePeople(this.candidates).slice(3)}. Say "yes" to write to them, or say another name.`
+      ? `I only found ${describePeople(this.candidates).slice(3)}. Them?`
       : `I found ${n} people called ${this.askedFor}. ${describePeople(this.candidates)}. Which one?` };
   }
 
@@ -762,7 +781,7 @@ export class Composer {
     if (people.length === 1) return this.setRecipient(people[0], this.askedFor, expectedTurnSeq);
     if (people.length) return this.askWhich(people);
     this.step = 'to';
-    return { say: `I don't know another ${this.askedFor}. Say a different name, or their email address.` };
+    return { say: `I don't know another ${this.askedFor}. What's their full name, or their address?` };
   }
 
   private async onPick(said: string, expectedTurnSeq: number): Promise<Turn> {
@@ -778,7 +797,7 @@ export class Composer {
     if (picked.length === 1) return this.setRecipient(picked[0], this.askedFor, expectedTurnSeq);
     if (picked.length && picked.length < everyone.length) return this.askWhich(picked);
     if (everyone.length === 1) return this.findRecipient(said, expectedTurnSeq);
-    return { say: `Say the number, or something about them, like a last name. ${describePeople(everyone)}.` };
+    return { say: `Sorry, which one? ${describePeople(everyone)}.` };
   }
 
   private async setRecipient(contact: Contact, spoken: string, expectedTurnSeq = this.turnSeq): Promise<Turn> {
@@ -801,7 +820,7 @@ export class Composer {
     }
     void expectedTurnSeq;
     this.step = 'message';
-    return { say: `An email to ${this.draft.toName}. What should it say?`, listen: 'dictation' };
+    return { say: `To ${this.draft.toName}. Go ahead.`, listen: 'dictation' };
   }
 
   // ─── Drafting ──────────────────────────────────────────────────────────────
@@ -810,7 +829,8 @@ export class Composer {
   // being answered. Never silently truncate long dictation.
   private async polish(dictation: string): Promise<{ draft: Draft; notice: string }> {
     const clean = dictation.trim();
-    const fallback: Draft = { subject: fallbackSubject(clean), body: capitalizeSentence(clean) };
+    const mended = mendDictation(clean);
+    const fallback: Draft = { subject: fallbackSubject(mended), body: capitalizeSentence(mended) };
     if (clean.length > AI_LIMITS.dictation) {
       return { draft: fallback, notice: 'That was too long for AI polishing, so I kept all of your exact words. ' };
     }
@@ -847,7 +867,7 @@ export class Composer {
     const startVersion = this.draftVersion;
     const { draft: polished, notice } = await this.polish(text);
     if (this.step !== 'body' || this.draftVersion !== startVersion || this.turnSeq !== expectedTurnSeq) {
-      return { say: 'That edit is no longer current. Say "read it back" or "cancel".' };
+      return { say: "Something changed while I was working on that, so I left it." };
     }
     this.keepVersion();
     this.said = [text];
@@ -868,7 +888,8 @@ export class Composer {
     const check = this.said.length && note ? `${note} ` : '';
     const warning = this.duplicateRisk ? DUPLICATE_WARNING : '';
     const prompt = this.duplicateRisk ? DUPLICATE_CONFIRM_PROMPT : CONFIRM_PROMPT;
-    if (this.draft.reply) return `${warning}Your reply to ${this.draft.toName}. ${this.replyNote}Subject: ${this.draft.subject}. ${body} ${check}${prompt}`;
+    // A reply keeps the original's subject, so there is nothing there to check.
+    if (this.draft.reply) return `${warning}Your reply to ${this.draft.toName}. ${this.replyNote}${body} ${check}${prompt}`;
     return `${warning}To ${this.draft.toName}. Subject: ${this.draft.subject}. ${body} ${check}${prompt}`;
   }
 
@@ -951,18 +972,18 @@ export class Composer {
       return 'That may have already sent, so sending again could send a duplicate. Say "check sent", or "read it back" then "send anyway".';
     }
     if (lastOutcome === 'stopped' || lastOutcome === 'cancelled' || lastOutcome === 'interrupted') {
-      return 'I didn\'t finish reading the draft, so I didn\'t send it. Say "read it back", "edit", or "cancel".';
+      return "I didn't finish reading it, so it hasn't gone. Here it is. ";
     }
     if (lastOutcome === 'timeout' || lastOutcome === 'uncertain') {
-      return 'I couldn\'t confirm the full draft readback, so I didn\'t send it. Say "read it back", "edit", or "cancel".';
+      return "I couldn't confirm you heard it all, so it hasn't gone. Here it is. ";
     }
     if (lastOutcome === 'failed') {
-      return 'I couldn\'t finish reading the draft out loud, so I didn\'t send it. Say "read it back", "edit", or "cancel".';
+      return "I couldn't finish reading it out, so it hasn't gone. Here it is. ";
     }
     if (lastOutcome === 'pending') {
-      return 'I haven\'t finished reading the draft back yet, so I didn\'t send it. Say "read it back", "edit", or "cancel".';
+      return "I haven't finished reading it yet, so it hasn't gone. Here it is. ";
     }
-    return 'I need to read the current draft back before sending. Say "read it back", "edit", or "cancel".';
+    return 'Let me read it back first. ';
   }
 
   private async onConfirm(text: string, said: string, priorTurnSeq: number, currentTurnSeq: number): Promise<ComposeOutcome> {
@@ -983,13 +1004,13 @@ export class Composer {
     }
     if (VERIFY_ADDRESS.has(said)) {
       return {
-        turn: this.verifyAddressTurn('Say "read it back", "change recipient", or "cancel".'),
+        turn: this.verifyAddressTurn(''),
       };
     }
     if (SPELL_SUBJECT.has(said)) {
       return {
         turn: {
-          say: `Subject spelled: ${spellLiteral(this.draft.subject)}. Say "read it back", "edit", or "cancel".`,
+          say: `Subject spelled: ${spellLiteral(this.draft.subject)}. `,
         },
       };
     }
@@ -1005,7 +1026,7 @@ export class Composer {
       if (!this.duplicateRisk) {
         return {
           turn: {
-            say: 'I didn\'t send it. Say "read it back", then "send", "send it", or "send now".',
+            say: 'Not sent yet. Just say send.',
           },
         };
       }
@@ -1017,7 +1038,9 @@ export class Composer {
         return { turn: { say: this.blockedSendMessage(lastOutcome) } };
       }
       if (this.canSendCurrentDraft(review, priorTurnSeq)) return this.beginSend(false);
-      return { turn: { say: this.blockedSendMessage(lastOutcome) } };
+      // Not heard to the end yet, so this "send" can't count. Read it out now
+      // and the next one will.
+      return { turn: this.makeReadbackTurn(this.blockedSendMessage(lastOutcome)) };
     }
     if (READ_BACK.has(said)) return { turn: this.makeReadbackTurn() };
     if (START_OVER.has(said)) return { turn: this.startOver() };
@@ -1026,7 +1049,7 @@ export class Composer {
       if (this.draft.reply) {
         return {
           turn: {
-            say: `This is a reply to ${this.draft.toName}. Say "cancel" to start a new email, or "read it back".`,
+            say: `This is a reply, so it goes to ${this.draft.toName}. Who did you want? I can send them these words instead.`,
           },
         };
       }
@@ -1039,35 +1062,37 @@ export class Composer {
     }
     const switched = await this.switchPerson(said, currentTurnSeq);
     if (this.turnSeq !== currentTurnSeq && !switched) {
-      return { turn: { say: 'I didn\'t send it. Say "read it back", "edit", or "cancel".' } };
+      return { turn: { say: "Something changed while I was looking, so I didn't send it." } };
     }
     if (switched) return { turn: switched };
     if (UNDO_CHANGE.test(said)) return { turn: this.goBack(false) };
     if (CHANGE.has(said)) {
       this.step = 'change';
       return { turn: { say: this.draft.reply
-        ? 'What should I change? Describe it, or say "message" to dictate again.'
-        : 'What should I change? Describe it, or say "subject", "message", or "change recipient".' } };
+        ? 'What should I change?'
+        : 'What should I change?' } };
     }
     if (NON_AUTHORIZING_AFFIRMATIVES.has(said)) {
       return {
         turn: {
           say: this.duplicateRisk
-            ? 'I didn\'t send it. Say "check sent", or "read it back" then "send anyway".'
-            : 'I didn\'t send it. Say "read it back", then "send", "send it", or "send now".',
+            ? 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.'
+            : 'Not sent yet. Just say send.',
         },
       };
     }
     if (BLOCKED_SEND_PHRASE.test(said)) {
-      return { turn: { say: 'I didn\'t send it. Say "read it back", "edit", or "cancel".' } };
+      return { turn: { say: /\b(?:don't|dont|do not|never|not)\b/.test(said) ? "Okay, I won't." : "I can only send it as it is, right now, so it hasn't gone." } };
     }
+    const swapped = this.swapWords(said, text);
+    if (swapped) return { turn: swapped };
     const edit = said.replace(ASKING, '');
     if (EDIT.test(edit)) return { turn: await this.revise(asSpoken(text, edit), currentTurnSeq) };
     // A reply's subject is the original email's; don't send it.
     const startVersion = this.draftVersion;
     const decision = await this.ai.decideOnDraft(text, this.draft.reply ? '' : this.draft.subject, this.draft.body);
     if (this.step !== 'confirm' || this.draftVersion !== startVersion || this.turnSeq !== currentTurnSeq) {
-      return { turn: { say: 'I didn\'t send it. Say "read it back", "edit", or "cancel".' } };
+      return { turn: { say: "Something changed while I was working, so I didn't send it." } };
     }
     switch (decision?.kind) {
       case 'send':
@@ -1075,14 +1100,14 @@ export class Composer {
         return {
           turn: {
             say: this.duplicateRisk
-              ? 'I didn\'t send it. Say "check sent", or "read it back" then "send anyway".'
-              : 'I didn\'t send it. Say "read it back", then "send", "send it", or "send now".',
+              ? 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.'
+              : 'Not sent yet. Just say send.',
           },
         };
       case 'cancel':
         // Nor can it throw their words away on a guess.
         if (GIVE_UP.test(said)) return { turn: this.throwAway() };
-        return { turn: { say: 'Your draft is still here. Say "read it back" if you want to send it, "cancel" to throw it away, or tell me what to change.' } };
+        return { turn: { say: "Your draft is still here. What's bothering you about it?" } };
       case 'read_back':
         return { turn: this.makeReadbackTurn() };
       case 'start_over':
@@ -1090,8 +1115,15 @@ export class Composer {
       case 'revise':
         return { turn: await this.revise(decision.instruction, currentTurnSeq) };
       default:
-        return { turn: { say: 'I didn\'t send it. Say "read it back", "edit", or "cancel".' } };
+        return { turn: this.notFollowing(), unclear: true };
     }
+  }
+
+  // It stays unsent, and the same question is never put twice running.
+  private notFollowing(): Turn {
+    const lines = ["Not sent. What would you like different?", "I'm missing it. Tell me the words you want instead.", 'Still not sent. Shall I read it again?'];
+    this.unclearCount = (this.unclearCount + 1) % lines.length;
+    return { say: lines[this.unclearCount] };
   }
 
   private beginSend(duplicateConfirmed: boolean): ComposeOutcome {
@@ -1128,7 +1160,7 @@ export class Composer {
       return this.makeReadbackTurn();
     }
     if (VERIFY_ADDRESS.has(said)) {
-      return this.verifyAddressTurn('Say what to change, "change recipient", or "read it back".');
+      return this.verifyAddressTurn('What should I change?');
     }
     if (START_OVER.has(said)) return this.startOver();
     if (CHANGE_RECIPIENT.has(said) && !this.draft.reply) {
@@ -1144,7 +1176,7 @@ export class Composer {
       this.step = 'confirm';
       // "Send" here skipped the change. Read it once more rather than guess.
       if (SEND.has(said)) return this.makeReadbackTurn("I didn't send it yet. ");
-      return { say: 'I didn\'t send it. Say "read it back" first, or say "cancel".' };
+      return { say: "I didn't send it." };
     }
     if (/^(?:the )?subject(?: line)?$/.test(said) && !this.draft.reply) {
       this.step = 'subject';
@@ -1154,9 +1186,29 @@ export class Composer {
       this.step = 'body';
       return { say: 'Say the new message.', listen: 'dictation' };
     }
+    const swapped = this.unfinished ? null : this.swapWords(said, text);
+    if (swapped) return swapped;
     if (!this.unfinished && UNDO_CHANGE.test(said)) return this.goBack(false);
     if (!this.unfinished && FIRST_VERSION.test(said)) return this.goBack(true);
     return this.revise(text, currentTurnSeq);
+  }
+
+  // "I said fifteen, not fifty." Nothing else in the message can move.
+  private swapWords(said: string, text: string): Turn | null {
+    const swap = swapIn(said);
+    if (!swap) return null;
+    const body = applySwap(this.draft.body, swap);
+    const subject = this.draft.reply ? null : applySwap(this.draft.subject, swap);
+    if (body === null && subject === null) return null;
+    this.keepVersion();
+    this.said.push(text);
+    if (body !== null) this.draft.body = body;
+    if (subject !== null) this.draft.subject = subject;
+    this.draftVersion += 1;
+    this.duplicateRisk = false;
+    this.lastSendAttempt = null;
+    this.step = 'confirm';
+    return this.makeReadbackTurn('Okay. ');
   }
 
   private async revise(request: string, expectedTurnSeq = this.turnSeq): Promise<Turn> {
@@ -1171,7 +1223,7 @@ export class Composer {
     ) {
       this.step = 'confirm';
       this.invalidateReview();
-      return { say: 'That draft is too long for an AI edit, so I kept all of it. Say "read it back", "message" to re-dictate, or "cancel".' };
+      return { say: "That's too long for me to edit, so I've kept it all. You could dictate it again in parts." };
     }
     // Only their own words again: the dictation and the changes asked for so far.
     const revised = await this.ai.reviseEmail({ subject: isReply ? '' : this.draft.subject, body: this.draft.body }, instruction, isReply, this.said);
@@ -1187,15 +1239,15 @@ export class Composer {
     }
     if (!revised) {
       this.invalidateReview();
-      return { say: 'I couldn\'t make that change. Say "read it back", "edit", "start over", or "cancel".' };
+      return { say: "I couldn't make that change, so it's as it was." };
     }
     if (looksTruncated(this.draft.body, revised.body, instruction)) {
       this.invalidateReview();
-      return { say: 'That edit dropped too much of your draft, so I kept the previous version. Say "read it back", "edit", or "cancel".' };
+      return { say: "That edit dropped too much, so I kept the previous version." };
     }
     if (revised.body === this.draft.body && (isReply || revised.subject === this.draft.subject)) {
       this.invalidateReview();
-      return { say: 'That left the draft as it was. Tell me another way, say "message" to dictate it again, or "read it back".' };
+      return { say: "That left the draft as it was. Tell me the words you want and I'll put them in." };
     }
     this.keepVersion();
     this.said.push(instruction);
@@ -1204,6 +1256,6 @@ export class Composer {
     this.draftVersion += 1;
     this.duplicateRisk = false;
     this.lastSendAttempt = null;
-    return this.makeReadbackTurn("Okay, here's the new version. ");
+    return this.makeReadbackTurn('Okay. ');
   }
 }

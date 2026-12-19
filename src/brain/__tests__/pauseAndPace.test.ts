@@ -87,19 +87,15 @@ describe('waiting after each email', () => {
     expect(r.modes).toEqual(['command', 'decision', 'decision']);
   });
 
-  it('silence never moves on: it says where you are, then pauses there', async () => {
+  it('silence never moves on and never nags: it goes quiet and keeps the place', async () => {
     const r = rig();
     await r.open(); await r.finish();
+    const { length } = r.spoken;
     await r.result({ kind: 'silence' });
-    expect(r.last()).toMatch(/^Take your time\. You're on the email from Sarah Jones/);
-    await r.finish();
-    await r.result({ kind: 'silence' });
-    expect(r.last()).toMatch(/keep your place/);
-    await r.finish();
+    expect(r.spoken).toHaveLength(length);
     expect(r.convo.state.get()).toMatchObject({ phase: 'idle', paused: true });
-    expect(r.spoken.some((s) => /Alex/.test(s) && /^From/.test(s))).toBe(false);
     await r.tap();
-    expect(r.last()).toBe("You're on the email from Sarah Jones, Coffee Thursday?. What would you like to do?");
+    expect(r.last()).toBe("You're on Sarah Jones's email, Coffee Thursday?.");
   });
 });
 
@@ -235,9 +231,9 @@ describe('pausing', () => {
   it.each(['pause', 'Pause.', 'hold on', 'stop', 'stop listening', 'just a minute'])('"%s" pauses by voice', async (said) => {
     const r = rig();
     await r.open(); await r.finish();
+    const said1 = r.spoken.length;
     await r.hear(said);
-    expect(r.last()).toMatch(/^Paused\./);
-    await r.finish();
+    expect(r.spoken).toHaveLength(said1);
     expect(r.convo.state.get()).toMatchObject({ phase: 'idle', paused: true });
     expect(r.micOpen()).toBe(false);
   });
@@ -263,7 +259,7 @@ describe('pausing', () => {
     const r = rig();
     await r.open(); await r.finish();
     await r.hear('resume');
-    expect(r.last()).toMatch(/^You're on the email from Sarah Jones.*heard all of it/);
+    expect(r.last()).toMatch(/^You're on Sarah Jones's email.*heard all of it/);
   });
 });
 
@@ -286,7 +282,7 @@ describe('calls and other interruptions', () => {
     await r.result({ kind: 'cancelled', interrupted: true, text: 'the side door is' });
     expect(r.chimes).toEqual([]);
     await r.tap();
-    expect(r.last()).toMatch(/So far you said: the side door is\. Say the rest/);
+    expect(r.last()).toMatch(/So far: the side door is\. Carry on/);
     await r.finish();
     await r.hear('locked after five');
     expect(r.last()).toMatch(/Polished: the side door is locked after five/);
@@ -325,7 +321,7 @@ describe('calls and other interruptions', () => {
     await r.open(); await r.finish();
     await r.hear('reply'); await r.finish();
     await r.hear('pause');
-    expect(r.last()).toMatch(/^Paused\./);
+    expect(r.convo.state.get().paused).toBe(true);
     expect(r.a.view().draft).toMatchObject({ stage: 'dictating', body: '' });
   });
 });
@@ -343,7 +339,7 @@ describe('sending and pausing', () => {
     const r = await ready();
     r.convo.pause(); await settle();
     await r.tap();
-    expect(r.last()).toMatch(/^You have a draft to Sarah/);
+    expect(r.last()).toMatch(/^Here's your draft/);
     await r.tap(); // cut the readback short
     await r.hear('send');
     expect(r.mail.sent).toHaveLength(0);

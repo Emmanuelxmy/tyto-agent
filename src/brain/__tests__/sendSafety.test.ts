@@ -145,7 +145,7 @@ describe('send safety: readback completion & invalidation', () => {
 
     // Late onSpoken('done') from the superseded readback must NOT re-arm approval.
     readback.onSpoken?.('done');
-    expect((await a.handle('send')).say).toMatch(/read the current draft back/i);
+    expect((await a.handle('send')).say).toMatch(/hasn't gone|read it back first/i);
     expect(mail.sent).toHaveLength(0);
 
     // Interrupted readback ('stopped'): must block.
@@ -164,7 +164,7 @@ describe('send safety: readback completion & invalidation', () => {
     for (const outcome of ['uncertain', 'timeout', 'cancelled'] as const) {
       const rb = await a.handle('read it back');
       rb.onSpoken?.(outcome);
-      expect((await a.handle('send')).say).toMatch(/didn't send/i);
+      expect((await a.handle('send')).say).toMatch(/hasn't gone/i);
       expect(mail.sent).toHaveLength(0);
     }
 
@@ -298,13 +298,13 @@ describe('send safety: readback completion & invalidation', () => {
 
     // Stale recognition result captured BEFORE readback finished (startedAt < completedAt):
     const staleRes = await a.handle('send', { listenId: 2, startedAt: NOW + 500, heardAt: NOW + 1500 });
-    expect(staleRes.say).toMatch(/ignored an earlier voice result/i);
+    expect(staleRes.say).toMatch(/caught something from before/i);
     expect(mail.sent).toHaveLength(0);
 
     // Previous approval MUST now be invalidated — even a fresh "send" is blocked until fresh readback!
     clock += 1000;
     const afterStale = await a.handle('send', { listenId: 3, startedAt: clock, heardAt: clock + 200 });
-    expect(afterStale.say).toMatch(/read the current draft back/i);
+    expect(afterStale.say).toMatch(/read it back first/i);
     expect(mail.sent).toHaveLength(0);
 
     // Replayed listenId (<= 3) after a fresh complete readback must also be rejected and invalidate approval!
@@ -312,7 +312,7 @@ describe('send safety: readback completion & invalidation', () => {
     clock += 2000;
     rb2.onSpoken?.('done');
     const replayed = await a.handle('send', { listenId: 4, startedAt: clock + 100, heardAt: clock + 200 });
-    expect(replayed.say).toMatch(/ignored an earlier voice result/i);
+    expect(replayed.say).toMatch(/caught something from before/i);
     expect(mail.sent).toHaveLength(0);
 
     // Explicit stale flag also rejected.
@@ -320,7 +320,7 @@ describe('send safety: readback completion & invalidation', () => {
     clock += 2000;
     rb3.onSpoken?.('done');
     const flagged = await a.handle('send it', { listenId: 6, startedAt: clock + 100, heardAt: clock + 200, stale: true });
-    expect(flagged.say).toMatch(/ignored an earlier voice result/i);
+    expect(flagged.say).toMatch(/caught something from before/i);
     expect(mail.sent).toHaveLength(0);
   });
 
@@ -368,7 +368,7 @@ describe('send safety: readback completion & invalidation', () => {
 
     expect(mail.sent).toHaveLength(0);
     // And direct send after session end is also blocked because onSessionEnd invalidated review:
-    expect((await assistant.handle('send')).say).toMatch(/read the current draft back/i);
+    expect((await assistant.handle('send')).say).toMatch(/read it back first/i);
     expect(mail.sent).toHaveLength(0);
   });
 
@@ -390,7 +390,7 @@ describe('send safety: readback completion & invalidation', () => {
 
     // Turn 2 cancels the draft while Turn 1's AI edit is still in flight:
     const cancelled = await a.handle('cancel');
-    expect(cancelled.say).toMatch(/thrown that draft away/i);
+    expect(cancelled.say).toMatch(/it's gone/i);
 
     // Turn 1's slow AI edit finally resolves — MUST NOT resurrect the draft!
     slowRevise.resolve({ subject: 'Quick note', body: 'Stale warmer version' });
@@ -489,7 +489,7 @@ describe('send safety: concurrency, confirmation, connection drop & Sent check',
 
     // User cancels after confirming it went through:
     const cancelTurn = await a.handle('cancel');
-    expect(cancelTurn.say).toMatch(/thrown that draft away/i);
+    expect(cancelTurn.say).toMatch(/it's gone/i);
     expect(pending.getRaw()).toBeNull();
     expect(sendCalls).toBe(1);
   });
@@ -585,7 +585,7 @@ describe('send safety: concurrency, confirmation, connection drop & Sent check',
       pendingSend: pending.store,
     });
     expect(await otherAssistant.loadPendingSend()).toBeNull();
-    expect(otherAssistant.opener().say).toMatch(/What would you like to do/i);
+    expect(otherAssistant.opener().say).toMatch(/^Good /);
 
     // Same account with ONLY an unrelated sent email: check sent MUST NOT clear uncertainty!
     const unrelatedDeps = makeDeps({
@@ -609,7 +609,7 @@ describe('send safety: concurrency, confirmation, connection drop & Sent check',
 
     // Explicit dismissal clears the warning:
     const dismissed = await restarted.handle('dismiss');
-    expect(dismissed.say).toMatch(/warning cleared/i);
+    expect(dismissed.say).toMatch(/cleared/i);
     expect(pending.getRaw()).toBeNull();
   });
 
@@ -668,7 +668,7 @@ describe('send safety: concurrency, confirmation, connection drop & Sent check',
     expect(pending.getRaw()).toBeNull();
     expect(a.composer.active).toBe(true);
     // Immediate send without fresh readback is blocked.
-    expect((await a.handle('send')).say).toMatch(/read the current draft back/i);
+    expect((await a.handle('send')).say).toMatch(/read it back first/i);
     expect(mail.sent).toHaveLength(0);
   });
 });
@@ -777,7 +777,7 @@ describe('send safety: accessible voice recovery, address verification & privacy
     edited.onSpoken?.('done');
 
     const cancelled = await a.handle('cancel');
-    expect(cancelled.say).toMatch(/thrown that draft away/i);
+    expect(cancelled.say).toMatch(/it's gone/i);
     expect(mail.sent).toHaveLength(0);
 
     for (const entry of aiLog) {

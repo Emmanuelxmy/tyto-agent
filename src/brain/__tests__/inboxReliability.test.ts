@@ -35,7 +35,7 @@ describe('inbox reliability: post-playback read marking & resume', () => {
     const a = new Assistant(deps);
 
     const part1 = await a.handle('read my latest email');
-    expect(part1.say).toMatch(/Want me to keep going\?$/);
+    expect(part1.say).toMatch(/There's more\.$/);
     part1.onSpoken?.('done');
     // Part 1 done is NOT the end of the email -> still unread!
     expect(mail.actions).not.toContain('read:long1');
@@ -47,7 +47,7 @@ describe('inbox reliability: post-playback read marking & resume', () => {
     expect(mail.actions).not.toContain('read:long1');
 
     // Returning in a new session offers to pick up where we left off without losing position:
-    expect(a.opener().say).toMatch(/You were reading an email from News.*continue/i);
+    expect(a.opener().say).toMatch(/partway through News's email/);
     const resumedPart2 = await a.handle('yes');
     expect(resumedPart2.say).not.toMatch(/^From News/);
     expect(resumedPart2.say).toMatch(/sentence number 79/);

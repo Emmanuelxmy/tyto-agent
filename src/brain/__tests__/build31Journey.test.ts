@@ -276,7 +276,7 @@ describe('Build 31 journey (synthetic inbox)', () => {
 
   it('interrupted review: zero requests', async () => {
     let interrupt = false;
-    const j = journey({ speak: (text) => (interrupt && /Send it, change it, or cancel/.test(text) ? 'stopped' : 'done') });
+    const j = journey({ speak: (text) => (interrupt && /Send it, or change it/.test(text) ? 'stopped' : 'done') });
     convoToDraft: {
       j.convo.start();
       await j.say('check my email');

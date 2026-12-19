@@ -46,7 +46,7 @@ describe('matchCommand', () => {
     expectCommand('read the email from Sarah', { kind: 'find', sender: 'sarah' });
     expectCommand('the one from sarah jones', { kind: 'find', sender: 'sarah jones' });
     expectCommand("read Sarah's latest email", { kind: 'find', sender: 'sarah' });
-    expectCommand('anything from my mom', { kind: 'find', sender: 'mom' });
+    expectCommand('anything from my mom', { kind: 'gist', sender: 'mom' });
     expectCommand('did Sarah reply', { kind: 'find', sender: 'sarah' });
     expectCommand('has Alex emailed me back yet', { kind: 'find', sender: 'alex' });
     expectCommand('emails from amazon', { kind: 'find', sender: 'amazon' });

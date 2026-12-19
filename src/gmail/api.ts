@@ -151,6 +151,23 @@ function toSummary(msg: any): MailSummary {
   };
 }
 
+function toMessage(msg: any): MailMessage {
+  const headers: Header[] = msg.payload?.headers ?? [];
+  const attachments = extractAttachments(msg.payload as GmailPart);
+  return {
+    ...toSummary(msg),
+    replyTo: parseAddress(header(headers, 'Reply-To')),
+    to: parseAddressList(header(headers, 'To')),
+    messageId: header(headers, 'Message-ID') || header(headers, 'Message-Id'),
+    references: header(headers, 'References'),
+    body: cleanBody(extractBody(msg.payload as GmailPart)),
+    bulk: !!header(headers, 'List-Unsubscribe') || !!header(headers, 'List-Id')
+      || /^(?:bulk|list|junk)$/i.test(header(headers, 'Precedence'))
+      || /^auto-(?:generated|replied)/i.test(header(headers, 'Auto-Submitted')),
+    ...(attachments.length ? { attachments } : {}),
+  };
+}
+
 async function listRefs(query: string, max: number): Promise<{ refs: MessageRef[]; hasMore: boolean }> {
   const params = new URLSearchParams({ q: query, maxResults: String(max) });
   // An unreadable answer must be an error: treated as an empty list it would
@@ -209,22 +226,15 @@ export const gmail = {
     return data?.payload?.headers ?? [];
   },
 
+  // Every message in a conversation, newest first.
+  async thread(threadId: string): Promise<MailMessage[]> {
+    const data = await request(`/threads/${threadId}?format=full`, {}, false, { requireJson: true });
+    const found: MailMessage[] = (Array.isArray(data?.messages) ? data.messages : []).map(toMessage);
+    return found.sort((a, b) => b.date - a.date);
+  },
+
   async message(id: string): Promise<MailMessage> {
-    const msg = await request(`/messages/${id}?format=full`);
-    const headers: Header[] = msg.payload?.headers ?? [];
-    const attachments = extractAttachments(msg.payload as GmailPart);
-    return {
-      ...toSummary(msg),
-      replyTo: parseAddress(header(headers, 'Reply-To')),
-      to: parseAddressList(header(headers, 'To')),
-      messageId: header(headers, 'Message-ID') || header(headers, 'Message-Id'),
-      references: header(headers, 'References'),
-      body: cleanBody(extractBody(msg.payload as GmailPart)),
-      bulk: !!header(headers, 'List-Unsubscribe') || !!header(headers, 'List-Id')
-        || /^(?:bulk|list|junk)$/i.test(header(headers, 'Precedence'))
-        || /^auto-(?:generated|replied)/i.test(header(headers, 'Auto-Submitted')),
-      ...(attachments.length ? { attachments } : {}),
-    };
+    return toMessage(await request(`/messages/${id}?format=full`));
   },
 
   async send(msg: OutgoingMessage, threadId?: string): Promise<void> {

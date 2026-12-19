@@ -11,6 +11,10 @@ export type Command =
   | { kind: 'gist'; sender?: string }      // "what did David say": the main point, then the offer of the rest
   | { kind: 'meaning' }                    // "what did they mean": the key line in its context
   | { kind: 'ask'; aspect: 'when' | 'need' | 'who' } // "when is it due", "what do they need from me"
+  | { kind: 'which'; a: string; b: string } // "was it three or four": answered from the conversation
+  | { kind: 'look'; text: string }         // "does he mention parking"
+  | { kind: 'wrong'; instead?: string }    // "not that one", "I meant the school"
+  | { kind: 'shorter' }                    // "get to the point"
   | { kind: 'other' }                      // "the other one"
   | { kind: 'read_all' }                   // keep reading, email after email, until told to stop
   | { kind: 'one_at_a_time' }
@@ -163,7 +167,11 @@ const rules: Rule[] = [
   // ── reading a specific email ──
   [/^(?:read|open|play|hear|get|what'?s|what is)\s+(?:me\s+)?(?:my|the)\s+(?:latest|newest|most recent|last|recent)(?:\s+(?:e-?mail|message|mail|one))?$|^(?:latest|newest|most recent) (?:e-?mail|message)$/, () => ({ kind: 'open_latest' })],
   [new RegExp(`^(?:(?:read|open|play|hear|get|check|find|search for|search|look for|look up|show)\\s+)?(?:me\\s+)?(?:the\\s+|my\\s+|any\\s+|all\\s+|all the\\s+|all my\\s+)?(?:latest\\s+|last\\s+|newest\\s+|most recent\\s+|recent\\s+|new\\s+)?(?:${ONE_MAIL}s?|threads?|conversations?|ones)\\s+((?:from|${TOPIC_WORD})\\s+.+)$`), (m) => parseFind(m[1])],
-  [new RegExp(`^(?:any|anything|is there anything|do i have anything|do i have any (?:e-?mails?|messages?|mail)|did i get anything|did i get any (?:e-?mails?|messages?|mail)|have i got anything|anything new|any new (?:e-?mails?|messages?|mail))\\s+((?:from|${TOPIC_WORD})\\s+.+)$`), (m) => parseFind(m[1])],
+  [new RegExp(`^(?:any|anything|is there anything|do i have anything|do i have any (?:e-?mails?|messages?|mail)|did i get anything|did i get any (?:e-?mails?|messages?|mail)|have i got anything|anything new|any new (?:e-?mails?|messages?|mail))\\s+((?:from|${TOPIC_WORD})\\s+.+)$`), (m) => {
+    // "Anything from Alex?" asks what he said, not to have it all read out.
+    const found = parseFind(m[1]);
+    return found?.kind === 'find' && found.sender && !found.about ? { kind: 'gist', sender: found.sender } : found;
+  }],
   [new RegExp(`^(?:read\\s+|open\\s+)?(?:me\\s+)?(.+?)'s\\s+(?:latest\\s+|last\\s+|newest\\s+|most recent\\s+|new\\s+)?(?:e-?mail|message|mail)(?:\\s+${TOPIC_WORD}\\s+(.+))?$`), (m) => findCommand(m[1], m[2])],
   [new RegExp(`^(?:did|has)\\s+(.+?)\\s+(?:e-?mail(?:ed)?|written|write|wrote|reply|replied|respond|responded|answer|answered|get back to me|gotten back to me|got back to me)(?:\\s+(?:me|back|yet|to me))*(?:\\s+${TOPIC_WORD}\\s+(.+?))?(?:\\s+yet)?$`), (m) => findCommand(m[1], m[2])],
   [/^(?:find|search for|search|look for|look up)\s+(.+)$/, (m) => parseFind(m[1])],
@@ -176,11 +184,11 @@ const rules: Rule[] = [
     return n ? { kind: 'open', index: n - 1 } : null;
   }],
   [new RegExp(`^(?:open|read|play|hear)(?:\\s+(?:me\\s+)?${PRONOUN})?(?:\\s+to me)?$|^what does it say$|^read (?:it|that|this) to me$`), () => ({ kind: 'open_current' })],
-  [/^(?:read (?:it|that|this|the email|the message) again|read (?:it|that|this) from the (?:top|beginning|start)|from the (?:top|beginning|start)|read (?:it|that|this|the whole thing) in full|read the whole (?:thing|e-?mail|message)|read (?:the )?(?:whole|full|entire) (?:thing|e-?mail|message)|start (?:it )?from the (?:top|beginning))$/, () => ({ kind: 'reread' })],
+  [/^(?:read (?:it|that|this|the email|the message) again|read (?:it|that|this) from the (?:top|beginning|start)|from the (?:top|beginning|start)|read (?:it|that|this|the whole thing) in full|read (?:me )?(?:the )?(?:exact|actual) words|(?:read it )?(?:word for word|verbatim)|read the whole (?:thing|e-?mail|message)|read (?:the )?(?:whole|full|entire) (?:thing|e-?mail|message)|start (?:it )?from the (?:top|beginning))$/, () => ({ kind: 'reread' })],
 
   // ── list navigation ──
   [/^(?:the )?one before (?:that|this|it)$|^(?:go )?back to the (?:last|previous) (?:one|e-?mail|message)$|^(?:read |open )?the previous (?:one|e-?mail|message)(?: again)?$/, () => ({ kind: 'previous' })],
-  [/^(?:next|skip|skip it|skip this|skip that|skip this one|skip that one|move on|next one|the next one|next e-?mail|next message|go to the next(?: one)?|go next)$/, () => ({ kind: 'next' })],
+  [/^(?:next|skip|skip it|skip this|skip that|skip this one|skip that one|move on|next one|the next one|next e-?mail|next message|go to the next(?: one)?|go next|read (?:me )?the next(?: one| e-?mail| message)?)$/, () => ({ kind: 'next' })],
   [/^(?:previous|prev|back|go back|previous one|the previous one|previous e-?mail|previous message|the one before|one before|last one|the last one)$/, () => ({ kind: 'previous' })],
   [/^(?:more|continue|keep going|keep reading|go on|carry on|read more|tell me more|read the rest|the rest|what else|next (?:five|page|ones|batch|few)|more (?:e-?mails?|messages?)|and then|go on from there|carry on reading)$/, () => ({ kind: 'continue' })],
 
@@ -189,7 +197,7 @@ const rules: Rule[] = [
 
   // ── inbox overview ──
   [new RegExp(`^(?:list|read (?:me )?(?:the|a) (?:full |whole )?list(?: of)?|give me (?:the|a) (?:full |whole )?list(?: of)?|go down the list)(?: (?:them|them all|all|all of them|everything|my|the|new|unread|${MAIL}))*$|^(?:the )?(?:full |whole )?list$|^(?:what are|who are) (?:the others|the rest|they all)(?: from)?$`), () => ({ kind: 'list_inbox' })],
-  [/^(?:is there |do i have |have i got )?(?:anything|any ?thing) (?:important|urgent|i need to (?:do|deal with|know|answer)|that needs (?:me|an answer|a reply))(?: today)?$|^(?:give me (?:a|the) )?(?:quick )?(?:briefing|update|rundown|overview)$|^catch me up$|^what(?:'s| is) (?:in my inbox|going on|waiting(?: for me)?)$|^what(?:'ve| have) i got$/, () => ({ kind: 'check_inbox' })],
+  [/^(?:is there |do i have |have i got )?(?:anything|any ?thing) (?:important|urgent|i need to (?:do|deal with|know|answer)|that needs (?:me|an answer|a reply))(?: today)?$|^(?:give me (?:a|the) )?(?:quick )?(?:briefing|update|rundown|overview)$|^catch me up$|^what(?:'s| is) (?:in my inbox|going on|waiting(?: for me)?)$|^what(?:'ve| have) i got(?: (?:today|this morning|in there|then))?$|^tell me what(?:'s| is)? new$/, () => ({ kind: 'check_inbox' })],
   [/^(?:(?:check|read|open|show)\s+)?(?:my\s+|the\s+)?sent(?:\s+(?:folder|mail|e-?mails?|messages?|box))?$|^did (?:it|that) (?:send|go through)$/, () => ({ kind: 'check_sent' })],
   [/^(?:dismiss|clear|ignore)(?: (?:the |that )?(?:warning|alert|notice|send warning|it))?$|^forget (?:the |that )?(?:warning|alert|notice)$/, () => ({ kind: 'dismiss_pending_send' })],
   [new RegExp(`^(?:(?:check|read|open|hear|go to|go through|show|just)\\s+)?(?:me\\s+)?(?:my\\s+|the\\s+)?(?:new\\s+|unread\\s+)?(promotions?|promos?|social|updates?|forums?)(?:\\s+(?:tab|folder|category|${MAIL}))?$`), (m) => ({ kind: 'check_tabs', tab: TAB_NAMES.find(([re]) => re.test(m[1]))![1] })],
@@ -220,8 +228,8 @@ const rules: Rule[] = [
   [/^(?:undo|undo that|undo it|take that back|bring it back|put it back|restore it|oops|wait undo)$/, () => ({ kind: 'undo' })],
 
   // ── voice ──
-  [/^(?:faster|speed up|speed it up|go faster|talk faster|speak faster|read faster|a bit faster|a little faster|quicker|too slow|you'?re too slow|you'?re slow)$/, () => ({ kind: 'faster' })],
-  [/^(?:slower|slow down|slow it down|go slower|talk slower|speak slower|read slower|a bit slower|a little slower|too fast|you'?re too fast|you'?re fast)$/, () => ({ kind: 'slower' })],
+  [/^(?:faster|speed up|speed it up|go faster|talk faster|speak faster|read faster|(?:a )?bit faster|a little faster|quicker|too slow|you'?re too slow|you'?re slow)$/, () => ({ kind: 'faster' })],
+  [/^(?:slower|slow down|slow it down|go slower|talk slower|speak slower|read slower|(?:a )?bit slower|a little slower|too fast|you'?re too fast|you'?re fast)$/, () => ({ kind: 'slower' })],
   [/^(?:change|switch|different|another|new|next|try another|try a different|use a different|use another|pick a different)(?: the| your)? voices?$|^(?:change|switch) (?:your|the) voice$/, () => ({ kind: 'change_voice' })],
 
   [/^(?:louder|speak up|talk louder|speak louder|too quiet|you'?re too quiet|i can'?t hear you|volume|volume up|turn (?:it|the volume) up)$/, () => ({ kind: 'volume' })],

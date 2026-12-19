@@ -1,5 +1,5 @@
 jest.mock('../../auth/google', () => ({ getIdentityToken: async () => 'token' }));
-import { AI_LIMITS, decideOnDraft, draftEmail, interpret, reviseEmail, toCommand } from '../client';
+import { _resetProtocolForTest, AI_LIMITS, decideOnDraft, draftEmail, interpret, reviseEmail, toCommand } from '../client';
 
 const answer = (result: unknown) => {
   global.fetch = jest.fn(async () => new Response(JSON.stringify({ ok: true, result }), { status: 200 })) as any;
@@ -49,7 +49,7 @@ describe('the newer protocol', () => {
   it('asks for the newer kinds and keeps context short', async () => {
     answer({ kind: 'gist', number: null, name: 'Priya', text: null, say: null });
     expect(await interpret('what is priya after', '', 'x', ['a', 'b', 'c', 'd'.repeat(500)])).toEqual({ command: { kind: 'gist', sender: 'Priya' } });
-    expect(sentBody()).toMatchObject({ v: 2, recent: ['b', 'c', 'd'.repeat(200)] });
+    expect(sentBody()).toMatchObject({ v: 3, recent: ['b', 'c', 'd'.repeat(200)] });
   });
 
   it('leaves the draft alone when a detail is missing', async () => {
@@ -71,5 +71,32 @@ describe('the newer protocol', () => {
 
   it('ignores a kind it has never heard of', () => {
     expect(toCommand({ kind: 'forward_everything', number: null, name: null, text: null, say: null })).toBeNull();
+  });
+});
+
+describe('version 3', () => {
+  beforeEach(() => _resetProtocolForTest());
+
+  it('understands two requests, corrections, questions and small talk', () => {
+    const raw = (kind: string, extra = {}) => toCommand({ kind, number: null, name: null, text: null, say: null, ...extra });
+    expect(raw('archive', { then: { kind: 'next', number: null, name: null, text: null } })).toEqual({ command: { kind: 'archive' }, more: [{ kind: 'next' }] });
+    expect(raw('wrong', { name: 'the School' })).toEqual({ command: { kind: 'wrong', instead: 'the school' } });
+    expect(raw('which', { text: 'Three or four' })).toEqual({ command: { kind: 'which', a: 'three', b: 'four' } });
+    expect(raw('chat', { say: 'Morning.' })).toEqual({ command: { kind: 'unknown' }, say: 'Morning.', chat: true });
+    // "Send" is not something the AI can ask for, first or second.
+    expect(raw('next', { then: { kind: 'send', number: null, name: null, text: null } })).toEqual({ command: { kind: 'next' } });
+  });
+
+  it('steps back once for a server that does not know it yet', async () => {
+    const seen: number[] = [];
+    global.fetch = jest.fn(async (_u: string, init: any) => {
+      const { v } = JSON.parse(init.body);
+      seen.push(v);
+      return v === 3 ? new Response(JSON.stringify({ ok: false, error: 'bad_request' }), { status: 400 })
+        : new Response(JSON.stringify({ ok: true, result: { kind: 'next', number: null, name: null, text: null, say: null } }), { status: 200 });
+    }) as any;
+    expect(await interpret('go on to the one after', '', '')).toEqual({ command: { kind: 'next' } });
+    await interpret('and another', '', '');
+    expect(seen).toEqual([3, 2, 2]);
   });
 });
