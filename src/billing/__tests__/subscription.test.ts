@@ -1,4 +1,4 @@
-import { describePeriod, needsPaywall, offerFrom, paywallSpeech, PRIVACY_URL, yearlySavings } from '../subscription';
+import { describePeriod, needsPaywall, offerFrom, PAYWALL_ENABLED, paywallSpeech, PRIVACY_URL, yearlySavings } from '../subscription';
 
 const yearly = { price: '$29.99', amount: 29.99, trial: 'two weeks' };
 const monthly = { price: '$3.99', amount: 3.99, trial: 'two weeks' };
@@ -55,13 +55,18 @@ describe('subscription wording', () => {
 
 describe('free days', () => {
   const now = 1_000_000;
-  it('shows the paywall only after the free days, and never to subscribers', () => {
-    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: now + 1 }, now)).toBe(false);
-    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: now }, now)).toBe(true);
-    expect(needsPaywall({ status: 'active', offers: {}, freeUntil: now - 1 }, now)).toBe(false);
-    expect(needsPaywall({ status: 'unknown', offers: {}, freeUntil: now - 1 }, now)).toBe(false);
+  it('disables the paywall by default for the free launch', () => {
+    expect(PAYWALL_ENABLED).toBe(false);
+    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: now }, now)).toBe(false);
+    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: now - 1 }, now)).toBe(false);
+  });
+  it('shows the paywall only when enabled, after the free days, and never to subscribers', () => {
+    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: now + 1 }, now, true)).toBe(false);
+    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: now }, now, true)).toBe(true);
+    expect(needsPaywall({ status: 'active', offers: {}, freeUntil: now - 1 }, now, true)).toBe(false);
+    expect(needsPaywall({ status: 'unknown', offers: {}, freeUntil: now - 1 }, now, true)).toBe(false);
   });
   it('never shows it before setup has started the free days', () => {
-    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: 0 }, now)).toBe(false);
+    expect(needsPaywall({ status: 'inactive', offers: {}, freeUntil: 0 }, now, true)).toBe(false);
   });
 });

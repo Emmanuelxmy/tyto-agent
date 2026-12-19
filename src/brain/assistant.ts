@@ -1,4 +1,5 @@
 import type { AiClient } from '../ai/client';
+import { PAYWALL_ENABLED } from '../billing/subscription';
 import type { Gmail, MailMessage, MailSummary, MessageRef, Tab } from '../gmail/api';
 import { GmailError, TABS } from '../gmail/api';
 import { shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
@@ -242,6 +243,9 @@ export class Assistant {
         this.expect = 'delete_data';
         return { say: "This signs you out and erases everything Tyto keeps on this phone: your sign-in, your settings, and the names it remembers. Your emails aren't touched. Should I go ahead?" };
       case 'subscription':
+        if (!PAYWALL_ENABLED) {
+          return { say: "Tyto is currently free, so there's no subscription to manage. Anything else?" };
+        }
         return {
           say: "I'll open your subscription settings. You can cancel or change your plan there.",
           then: 'end',

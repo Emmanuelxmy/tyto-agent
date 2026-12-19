@@ -1,8 +1,9 @@
 # Tyto
 
 An iPhone app for reading and sending Gmail entirely by voice, made for blind
-and low-vision people. Tap anywhere, talk, listen. The first 3 days are free,
-then it needs a yearly or monthly subscription.
+and low-vision people. Tap anywhere, talk, listen. Currently free to use
+(paid subscriptions are disabled while App Store financial and tax setup is
+completed).
 
 - **App:** Expo SDK 54 / React Native, iOS only. Code in `src/`.
 - **Server:** two tiny Vercel functions in `server/` that hold the Anthropic
@@ -115,9 +116,9 @@ app and the privacy-policy links use it).
 Check the server any time: https://tyto-landing.vercel.app/api/health should
 return `"ok": true`.
 
-`runtimeVersion` in `app.json` is `1.1.0`. Bump it whenever native code changes,
-so OTA updates only reach compatible builds. Builds up to 28 are on `1.0.0` and
-don't have the dust graphics (`expo-gl`), so they need a new build, not an update.
+`runtimeVersion` in `app.json` is `1.2.0`. Bump it whenever native code changes,
+so OTA updates only reach compatible builds. Builds 29–30 are on `1.1.0` (with
+`expo-iap`), and builds up to 28 are on `1.0.0` (without `expo-gl`).
 
 ### Configuration
 
@@ -147,15 +148,13 @@ Set a monthly spend limit on the Anthropic console; it is the real cap on cost.
 
 ## Subscription
 
-Yearly or monthly auto-renewing subscription via Apple in-app purchase
-(`expo-iap`, `src/billing/subscription.ts`), product IDs
-`com.emmanuelxmy.tyto.annual` and `com.emmanuelxmy.tyto.monthly`, in one
-subscription group. Prices and trials come from App Store Connect. The
-paywall (top of screen = yearly, bottom = monthly) appears once the 3 free days
-are over (`FREE_DAYS`, counted on the phone from the end of setup), is narrated, and keeps the Restore / Terms / Privacy links Apple
-requires. "Manage my subscription" by voice opens iOS subscription settings.
-Set `EXPO_PUBLIC_PAYWALL=off` in EAS env and push an OTA update to switch it
-off. If the App Store can't be reached, Tyto lets the user in.
+Monetization is currently disabled for the free launch: `expo-iap` has been
+removed from `package.json`, `PAYWALL_ENABLED` in `src/billing/subscription.ts`
+defaults to `false` (opt-in via `EXPO_PUBLIC_PAYWALL=on`), no StoreKit calls
+execute, and asking about subscriptions tells the user Tyto is currently free.
+When App Store financial and tax setup is complete, re-install `expo-iap`, wire
+it back into `src/billing/subscription.ts`, bump `runtimeVersion`, and set
+`EXPO_PUBLIC_PAYWALL=on`.
 
 ## Costs
 

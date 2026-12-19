@@ -12,7 +12,7 @@
   <main>
     <p><a href="/">← Tyto</a></p>
     <h1>Privacy policy</h1>
-    <p class="dim">Effective October 18, 2026</p>
+    <p class="dim">Effective December 19, 2026</p>
 
     <p>Tyto is a voice assistant for Gmail. This page explains, in plain language, what it touches, where that data goes, and how to remove it. Questions: <a href="mailto:TytoApp@proton.me">TytoApp@proton.me</a>.</p>
 
@@ -28,8 +28,9 @@
     <ul>
       <li><strong>Your iPhone.</strong> Your Google sign-in, voice settings, and a short list of names you've emailed through Tyto (so "email Sarah" finds the right Sarah faster) are stored on your phone in the iOS keychain. Your email is fetched directly from Google to your phone and stays there.</li>
       <li><strong>Google.</strong> Tyto talks to Gmail through Google's official API, directly from your phone.</li>
-      <li><strong>Apple.</strong> What you say is turned into text by Apple's speech recognition, which may process audio on Apple's servers under <a href="https://www.apple.com/legal/privacy/">Apple's privacy policy</a>. Tyto does not record or keep audio.</li>
-      <li><strong>Anthropic (Claude).</strong> To understand requests in your own words and to tidy up emails you dictate, Tyto sends <em>only what you said or dictated</em> — plus a generic note such as "an email is open" — to Anthropic's Claude AI through Tyto's own server. <strong>No email content, senders, addresses or subjects are ever sent.</strong> Tyto's server passes your words on and does not store them; it keeps only basic operational logs (request counts and timing, never content). Anthropic does not train its models on this data; see <a href="https://www.anthropic.com/legal/privacy">Anthropic's privacy policy</a> for how it handles API data.</li>
+      <li><strong>Apple.</strong> What you say is turned into text by Apple's speech recognition, which may process audio (and short recognition hints, such as recent contact or sender display names, to recognize names accurately) on Apple's servers under <a href="https://www.apple.com/legal/privacy/">Apple's privacy policy</a>. Tyto does not record or keep audio.</li>
+      <li><strong>Anthropic (Claude) via Vercel.</strong> To understand requests in your own words and to tidy up emails you dictate, Tyto sends <em>only what you said or dictated</em> — plus a generic note such as "an email is open" — to Anthropic's Claude AI through Tyto's own stateless server hosted on <a href="https://vercel.com/legal/privacy-policy">Vercel</a>. <strong>No email content, senders, addresses or incoming subjects are ever sent to Tyto's server or Anthropic.</strong> Tyto's server passes your words on and does not store them; it keeps only basic operational logs (request counts and timing, never content). Anthropic does not train its models on this data; see <a href="https://www.anthropic.com/legal/privacy">Anthropic's privacy policy</a> for how it handles API data.</li>
+      <li><strong>Expo (EAS Updates).</strong> On launch, the app checks <a href="https://expo.dev/privacy">Expo</a> for compatible software bug-fix updates. No email content or voice data is sent to Expo.</li>
     </ul>
     <p>Your Gmail data never leaves your phone. To confirm an AI request really comes from someone signed in to Tyto, the server checks a Google <em>ID token</em> with Google — a token that proves who you are but cannot be used to open your mailbox. Tyto's server never receives anything that can access your Gmail.</p>
 
@@ -37,7 +38,7 @@
     <ul>
       <li>No ads, no analytics, no tracking, no crash-reporting services.</li>
       <li>No selling, renting, or sharing your data with anyone beyond the services above.</li>
-      <li>No email content, senders, addresses or subjects ever leave your phone.</li>
+      <li>No email content, senders, addresses or incoming subjects are ever sent to Tyto's server or Anthropic.</li>
       <li>No storing of your voice or messages on any Tyto server.</li>
       <li>No use of your data to train AI models.</li>
     </ul>

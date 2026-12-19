@@ -19,7 +19,6 @@
     "expo-dev-client": "~6.0.21",
     "expo-gl": "~16.0.10",
     "expo-haptics": "~15.0.8",
-    "expo-iap": "5.8.2",
     "expo-keep-awake": "~15.0.8",
     "expo-secure-store": "~15.0.8",
     "expo-speech": "~14.0.8",
