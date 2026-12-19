@@ -15,7 +15,10 @@ then it needs a yearly or monthly subscription.
 
 | Say | Tyto |
 |---|---|
-| "check my email", "what's new" | Lists unread email in the main inbox, five at a time: sender, subject, when. Says how many are waiting in Updates, Forums, Social and Promotions, and offers to read them |
+| "check my email", "what's new" | A short briefing: how many, and the emails that ask something or give a date, quoted. See `docs/CONVERSATION.md`. Says how many are waiting in Updates, Forums, Social and Promotions, and offers to read them |
+| "list them" | Lists unread email in the main inbox, five at a time: sender, subject, when |
+| "what did David say", "when is it due" | Quotes the line that matters, then offers the whole email |
+| "read them all", "give me a minute", "keep going" | Reads on without stopping; waits; picks up where you stopped |
 | "other tabs", "check my promotions" | Lists unread email from those tabs |
 | "find the email about the lease", "emails from Sarah about dinner" | Searches all mail; reads matches as a numbered list |
 | "yes" / "number three" / "the one from Sarah" | Reads that email in full (long ones in parts — "keep going"), marks it read |

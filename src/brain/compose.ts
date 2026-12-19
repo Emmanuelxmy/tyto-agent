@@ -35,7 +35,7 @@ type Step = 'to' | 'pick' | 'message' | 'confirm' | 'change' | 'subject' | 'body
 // Exact phrases only. "Send it to Mike tomorrow" must never count as "send".
 const SEND = new Set(['send', 'send it', 'send it now', 'send now', 'send the email', 'send email', 'send message', 'yes send', 'yes send it', 'go ahead and send', 'go ahead and send it', 'ok send', 'okay send', 'okay send it', 'ok send it', 'send that', 'ship it']);
 const AFFIRMATIVE = /\b(?:send|yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|looks good|sounds good|perfect)\b/;
-const CANCEL = new Set(['cancel', 'cancel it', 'cancel that', 'cancel the email', 'never mind', 'nevermind', 'forget it', 'forget about it', 'discard', 'discard it', 'delete the draft', 'throw it away', 'scrap it', 'stop']);
+const CANCEL = new Set(['cancel', 'cancel it', 'cancel that', 'cancel the email', 'never mind', 'nevermind', 'forget it', 'forget about it', 'discard', 'discard it', 'delete the draft', 'throw it away', 'scrap it', 'delete it', 'delete that', 'stop']);
 const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read that back', 'read me the draft', 'read the draft', 'read back', 'repeat', 'repeat it', 'say it again', 'what does it say', 'how does it sound', 'again', 'what did you write', 'read it to me']);
 const CHANGE = new Set(['change', 'change it', 'edit', 'edit it', 'make a change', 'fix it', 'fix', 'revise', 'revise it', 'change something', 'i want to change it', 'tweak it', 'no', 'wait', 'hold on']);
 const START_OVER = new Set(['start over', 'redo', 'redo it', 'rewrite it', 'try again', 'say it again from scratch', 'let me say it again', 'let me try again', 'start again']);
@@ -245,8 +245,8 @@ export class Composer {
 
   async handle(text: string): Promise<ComposeOutcome> {
     const said = normalize(text);
-    // Asked for a detail, and they'd rather leave that change out.
-    if (this.unfinished && /^(?:never ?mind|forget it|skip it|skip that|leave it|leave it out|i don't know|i don't have it|no)$/.test(said)) {
+    // They'd rather not make the change after all. The draft stays.
+    if ((this.unfinished || this.step === 'change') && /^(?:never ?mind|forget it|skip it|skip that|leave it|leave it out|i don't know|i don't have it|no)$/.test(said)) {
       this.unfinished = '';
       this.step = 'confirm';
       return { turn: { say: `Okay, I've left the draft as it was. ${CONFIRM_PROMPT}` } };
@@ -259,6 +259,10 @@ export class Composer {
     if (HELP.has(said)) return { turn: this.help() };
     if (LEAVE.has(said)) {
       return { turn: { say: "Okay. I'll keep your draft for now — tap the screen when you want to finish it.", then: 'end' } };
+    }
+
+    if (SEND.has(said) && this.stage === 'dictating') {
+      return { turn: { say: "There's nothing to send yet. What would you like to say?", listen: 'dictation' } };
     }
 
     switch (this.step) {

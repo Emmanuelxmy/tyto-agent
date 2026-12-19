@@ -278,6 +278,13 @@ export class Assistant {
     // A draft that was set aside is read out again before it can be sent.
     if (this.composer.isSend(said)) return this.composer.unpark() ?? { say: "There's no draft to send." };
 
+    // "Want to hear either of those?" — "David", or "the school one".
+    if (!local && this.list.length && said.split(' ').length <= 5) {
+      const known = this.known();
+      const named = pick(known, said.replace(/^(?:yes|yeah|ok|okay|sure|um|uh|maybe)\s+/, ''));
+      if (named >= 0) return this.openMessage(known[named], this.list.findIndex((r) => r.id === known[named].id));
+    }
+
     const told = await this.tellByName(text, said);
     if (told) return told;
 
@@ -721,6 +728,10 @@ export class Assistant {
     if (local && !['open', 'find', 'gist', 'other', 'yes', 'check_tabs'].includes(local.kind)) return null;
     const i = pick(choice.options, said);
     if (i >= 0) return choice.act(choice.options[i]);
+    // Neither of those, but one Tyto knows about.
+    const known = this.known();
+    const j = local?.kind === 'yes' ? -1 : pick(known, said);
+    if (j >= 0) return choice.act(known[j]);
     if (local?.kind === 'yes' && !choice.asked) return this.askWhich(choice.options, choice.act, 1);
     return null;
   }

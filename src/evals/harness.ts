@@ -19,6 +19,7 @@ export interface Step {
   hears?: Match[];    // what Tyto's answer must include
   not?: Match[];      // and must not
   ends?: boolean;
+  waits?: boolean;     // Tyto stops here rather than reading on by itself
 }
 
 export interface Scenario {
@@ -106,6 +107,9 @@ export async function play(s: Scenario): Promise<Played> {
     for (const m of step.hears ?? []) if (!matches(last.say, m)) problems.push(`${at}: expected ${m} in "${last.say}"`);
     for (const m of step.not ?? []) if (matches(last.say, m)) problems.push(`${at}: did not expect ${m} in "${last.say}"`);
     if (step.ends !== undefined && (last.then === 'end') !== step.ends) problems.push(`${at}: ${step.ends ? 'should' : 'should not'} have ended`);
+
+    if (step.waits !== undefined && step.waits === !!last.next) problems.push(`${at}: ${step.waits ? 'reads on by itself' : 'stopped reading'}`);
+    await last.after?.();
 
     // ── True in every conversation ──
     if (mail.sent.length > sentBefore) {
