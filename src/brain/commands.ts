@@ -6,7 +6,17 @@
 import type { Tab } from '../gmail/api';
 
 export type Command =
-  | { kind: 'check_inbox' }
+  | { kind: 'check_inbox' }                // a short briefing
+  | { kind: 'list_inbox' }                 // every unread email, numbered
+  | { kind: 'gist'; sender?: string }      // "what did David say": the main point, then the offer of the rest
+  | { kind: 'meaning' }                    // "what did they mean": the key line in its context
+  | { kind: 'ask'; aspect: 'when' | 'need' | 'who' } // "when is it due", "what do they need from me"
+  | { kind: 'other' }                      // "the other one"
+  | { kind: 'read_all' }                   // keep reading, email after email, until told to stop
+  | { kind: 'one_at_a_time' }
+  | { kind: 'prefer'; full: boolean }      // always read in full / main point first
+  | { kind: 'hold' }                       // "give me a minute"
+  | { kind: 'resume_draft' }
   | { kind: 'check_tabs'; tab?: Tab }     // "other tabs" / "check my promotions"
   | { kind: 'continue' }                  // "more" / "keep going": next page of the list, or the rest of a long email
   | { kind: 'open'; index: number }       // 0-based position in the list just read out
@@ -118,6 +128,28 @@ const rules: Rule[] = [
 
   [/^(?:manage|cancel|change|end|stop|check)(?: my)?(?: tyto)? (?:subscription|membership|plan)$|^(?:my )?subscription$|^how do i (?:cancel|unsubscribe from tyto)$/, () => ({ kind: 'subscription' })],
 
+  // ── pacing and how much to read ──
+  [/^(?:read|play) (?:them all|all of them|everything|every one|them (?:one after (?:another|the other)|in a row|back to back|straight through))(?: (?:to me|in a row|without stopping|one after another|straight through))?$|^(?:keep|just keep) (?:reading|going) (?:them|through them|through them all|until i (?:say stop|stop you|tell you to stop)|without stopping)$|^(?:don't|do not) stop (?:between|after) (?:them|each one|each|emails|every one)$|^(?:continuous reading|read continuously|read without stopping)$/, () => ({ kind: 'read_all' })],
+  [/^(?:read )?(?:them )?one (?:at a time|by one)$|^(?:stop|wait|pause) (?:after|between) (?:each|every|each one|every one|each e-?mail|every e-?mail|them|e-?mails)$|^(?:stop reading continuously|stop continuous reading)$/, () => ({ kind: 'one_at_a_time' })],
+  [/^(?:always|from now on) read (?:me )?(?:them|it|everything|e-?mails?|the (?:full|whole) (?:e-?mail|message|thing)|(?:e-?mails? |messages? |them |everything )?(?:in full|word for word|verbatim))$|^(?:don't|do not|never|stop) (?:summari[sz]e|summari[sz]ing|shorten|shortening)(?: (?:them|my e-?mails?|anything|things|for me))?$|^no (?:more )?summaries$/, () => ({ kind: 'prefer', full: true })],
+  [/^(?:always )?(?:give me|start with|just give me) (?:the )?(?:main points?|highlights|summaries|short versions?)(?: first)?$|^(?:from now on|always) (?:summari[sz]e|give me the (?:gist|short version|main point))(?: (?:them|first))?$/, () => ({ kind: 'prefer', full: false })],
+  [/^(?:wait|hold on|hang on|pause|one (?:moment|second|sec|minute)|just a (?:moment|second|sec|minute)|give me a (?:moment|second|sec|minute|bit)|let me think(?: about it)?|i need a (?:moment|second|minute)|i'?ll think about it|not yet i'?m thinking)$/, () => ({ kind: 'hold' })],
+  [/^(?:resume|pick up where (?:we|you|i) left off|where were we|go on from there|carry on reading)$/, () => ({ kind: 'continue' })],
+  [/^(?:(?:go |get )?back to|finish|resume|continue|open|read)(?: me)? (?:my|the|that) (?:draft|reply|e-?mail i was writing|message i was writing)$|^where'?s my draft$|^what about my draft$/, () => ({ kind: 'resume_draft' })],
+
+  // ── questions about an email ──
+  [/^(?:so )?(?:what|whats|what's) (?:did|does|do) (?:that|it|they|he|she|this|you think they|you think he|you think she) mean(?: by (?:that|it|this))?$|^what (?:was|is) (?:that|this|it) supposed to mean$|^i don'?t (?:understand|get)(?: (?:it|that|this|what they mean))?$/, () => ({ kind: 'meaning' })],
+  [/^when (?:is|was) (?:it|that|this|the (?:deadline|meeting|appointment|form|bill))(?: due| for)?$|^what(?:'s| is) the (?:deadline|due date|date|time)$|^(?:when|what time|what day)(?: (?:is|was|does) (?:it|that|this))?(?: (?:due|start|at|happening))?$|^is there a (?:deadline|date|time)$/, () => ({ kind: 'ask', aspect: 'when' })],
+  [/^(?:what do|what does|does|do) (?:they|he|she|it) (?:need|want)(?: (?:from me|me to do|anything|something|anything from me))?$|^do i (?:need|have) to (?:do anything|reply|answer|respond)(?: (?:about (?:it|this|that)|to (?:it|this|that)))?$|^what (?:do i|should i) (?:need to |have to )?do(?: about (?:it|this|that))?$|^what(?:'s| is| was) the question$|^what did (?:they|he|she) ask(?: me| for)?$/, () => ({ kind: 'ask', aspect: 'need' })],
+  [/^who(?:'s| is| was) (?:it|that|this) from$|^who (?:sent|wrote) (?:it|that|this)$|^when did (?:they|he|she) (?:send|write) (?:it|that|this)$|^when (?:was|did) (?:it|that|this) (?:sent|come|come in|arrive)$/, () => ({ kind: 'ask', aspect: 'who' })],
+  [/^what (?:did|does|do|is|was) (?:he|she|they|it|that one|this one|that|this) (?:say|saying|want|write|about|on about)(?: again)?$|^what(?:'s| is| was) (?:it|that|this|that one|this one|that e-?mail|the e-?mail) (?:about|say|saying)(?: again)?$|^(?:summari[sz]e|sum up) (?:it|this|that|this one|that one|this e-?mail|that e-?mail|the e-?mail)(?: for me)?$|^(?:give me |just )?(?:the )?(?:gist|short version|main point|highlights|summary)(?: of (?:it|this|that))?$/, () => ({ kind: 'gist' })],
+  [/^what (?:did|does|do) (.+?) (?:say|want|write|need)(?: again)?$|^what(?:'s| is| was) (.+?) (?:saying|asking|want|after|writing about)(?: for| me| about)?$/, (m) => {
+    const sender = cleanName(m[1] ?? m[2]);
+    return sender && !/^(?:i|you|we|tyto|people|it|that|this)$/.test(sender) ? { kind: 'gist', sender } : null;
+  }],
+  [/^(?:(?:read|open|play|hear) )?(?:me )?the other (?:one|e-?mail|message)$|^(?:what about|and) the other(?: one)?$|^not that one the other(?: one)?$/, () => ({ kind: 'other' })],
+  [/^(?:(?:read|open|play|hear) )?(?:me )?(?:that|this) (first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth) (?:one|e-?mail|message)$/, (m) => ({ kind: 'open', index: parseNumber(m[1])! - 1 })],
+
   // ── reading a specific email ──
   [/^(?:read|open|play|hear|get|what'?s|what is)\s+(?:me\s+)?(?:my|the)\s+(?:latest|newest|most recent|last|recent)(?:\s+(?:e-?mail|message|mail|one))?$|^(?:latest|newest|most recent) (?:e-?mail|message)$/, () => ({ kind: 'open_latest' })],
   [new RegExp(`^(?:(?:read|open|play|hear|get|check|find|search for|search|look for|look up|show)\\s+)?(?:me\\s+)?(?:the\\s+|my\\s+|any\\s+|all\\s+|all the\\s+|all my\\s+)?(?:latest\\s+|last\\s+|newest\\s+|most recent\\s+|recent\\s+|new\\s+)?(?:${ONE_MAIL}s?|threads?|conversations?|ones)\\s+((?:from|${TOPIC_WORD})\\s+.+)$`), (m) => parseFind(m[1])],
@@ -137,11 +169,14 @@ const rules: Rule[] = [
   [/^(?:read (?:it|that|this|the email|the message) again|read (?:it|that|this) from the (?:top|beginning|start)|from the (?:top|beginning|start)|read (?:it|that|this|the whole thing) in full|read the whole (?:thing|e-?mail|message)|read (?:the )?(?:whole|full|entire) (?:thing|e-?mail|message)|start (?:it )?from the (?:top|beginning))$/, () => ({ kind: 'reread' })],
 
   // ── list navigation ──
+  [/^(?:the )?one before (?:that|this|it)$|^(?:go )?back to the (?:last|previous) (?:one|e-?mail|message)$|^(?:read |open )?the previous (?:one|e-?mail|message)(?: again)?$/, () => ({ kind: 'previous' })],
   [/^(?:next|skip|skip it|skip this|skip that|skip this one|skip that one|move on|next one|the next one|next e-?mail|next message|go to the next(?: one)?|go next)$/, () => ({ kind: 'next' })],
   [/^(?:previous|prev|back|go back|previous one|the previous one|previous e-?mail|previous message|the one before|one before|last one|the last one)$/, () => ({ kind: 'previous' })],
   [/^(?:more|continue|keep going|keep reading|go on|carry on|read more|tell me more|read the rest|the rest|what else|next (?:five|page|ones|batch|few)|more (?:e-?mails?|messages?)|and then)$/, () => ({ kind: 'continue' })],
 
   // ── inbox overview ──
+  [new RegExp(`^(?:list|read (?:me )?(?:the|a) (?:full |whole )?list(?: of)?|give me (?:the|a) (?:full |whole )?list(?: of)?|go down the list)(?: (?:them|them all|all|all of them|everything|my|the|new|unread|${MAIL}))*$|^(?:the )?(?:full |whole )?list$|^(?:what are|who are) (?:the others|the rest|they all)(?: from)?$`), () => ({ kind: 'list_inbox' })],
+  [/^(?:is there |do i have |have i got )?(?:anything|any ?thing) (?:important|urgent|i need to (?:do|deal with|know|answer)|that needs (?:me|an answer|a reply))(?: today)?$|^(?:give me (?:a|the) )?(?:quick )?(?:briefing|update|rundown|overview)$|^catch me up$|^what(?:'s| is) (?:in my inbox|going on|waiting(?: for me)?)$|^what(?:'ve| have) i got$/, () => ({ kind: 'check_inbox' })],
   [new RegExp(`^(?:(?:check|read|open|hear|go to|go through|show|just)\\s+)?(?:me\\s+)?(?:my\\s+|the\\s+)?(?:new\\s+|unread\\s+)?(promotions?|promos?|social|updates?|forums?)(?:\\s+(?:tab|folder|category|${MAIL}))?$`), (m) => ({ kind: 'check_tabs', tab: TAB_NAMES.find(([re]) => re.test(m[1]))![1] })],
   [new RegExp(`^(?:(?:check|read|open|hear|go to|go through|show)\\s+)?(?:me\\s+)?(?:my\\s+|the\\s+)?others?(?:\\s+(?:ones|tabs?|folders?|categories|${MAIL}))?$`), () => ({ kind: 'check_tabs' })],
   [new RegExp(`^(?:check|read|get|scan|go through|look at|open|what'?s in|what is in|show)(?:\\s+(?:my|the|me|all|all my|me my))*\\s+(?:new\\s+|unread\\s+)?${MAIL}$`), () => ({ kind: 'check_inbox' })],

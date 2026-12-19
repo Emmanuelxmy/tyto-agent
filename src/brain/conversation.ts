@@ -14,7 +14,7 @@ export interface ConversationDeps {
   speaker: { speak(text: string): Promise<'done' | 'stopped'>; stop(): void };
   listener: { listen(mode: ListenMode, hints: string[]): Promise<ListenResult>; finish(): void; cancel(): void };
   cues: { listening(): Promise<void>; thinking(): void; ended(): Promise<void>; tap(): void };
-  brain: { opener(): Turn; handle(text: string): Promise<Turn>; onSilence(count: number): Turn; hints(): string[] };
+  brain: { opener(): Turn; handle(text: string): Promise<Turn>; onSilence(count: number): Turn; hints(): string[]; interrupted?(): void };
   keepAwake: { on(): void; off(): void };
 }
 
@@ -43,6 +43,7 @@ export class Conversation {
   private epoch = 0;
   private running = false;
   private finishedByTap = false;
+  private cutOff = false; // tapped since the current line began
 
   constructor(private deps: ConversationDeps) {}
 
@@ -55,7 +56,7 @@ export class Conversation {
     if (phase === 'thinking') return;
     this.deps.cues.tap();
     if (phase === 'idle') this.start();
-    else if (phase === 'speaking') this.deps.speaker.stop();
+    else if (phase === 'speaking') this.cutSpeech();
     else if (phase === 'listening') {
       this.finishedByTap = true;
       this.deps.listener.finish();
@@ -75,10 +76,21 @@ export class Conversation {
     if (!this.running) return;
     this.epoch++;
     this.running = false;
-    this.deps.speaker.stop();
+    if (this.state.get().phase === 'speaking') this.cutSpeech();
+    else this.deps.speaker.stop();
     this.deps.listener.cancel();
     this.deps.keepAwake.off();
     this.setPhase('idle');
+  }
+
+  // Tell the brain first: it needs the sentence being spoken at this moment,
+  // so "keep going" can pick up from there.
+  private cutSpeech(): void {
+    if (!this.cutOff) {
+      this.cutOff = true;
+      this.deps.brain.interrupted?.();
+    }
+    this.deps.speaker.stop();
   }
 
   private alive(epoch: number) {
@@ -97,6 +109,7 @@ export class Conversation {
     try {
       while (this.alive(epoch)) {
         if (turn.say) {
+          this.cutOff = false;
           this.setPhase('speaking', { said: turn.say });
           await this.deps.speaker.speak(turn.say);
           if (!this.alive(epoch)) return;
@@ -108,6 +121,15 @@ export class Conversation {
         if (turn.then === 'end') {
           endedNaturally = true;
           break;
+        }
+        if (turn.next && !this.cutOff) {
+          // Still 'speaking', so a tap while the next email loads also stops it.
+          const following = await turn.next(() => this.alive(epoch) && !this.cutOff);
+          if (!this.alive(epoch)) return;
+          if (following) {
+            turn = following;
+            continue;
+          }
         }
 
         this.setPhase('listening', { heard: '' });

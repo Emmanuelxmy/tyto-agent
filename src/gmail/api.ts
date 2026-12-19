@@ -34,6 +34,7 @@ export interface MailMessage extends MailSummary {
   messageId: string;  // RFC 822 Message-ID, for threading replies
   references: string;
   body: string;       // cleaned plain text (quotes + signature removed)
+  bulk?: boolean;     // the headers say it's a mailing list or automated mail
 }
 
 export type GmailErrorCode = 'signed_out' | 'auth' | 'permission' | 'rate' | 'server' | 'not_found' | 'bad_request' | 'network' | 'unknown';
@@ -195,6 +196,9 @@ export const gmail = {
       messageId: header(headers, 'Message-ID') || header(headers, 'Message-Id'),
       references: header(headers, 'References'),
       body: cleanBody(extractBody(msg.payload as GmailPart)),
+      bulk: !!header(headers, 'List-Unsubscribe') || !!header(headers, 'List-Id')
+        || /^(?:bulk|list|junk)$/i.test(header(headers, 'Precedence'))
+        || /^auto-(?:generated|replied)/i.test(header(headers, 'Auto-Submitted')),
     };
   },
 

@@ -113,6 +113,64 @@ describe('Conversation', () => {
     expect(convo.active).toBe(false);
   });
 
+  it('carries on without listening when the brain has more to read', async () => {
+    const { convo, spoken, events } = setup([], {
+      opener: () => ({ say: 'One.', next: async () => ({ say: 'Two.', next: async () => ({ say: 'Three.' }) }) }),
+    });
+    convo.tap();
+    await flush(); await flush(); await flush();
+    expect(spoken).toEqual(['One.', 'Two.', 'Three.']);
+    expect(events.filter((e) => e === 'listen')).toHaveLength(1);
+  });
+
+  it('a tap stops continuous reading, tells the brain where, and listens', async () => {
+    const interrupted = jest.fn();
+    const next = jest.fn();
+    const { convo, hold } = setup([], { opener: () => ({ say: 'One.', next }), interrupted });
+    hold();
+    convo.tap();
+    await flush();
+    convo.tap();
+    await flush(); await flush();
+    expect(interrupted).toHaveBeenCalledTimes(1);
+    expect(next).not.toHaveBeenCalled();
+    expect(convo.state.get().phase).toBe('listening');
+  });
+
+  it('a tap while the next email is loading is not lost', async () => {
+    let load: () => void = () => {};
+    let wantedAtEnd = true;
+    const { convo, spoken } = setup([], {
+      opener: () => ({
+        say: 'One.',
+        next: async (wanted) => {
+          await new Promise<void>((r) => { load = r; });
+          wantedAtEnd = wanted();
+          return wantedAtEnd ? { say: 'Two.' } : null;
+        },
+      }),
+    });
+    convo.tap();
+    await flush(); await flush();
+    convo.tap();
+    load();
+    await flush(); await flush();
+    expect(wantedAtEnd).toBe(false);
+    expect(spoken).toEqual(['One.']);
+    expect(convo.state.get().phase).toBe('listening');
+  });
+
+  it('remembers the place when the app goes to the background', async () => {
+    const interrupted = jest.fn();
+    const { convo, hold } = setup([], { interrupted });
+    hold();
+    convo.tap();
+    await flush();
+    convo.end();
+    expect(interrupted).toHaveBeenCalledTimes(1);
+    expect(convo.state.get().phase).toBe('idle');
+  });
+
   it('speaks a fix-it message on microphone errors and ends', async () => {
     const { convo, spoken } = setup([{ kind: 'error', reason: 'permission' }]);
     convo.tap();

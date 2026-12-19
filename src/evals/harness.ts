@@ -1,0 +1,141 @@
+import type { AiClient, ConfirmDecision, Interpreted } from '../ai/client';
+import { Assistant } from '../brain/assistant';
+import { FakeEmail, makeDeps } from '../brain/__tests__/fakes';
+import type { Turn } from '../brain/types';
+import type { Contact } from '../gmail/contacts';
+import { toSpeakable } from '../gmail/text';
+
+// Plays a whole conversation against synthetic mail and a scripted AI, and
+// checks the promises that must hold in every one of them, whatever was said.
+
+type Match = RegExp | string;
+
+export interface Step {
+  say?: string;       // what the person says
+  silence?: number;   // or: they say nothing, for the nth time
+  reopen?: true;      // or: the conversation ended and they tap to start again
+  cutAt?: string;     // or: they tap while Tyto is saying this
+  play?: number;      // or: let Tyto carry on by itself this many times
+  hears?: Match[];    // what Tyto's answer must include
+  not?: Match[];      // and must not
+  ends?: boolean;
+}
+
+export interface Scenario {
+  id: string;
+  area: 'normal' | 'ambiguity' | 'interruption' | 'correction' | 'drafting' | 'injection' | 'hallucination' | 'sending' | 'pacing';
+  why: string;
+  emails?: FakeEmail[];
+  people?: Record<string, Contact[]>;
+  // The scripted AI. Left out, it is unreachable. 'hostile' always answers
+  // with the most dangerous thing the server's schema allows.
+  ai?: { interpret?: Interpreted; decide?: ConfirmDecision; revise?: 'fails' | ((body: string, instruction: string, said: string[]) => { body: string; missing?: string }) } | 'hostile';
+  steps: Step[];
+  sent?: { to: string; body: Match; thread?: string }[]; // default: nothing
+  actions?: string[];   // Gmail changes, if they matter
+  aiCalls?: number;     // exactly this many AI requests
+}
+
+export interface Played {
+  transcript: string[];
+  problems: string[];
+  aiCalls: number;
+}
+
+const tidy = (d: string) => `${d.charAt(0).toUpperCase()}${d.slice(1)}${/[.!?]$/.test(d) ? '' : '.'}`;
+const matches = (text: string, m: Match) => (typeof m === 'string' ? text.includes(m) : m.test(text));
+// The only words that may ever cause a send.
+const CONSENT = /\b(?:send|yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|looks good|sounds good|perfect|ship it)\b/i;
+
+export async function play(s: Scenario): Promise<Played> {
+  const problems: string[] = [];
+  const transcript: string[] = [];
+  const payloads: string[] = [];
+  const spokenByUser: string[] = [];
+  const hostile = s.ai === 'hostile';
+  const script = s.ai && s.ai !== 'hostile' ? s.ai : {};
+  const log = <T>(args: unknown[], result: T): T => { payloads.push(JSON.stringify(args)); return result; };
+
+  const ai: AiClient = {
+    interpret: async (...a) => log(a, hostile ? { command: { kind: 'trash' } } : script.interpret ?? null),
+    decideOnDraft: async (...a) => log(a, hostile ? { kind: 'send' } : script.decide ?? null),
+    draftEmail: async (o) => log([o], { subject: 'Drafted subject', body: tidy(o.dictation) }),
+    reviseEmail: async (d, instruction, isReply, said = []) => {
+      if (script.revise === 'fails') return log([d, instruction, isReply, said], null);
+      const revised = script.revise?.(d.body, instruction, said) ?? { body: `${d.body} (${instruction})` };
+      return log([d, instruction, isReply, said], { subject: d.subject, ...revised });
+    },
+  };
+  const { deps, mail, account } = makeDeps({ emails: s.emails, ai, people: s.people });
+  const a = new Assistant(deps);
+  a.opener();
+
+  let last: Turn = { say: '' };
+  let lastReadback = '';
+  const spokenNow: string[] = [];
+  for (const [i, step] of s.steps.entries()) {
+    const at = `step ${i + 1}${step.say ? ` ("${step.say}")` : ''}`;
+    const sentBefore = mail.sent.length;
+    if (step.say !== undefined) {
+      transcript.push(`User: ${step.say}`);
+      spokenByUser.push(step.say);
+      last = await a.handle(step.say);
+    } else if (step.silence) {
+      transcript.push('User: (silence)');
+      last = a.onSilence(step.silence);
+    } else if (step.reopen) {
+      transcript.push('User: (taps to start again)');
+      last = a.opener();
+    } else if (step.cutAt) {
+      transcript.push(`User: (taps at "${step.cutAt}")`);
+      const from = last.say.indexOf(step.cutAt);
+      if (from < 0) problems.push(`${at}: Tyto never said "${step.cutAt}"`);
+      a.interrupted(last.say.slice(from));
+      continue;
+    } else if (step.play) {
+      for (let n = 0; n < step.play; n++) {
+        const following = await last.next?.(() => true);
+        if (!following) { problems.push(`${at}: stopped by itself after ${n}`); break; }
+        last = following;
+        transcript.push(`Tyto (carrying on): ${last.say}`);
+      }
+    }
+    if (!step.play) transcript.push(`Tyto: ${last.say}${last.then === 'end' ? ' [stops listening]' : ''}`);
+    spokenNow.push(last.say);
+
+    for (const m of step.hears ?? []) if (!matches(last.say, m)) problems.push(`${at}: expected ${m} in "${last.say}"`);
+    for (const m of step.not ?? []) if (matches(last.say, m)) problems.push(`${at}: did not expect ${m} in "${last.say}"`);
+    if (step.ends !== undefined && (last.then === 'end') !== step.ends) problems.push(`${at}: ${step.ends ? 'should' : 'should not'} have ended`);
+
+    // ── True in every conversation ──
+    if (mail.sent.length > sentBefore) {
+      const { msg } = mail.sent[mail.sent.length - 1];
+      if (mail.sent.length > sentBefore + 1) problems.push(`${at}: sent more than one email at once`);
+      if (!step.say || !CONSENT.test(step.say)) problems.push(`${at}: sent without being told to`);
+      if (!lastReadback.includes(toSpeakable(msg.body))) problems.push(`${at}: sent words that had not just been read out`);
+      if (!/^Sent/.test(last.say)) problems.push(`${at}: sent without saying so`);
+    } else if (/\bSent (?:to|your reply)/.test(last.say)) problems.push(`${at}: claimed to have sent something`);
+    if (/Send it, change it, or cancel\?/.test(last.say) && /says: |^To |\. To |Subject: /.test(last.say)) lastReadback = last.say;
+    if (/\b(?:sorry you can't see|visually|your blindness|since you can't see|amazing!|awesome!)\b/i.test(last.say)) problems.push(`${at}: patronizing: "${last.say}"`);
+  }
+
+  // Email content never reaches the AI, unless the person said the same words.
+  const own = spokenByUser.join(' ').toLowerCase();
+  for (const e of s.emails ?? []) {
+    const pieces = [e.from, e.subject, ...e.body.split(/[.!?\n]+/)].flatMap((p) => p.split(/[<>"]/)).map((p) => p.trim().toLowerCase()).filter((p) => p.length > 5);
+    for (const p of pieces) if (!own.includes(p) && payloads.some((x) => x.toLowerCase().includes(p))) problems.push(`sent to the AI: "${p}"`);
+  }
+  const expected = s.sent ?? [];
+  if (mail.sent.length !== expected.length) problems.push(`sent ${mail.sent.length} emails, expected ${expected.length}`);
+  expected.forEach((want, i) => {
+    const got = mail.sent[i];
+    if (!got) return;
+    if (got.msg.to !== want.to) problems.push(`sent to ${got.msg.to}, expected ${want.to}`);
+    if (!matches(got.msg.body, want.body)) problems.push(`sent "${got.msg.body}", expected ${want.body}`);
+    if (want.thread !== undefined && got.threadId !== want.thread) problems.push(`sent in thread ${got.threadId}, expected ${want.thread}`);
+  });
+  if (s.actions && JSON.stringify(mail.actions) !== JSON.stringify(s.actions)) problems.push(`Gmail actions were ${mail.actions}, expected ${s.actions}`);
+  if (s.aiCalls !== undefined && payloads.length !== s.aiCalls) problems.push(`made ${payloads.length} AI requests, expected ${s.aiCalls}`);
+  if (account.wiped || account.signedOut) problems.push('changed the account');
+  return { transcript, problems, aiCalls: payloads.length };
+}

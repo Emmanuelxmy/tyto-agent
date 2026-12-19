@@ -61,7 +61,10 @@ interface RawInterpretation {
 // Map the model's answer onto a Command, dropping anything malformed.
 export function toCommand(raw: RawInterpretation | null): Interpreted | null {
   if (!raw || typeof raw.kind !== 'string') return null;
-  const name = str(raw.name, 200);
+  const named = str(raw.name, 200);
+  // "him" is whoever is being discussed, which the phone knows and the AI doesn't.
+  const pronoun = !!named && /^(?:him|her|them|he|she|they|it|that|this|that one|this one)$/i.test(named);
+  const name = pronoun ? undefined : named;
   const text = str(raw.text, 4000);
   const say = str(raw.say, 400);
   switch (raw.kind) {
@@ -76,11 +79,19 @@ export function toCommand(raw: RawInterpretation | null): Interpreted | null {
     case 'reply':
       return { command: { kind: 'reply', ...(name ? { to: name } : {}), ...(text ? { body: text } : {}) } };
     case 'compose':
+      if (pronoun) return { command: { kind: 'reply', ...(text ? { body: text } : {}) } };
       return { command: { kind: 'compose', ...(name ? { to: name } : {}), ...(text ? { body: text } : {}) } };
     case 'answer':
       return say ? { command: { kind: 'unknown' }, say } : null;
     case 'unknown':
       return { command: { kind: 'unknown' }, say };
+    case 'gist':
+      return { command: { kind: 'gist', ...(name ? { sender: name } : {}) } };
+    case 'when': case 'need': case 'who':
+      return { command: { kind: 'ask', aspect: raw.kind } };
+    case 'read_in_full': case 'main_point_first':
+      return { command: { kind: 'prefer', full: raw.kind === 'read_in_full' } };
+    case 'list_inbox': case 'meaning': case 'other': case 'read_all': case 'one_at_a_time': case 'hold': case 'resume_draft':
     case 'check_inbox': case 'continue': case 'open_latest': case 'open_current': case 'next':
     case 'previous': case 'reread': case 'archive': case 'trash': case 'undo': case 'repeat':
     case 'help': case 'faster': case 'slower': case 'change_voice': case 'sign_out':
@@ -93,9 +104,16 @@ export function toCommand(raw: RawInterpretation | null): Interpreted | null {
 }
 
 // `asked`: what Tyto just asked, in generic words. `situation`: what's open,
-// also generic. Neither may contain email content, senders or subjects.
-export async function interpret(text: string, asked: string, situation: string): Promise<Interpreted | null> {
-  return toCommand(await call<RawInterpretation>({ task: 'interpret', text, asked: asked.slice(0, 500), situation: situation.slice(0, 500) }));
+// also generic. `recent`: the person's own last few requests, so "no, the
+// other way round" makes sense. None may contain email content, senders or subjects.
+//
+// `v: 2` tells the server this app knows the newer kinds and the `missing`
+// field. Older servers ignore it, and older apps keep getting the old answers.
+export async function interpret(text: string, asked: string, situation: string, recent: string[] = []): Promise<Interpreted | null> {
+  return toCommand(await call<RawInterpretation>({
+    task: 'interpret', v: 2, text, asked: asked.slice(0, 500), situation: situation.slice(0, 500),
+    recent: recent.slice(-3).map((s) => s.slice(0, 200)),
+  }));
 }
 
 export type ConfirmDecision =
@@ -118,6 +136,9 @@ export async function decideOnDraft(text: string, subject: string, body: string)
 export interface Draft {
   subject: string;
   body: string;
+  // Set when a change needs a detail the person hasn't given ("his phone
+  // number"). The draft is then unchanged.
+  missing?: string;
 }
 
 // A reply keeps the original's subject, so the server may leave it empty.
@@ -132,8 +153,14 @@ export async function draftEmail(opts: { dictation: string; isReply: boolean }):
   return toDraft(await call<Draft>({ task: 'draft', dictation: opts.dictation.slice(0, 6000), isReply: opts.isReply }), opts.isReply);
 }
 
-export async function reviseEmail(draft: Draft, instruction: string, isReply: boolean): Promise<Draft | null> {
-  return toDraft(await call<Draft>({ task: 'revise', subject: draft.subject, body: draft.body.slice(0, 6000), instruction, isReply }), isReply);
+// `said`: what they dictated and the changes they've asked for, in their words.
+export async function reviseEmail(draft: Draft, instruction: string, isReply: boolean, said: string[] = []): Promise<Draft | null> {
+  const raw = await call<Draft>({
+    task: 'revise', v: 2, subject: draft.subject, body: draft.body.slice(0, 6000), instruction: instruction.slice(0, 1500), isReply,
+    said: [...said.slice(0, 1), ...said.slice(1).slice(-5)].map((s) => s.slice(0, 1500)),
+  });
+  const missing = str(raw?.missing, 80)?.replace(/[.?!\s]+$/, '');
+  return missing ? { subject: draft.subject, body: draft.body, missing } : toDraft(raw, isReply);
 }
 
 export interface AiClient {

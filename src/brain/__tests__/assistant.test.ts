@@ -11,7 +11,7 @@ async function say(a: Assistant, ...lines: string[]) {
 describe('reading email', () => {
   it('lists unread email with senders, subjects and times', async () => {
     const { deps } = makeDeps({ emails: INBOX });
-    const turn = await new Assistant(deps).handle('check my email');
+    const turn = await new Assistant(deps).handle('list my email');
     expect(turn.say).toBe(
       'You have 3 unread emails. 1, Sarah Jones: Coffee Thursday?, 2 hours ago. 2, Alex Lee: Budget, 5 hours ago. 3, Mom: Dinner, yesterday. Want me to read the first one? Or say a number.',
     );
@@ -25,7 +25,7 @@ describe('reading email', () => {
   it('reads the first one on "yes", marks it read, then moves on with "next"', async () => {
     const { deps, mail } = makeDeps({ emails: INBOX });
     const a = new Assistant(deps);
-    await a.handle('check my email');
+    await a.handle('list my email');
     const first = await a.handle('yes');
     expect(first.say).toMatch(/^From Sarah Jones, 2 hours ago\. Subject: Coffee Thursday\?\. Want to grab coffee Thursday at 3\?/);
     expect(mail.actions).toContain('read:a');
@@ -53,7 +53,7 @@ describe('reading email', () => {
     const many = Array.from({ length: 12 }, (_, i) => ({ id: `m${i}`, from: `Person ${i} <p${i}@x.com>`, subject: `Subject ${i}`, body: 'x', minutesAgo: 10 + i }));
     const { deps } = makeDeps({ emails: many });
     const a = new Assistant(deps);
-    const first = await a.handle('check my email');
+    const first = await a.handle('list my email');
     expect(first.say).toMatch(/^You have 12 unread emails\. 1, Person 0/);
     expect(first.say).toMatch(/5, Person 4: Subject 4, 14 minutes ago\. Want me to read the first one\? Or say a number, or "more" for the next 5\.$/);
     const second = await a.handle('more');
