@@ -64,4 +64,18 @@ describe('privacy: nothing from Gmail goes to the AI', () => {
 
     expectNoGmailData(log);
   });
+
+  it('while asking about emails, clarifying, redirecting and setting drafts aside', async () => {
+    const log: string[] = [];
+    const { deps } = makeDeps({ emails: INBOX, ai: recordingAi(log) });
+    const a = new Assistant(deps);
+    for (const line of [
+      "what's new", 'hmm tell me something about those', 'the second one', 'so what is all that about then',
+      'when is it due', 'what did they mean', 'the other one', 'i wonder what that is about',
+      'reply', "i'm running late", 'make it warmer', 'reply to that one instead', 'hmm is that alright',
+      'check my email', 'that is interesting you know', 'back to my draft', 'could you make it softer', 'cancel',
+      'read them all', 'well well well who knew',
+    ]) await a.handle(line);
+    expectNoGmailData(log);
+  });
 });

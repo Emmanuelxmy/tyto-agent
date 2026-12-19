@@ -31,7 +31,7 @@ describe('unread email in the other inbox tabs', () => {
 
   it('mentions the other tabs up front when the main inbox has unread email too', async () => {
     const { deps } = makeDeps({ emails: [INBOX[0], bill, sale] });
-    expect((await new Assistant(deps).handle('check my email')).say).toMatch(
+    expect((await new Assistant(deps).handle('list my email')).say).toMatch(
       /^You have one unread email in your main inbox, plus 1 in Updates and 1 in Promotions\. 1, Sarah Jones/,
     );
   });
@@ -84,7 +84,7 @@ describe('unread email in the other inbox tabs', () => {
   it('reads unread inbox mail that Gmail files under no tab at all', async () => {
     const { deps } = makeDeps({ emails: [bill] });
     deps.mail.unreadInTab = async () => ({ refs: [], hasMore: false });
-    const turn = await new Assistant(deps).handle('check my email');
+    const turn = await new Assistant(deps).handle('list my email');
     expect(turn.say).toMatch(/^You have one unread email\. 1, City Power/);
   });
 
@@ -98,7 +98,7 @@ describe('unread email in the other inbox tabs', () => {
     const { deps, mail } = makeDeps({ emails: [INBOX[0]] });
     mail.breakTabs();
     const a = new Assistant(deps);
-    expect((await a.handle('check my email')).say).toMatch(/^You have one unread email in your main inbox\. 1, Sarah Jones/);
+    expect((await a.handle('list my email')).say).toMatch(/^You have one unread email in your main inbox\. 1, Sarah Jones/);
     await a.handle('yes');
     expect((await a.handle('next')).say).toBe("That was the last unread email in your main inbox. I couldn't check your other tabs just now.");
   });

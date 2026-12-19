@@ -17,7 +17,7 @@ How it works: tap anywhere to start. Wait for the **chime**, then talk. Tap whil
 | 1 | Open Tyto and follow the voice. Allow the microphone and speech recognition | Talk you through each step, from the loudspeaker | |
 | 2 | On Google's page: Advanced → Go to Tyto → tick **every** checkbox → Continue | Say "You're all set", then "Hi. What would you like to do?", then chime | |
 | **Check mail** | | | |
-| 3 | Say "check my email" | Read the count, senders and subjects, and mention what's in Updates or Promotions | |
+| 3 | Say "check my email" | Read the count, quote up to two emails that ask something or give a date, and mention what's in Updates or Promotions | |
 | 4 | Say "other tabs" | Read the emails in those tabs | |
 | **Read** | | | |
 | 5 | Say "check my email", then "yes" | Read the first email in full, then chime | |

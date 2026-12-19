@@ -7,14 +7,23 @@ import { Conversation } from './brain/conversation';
 import { gmail } from './gmail/api';
 import { cachedContact, findContacts, knownNames, rememberContact } from './gmail/contacts';
 import { resetOnboarded } from './lib/onboarding';
-import { wipeAll } from './lib/secure';
+import { KEYS, readKey, wipeAll, writeKey } from './lib/secure';
+import { remainingFrom } from './brain/references';
 import { cues } from './voice/cues';
 import { listener } from './voice/listener';
 import { faster, loadVoiceSettings, nextVoice, slower } from './voice/settings';
-import { speaker } from './voice/speaker';
+import { speaker, spokenLineStore, wordBeatStore } from './voice/speaker';
 
 // Wires the real Gmail, AI, voice and storage into the assistant and the
 // conversation loop. Tests build the same objects with fakes instead.
+
+let readInFull = false;
+readKey(KEYS.readInFull).then((v) => { readInFull = v === 'yes'; }).catch(() => {});
+
+// Which word of the current sentence group Tyto has reached, so "keep going"
+// resumes at the sentence that was cut off. Only listens to the speaker.
+let beatsAtLine = 0;
+spokenLineStore.subscribe(() => { beatsAtLine = wordBeatStore.get(); });
 
 function makeAssistant(): Assistant {
   return new Assistant({
@@ -26,6 +35,13 @@ function makeAssistant(): Assistant {
       remember: rememberContact,
     },
     voice: { faster, slower, nextVoice },
+    reading: {
+      inFull: () => readInFull,
+      setInFull: (full) => {
+        readInFull = full;
+        return writeKey(KEYS.readInFull, full ? 'yes' : 'no');
+      },
+    },
     account: {
       canModify: () => authStore.get().canModify,
       signOut: async () => {
@@ -36,6 +52,7 @@ function makeAssistant(): Assistant {
       deleteEverything: async () => {
         await signOut();
         await wipeAll();
+        readInFull = false;
         await loadVoiceSettings();
         await resetOnboarded();
         resetSession();
@@ -69,6 +86,7 @@ export const conversation = new Conversation({
     },
     handle: (text) => assistant.handle(text),
     onSilence: (n) => assistant.onSilence(n),
+    interrupted: () => assistant.interrupted(remainingFrom(spokenLineStore.get(), wordBeatStore.get() - beatsAtLine)),
     hints: () => [...assistant.hints(), ...nameHints],
   },
   // A blind user can go minutes without touching the screen mid-email;

@@ -6,6 +6,7 @@ import { replySubject } from '../gmail/mime';
 import { callThem, describePeople, narrow, searchableHint, splitPerson, wrongPerson } from '../gmail/people';
 import { spokenName, toSpeakable } from '../gmail/text';
 import { matchCommand, normalize } from './commands';
+import { unsaidNote } from './drift';
 import type { Turn } from './types';
 
 export interface ContactsDeps {
@@ -34,12 +35,24 @@ type Step = 'to' | 'pick' | 'message' | 'confirm' | 'change' | 'subject' | 'body
 // Exact phrases only. "Send it to Mike tomorrow" must never count as "send".
 const SEND = new Set(['send', 'send it', 'send it now', 'send now', 'send the email', 'send email', 'send message', 'yes send', 'yes send it', 'go ahead and send', 'go ahead and send it', 'ok send', 'okay send', 'okay send it', 'ok send it', 'send that', 'ship it']);
 const AFFIRMATIVE = /\b(?:send|yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|looks good|sounds good|perfect)\b/;
-const CANCEL = new Set(['cancel', 'cancel it', 'cancel that', 'cancel the email', 'never mind', 'nevermind', 'forget it', 'forget about it', 'discard', 'discard it', 'delete the draft', 'throw it away', 'scrap it', 'stop']);
+const CANCEL = new Set(['cancel', 'cancel it', 'cancel that', 'cancel the email', 'never mind', 'nevermind', 'forget it', 'forget about it', 'discard', 'discard it', 'delete the draft', 'throw it away', 'scrap it', 'delete it', 'delete that', 'stop']);
 const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read that back', 'read me the draft', 'read the draft', 'read back', 'repeat', 'repeat it', 'say it again', 'what does it say', 'how does it sound', 'again', 'what did you write', 'read it to me']);
 const CHANGE = new Set(['change', 'change it', 'edit', 'edit it', 'make a change', 'fix it', 'fix', 'revise', 'revise it', 'change something', 'i want to change it', 'tweak it', 'no', 'wait', 'hold on']);
 const START_OVER = new Set(['start over', 'redo', 'redo it', 'rewrite it', 'try again', 'say it again from scratch', 'let me say it again', 'let me try again', 'start again']);
 const HELP = new Set(['help', 'help me', 'what can i say', 'what do i say', 'options', 'what are my options', "i'm lost", "i'm stuck"]);
-const LEAVE = new Set(['goodbye', 'bye', 'stop listening', "that's all", "i'm done", 'done for now']);
+const LEAVE = new Set(['give me a minute', 'give me a moment', 'give me a second', 'let me think', 'let me think about it', 'pause', 'save it for later', 'save it', 'keep it for later', 'finish it later', 'not yet', 'goodbye', 'bye', 'stop listening', "that's all", "i'm done", 'done for now']);
+
+// "Go back" while reviewing a draft means the last wording, not the last email.
+const UNDO_CHANGE = /^(?:undo|undo (?:that|it|the change|the last change)|(?:put|change|switch) it back|go back|take that back|(?:go back to |use |i (?:liked|prefer|preferred) )?(?:the )?(?:previous|last|earlier|old|other) (?:version|one|wording|draft)(?: better| please)?|(?:leave it )?(?:the way|how|like) it was(?: before)?)$/;
+const FIRST_VERSION = /^(?:go back to |use |i (?:liked|prefer|preferred) )?(?:the |my )?(?:original|first)(?: (?:version|one|wording|draft))?(?: better| please)?$/;
+// Plainly an edit, so one request to the AI (make it) is enough; no need to
+// ask first what they meant. Nothing here can lead to sending.
+const EDIT = /^(?:make (?:it|that|this|the)|say\b|add\b|also (?:say|mention|add|tell|ask)|mention|include|put in|change\b.+ (?:to|into|for)\b|change the|replace|swap|remove|take out|leave out|drop the|cut|delete the (?:part|bit|line|sentence|last|first|word)|don't (?:say|mention|include)|shorten|trim|tone (?:it|that) down|soften|(?:a (?:bit|little) )?(?:more|less) \w+|(?:a (?:bit|little) )?(?:shorter|longer|warmer|friendlier|softer|firmer|nicer|simpler|politer)|it should (?:say|be)|instead of|tell (?:him|her|them) (?:also|too|that))/;
+const ASKING = /^(?:(?:ok|okay|yes|yeah|no|actually|wait|um|uh|and|but|hmm|maybe|please|can you|could you|would you|can we|could we|i want to|i'd like to|i want you to|let's|just) )+/;
+// Any of these and "send" isn't a plain yes, whatever the AI makes of it.
+const NOT_YET = /\b(?:don't|dont|do not|not|never|wait|hold|before|after|until|unless|later|tomorrow|tonight|instead|if|but|first|when|once|except|should i|did you|have you|change|add|remove)\b/;
+
+const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|dump|get rid|never ?mind|(?:don't|do not) (?:want|send|bother)|changed my mind)\b/;
 
 const CONFIRM_PROMPT = 'Send it, change it, or cancel?';
 
@@ -55,6 +68,30 @@ function fallbackSubject(text: string): string {
   return capitalizeSentence(words).replace(/[.!?]$/, '');
 }
 
+// A new email's words, plus everything they've asked to change since.
+interface Work {
+  step: Step | null;
+  draft: ReadyDraft;
+  candidates: Contact[];
+  found: Contact[];
+  pendingMessage: string;
+  askedFor: string;
+  versions: Draft[];      // earlier wordings, oldest first
+  said: string[];         // what they dictated, then each change they asked for
+  unfinished: string;     // a change waiting on a detail only they know
+}
+
+// The end of a sentence exactly as the recognizer wrote it, given the same
+// words normalized. Keeps capitals and punctuation for the AI.
+export function asSpoken(original: string, normalizedTail: string): string {
+  const words = original.trim().split(/\s+/);
+  for (let i = 0; i < words.length; i++) {
+    const tail = words.slice(i).join(' ');
+    if (normalize(tail) === normalizedTail) return tail;
+  }
+  return normalizedTail;
+}
+
 export class Composer {
   private step: Step | null = null;
   private draft: ReadyDraft = { to: '', toName: '', subject: '', body: '', reply: null };
@@ -62,11 +99,90 @@ export class Composer {
   private found: Contact[] = []; // everyone by the name last asked for
   private pendingMessage = '';
   private askedFor = '';
+  private versions: Draft[] = [];
+  private said: string[] = [];
+  private unfinished = '';
+  // Drafts set aside while they do something else, most recent last.
+  private parked: Work[] = [];
+  // The last draft thrown away, in case "cancel" was misheard.
+  private thrown: Work | null = null;
+  // The draft being sent, with its history, until Gmail accepts it.
+  private sending: Work | null = null;
 
   constructor(private contacts: ContactsDeps, private ai: AiClient) {}
 
   get active(): boolean {
     return this.step !== null;
+  }
+
+  // Where things stand, for deciding whether a remark is about this draft.
+  get stage(): 'none' | 'recipient' | 'dictating' | 'review' {
+    if (!this.step) return 'none';
+    if (this.step === 'to' || this.step === 'pick') return 'recipient';
+    return this.step === 'confirm' || this.step === 'change' ? 'review' : 'dictating';
+  }
+
+  get isReply(): boolean {
+    return !!this.draft.reply;
+  }
+
+  // Phrases the draft review always keeps for itself.
+  owns(said: string): boolean {
+    return [SEND, CANCEL, READ_BACK, CHANGE, START_OVER, HELP, LEAVE].some((set) => set.has(said))
+      || UNDO_CHANGE.test(said) || FIRST_VERSION.test(said);
+  }
+
+  isSend(said: string): boolean {
+    return SEND.has(said);
+  }
+
+  // ─── Setting a draft aside ─────────────────────────────────────────────────
+
+  get parkedName(): string | null {
+    return this.parked.length ? this.parked[this.parked.length - 1].draft.toName || 'someone' : null;
+  }
+
+  park(): void {
+    if (!this.step) return;
+    this.parked.push(this.snapshot());
+    this.cancel();
+  }
+
+  private snapshot(): Work {
+    const { step, draft, candidates, found, pendingMessage, askedFor, versions, said, unfinished } = this;
+    return { step, draft, candidates, found, pendingMessage, askedFor, versions, said, unfinished };
+  }
+
+  private throwAway(): Turn {
+    if (!this.draft.body) {
+      this.cancel();
+      return { say: 'Okay, cancelled. What next?' };
+    }
+    this.thrown = { ...this.snapshot(), step: 'confirm', unfinished: '' };
+    this.cancel();
+    return { say: `Okay, I've thrown that draft away. Say "undo" if that was a mistake. What next?` };
+  }
+
+  // Bring back a draft that was thrown away. Read out again, like any other.
+  recover(): Turn | null {
+    const work = this.thrown;
+    if (!work || this.step) return null;
+    this.thrown = null;
+    Object.assign(this, work);
+    return { say: `It's back. ${this.readback()}` };
+  }
+
+  forgetThrown(): void {
+    this.thrown = null;
+  }
+
+  // Back to the draft set aside last. Always read out again before it can be sent.
+  unpark(): Turn | null {
+    if (this.step) return this.resumePrompt();
+    const work = this.parked.pop();
+    if (!work) return null;
+    Object.assign(this, work);
+    return this.resumePrompt();
   }
 
   // For the AI's situation line. Generic on purpose: no names or content.
@@ -98,32 +214,24 @@ export class Composer {
     this.found = [];
     this.askedFor = '';
     this.pendingMessage = '';
+    this.versions = [];
+    this.said = [];
+    this.unfinished = '';
   }
 
   // Put a draft back on the table after a failed send.
   restore(draft: ReadyDraft): void {
+    if (this.sending) Object.assign(this, this.sending);
     this.draft = draft;
     this.step = 'confirm';
   }
 
   async start(opts: { to?: string; message?: string; replyTo?: MailMessage }): Promise<Turn> {
     this.cancel();
+    this.thrown = null;
     const message = opts.message?.trim() ?? '';
     if (opts.replyTo) {
-      const m = opts.replyTo;
-      const target = m.replyTo ?? m.from;
-      this.draft = {
-        to: target?.email ?? '',
-        toName: spokenName(target),
-        subject: replySubject(m.subject),
-        body: '',
-        reply: {
-          threadId: m.threadId,
-          messageId: m.messageId,
-          references: m.references,
-          originalSubject: m.subject,
-        },
-      };
+      this.draft = this.replyDraft(opts.replyTo);
       if (message) return this.writeDraft(message);
       this.step = 'message';
       return { say: `Replying to ${this.draft.toName}. What would you like to say?`, listen: 'dictation' };
@@ -136,16 +244,58 @@ export class Composer {
     return this.findRecipient(opts.to);
   }
 
+  private replyDraft(m: MailMessage, body = ''): ReadyDraft {
+    const target = m.replyTo ?? m.from;
+    return {
+      to: target?.email ?? '',
+      toName: spokenName(target),
+      subject: replySubject(m.subject),
+      body,
+      reply: { threadId: m.threadId, messageId: m.messageId, references: m.references, originalSubject: m.subject },
+    };
+  }
+
+  // "Reply to that one instead": same words, different email. The new name is
+  // read out with the whole message before anything can be sent.
+  redirectTo(m: MailMessage): Turn {
+    this.draft = this.replyDraft(m, this.draft.body);
+    this.askedFor = '';
+    this.found = [];
+    this.candidates = [];
+    if (this.draft.body) {
+      this.step = 'confirm';
+      return { say: `Switched. ${this.readback()}` };
+    }
+    this.step = 'message';
+    return { say: `Okay, replying to ${this.draft.toName} instead. What would you like to say?`, listen: 'dictation' };
+  }
+
+  // "Send it to Sarah instead": becomes a new email, outside the old thread.
+  async redirectToPerson(name: string): Promise<Turn> {
+    if (this.draft.reply) this.draft = { ...this.draft, reply: null, subject: this.draft.body ? fallbackSubject(this.draft.body) : '' };
+    this.draft.to = '';
+    this.draft.toName = '';
+    return this.findRecipient(name);
+  }
+
   async handle(text: string): Promise<ComposeOutcome> {
     const said = normalize(text);
+    // They'd rather not make the change after all. The draft stays.
+    if ((this.unfinished || this.step === 'change') && /^(?:never ?mind|forget it|skip it|skip that|leave it|leave it out|i don't know|i don't have it|no)$/.test(said)) {
+      this.unfinished = '';
+      this.step = 'confirm';
+      return { turn: { say: `Okay, I've left the draft as it was. ${CONFIRM_PROMPT}` } };
+    }
     if (CANCEL.has(said)) {
-      const wasReady = this.step === 'confirm' || this.step === 'change';
-      this.cancel();
-      return { turn: { say: wasReady ? "Okay, I've thrown that draft away. What next?" : 'Okay, cancelled. What next?' } };
+      return { turn: this.throwAway() };
     }
     if (HELP.has(said)) return { turn: this.help() };
     if (LEAVE.has(said)) {
-      return { turn: { say: "Okay. I'll keep your draft for now — tap the screen when you want to finish it.", then: 'end' } };
+      return { turn: { say: "Okay. I'll keep your draft while Tyto stays open. Tap the screen when you want to finish it.", then: 'end' } };
+    }
+
+    if (SEND.has(said) && this.stage === 'dictating') {
+      return { turn: { say: "There's nothing to send yet. What would you like to say?", listen: 'dictation' } };
     }
 
     switch (this.step) {
@@ -165,6 +315,8 @@ export class Composer {
         return { turn: { say: `New subject: ${this.draft.subject}. ${CONFIRM_PROMPT}` } };
       case 'body': {
         const polished = await this.polish(text);
+        this.keepVersion();
+        this.said = [text];
         this.draft.body = polished.body;
         this.step = 'confirm';
         return { turn: { say: `Okay. ${this.readback()}` } };
@@ -319,40 +471,66 @@ export class Composer {
       return { say: 'What should the email say?', listen: 'dictation' };
     }
     const drafted = await this.polish(dictation);
+    this.said = [dictation];
     this.draft.body = drafted.body;
     this.draft.subject = this.draft.reply ? replySubject(this.draft.reply.originalSubject) : drafted.subject;
     this.step = 'confirm';
     return { say: this.readback() };
   }
 
+  // Always names the recipient and gives the whole message: this is what they
+  // are agreeing to when they say "send".
   readback(): string {
     const body = toSpeakable(this.draft.body);
-    if (this.draft.reply) return `Your reply to ${this.draft.toName} says: ${body} ${CONFIRM_PROMPT}`;
-    return `To ${this.draft.toName}. Subject: ${this.draft.subject}. ${body} ${CONFIRM_PROMPT}`;
+    const note = unsaidNote(`${this.draft.reply ? '' : this.draft.subject}\n${this.draft.body}`, this.said.join(' '));
+    const check = this.said.length && note ? `${note} ` : '';
+    if (this.draft.reply) return `Your reply to ${this.draft.toName} says: ${body} ${check}${CONFIRM_PROMPT}`;
+    return `To ${this.draft.toName}. Subject: ${this.draft.subject}. ${body} ${check}${CONFIRM_PROMPT}`;
+  }
+
+  private keepVersion(): void {
+    if (this.draft.body) this.versions.push({ subject: this.draft.subject, body: this.draft.body });
+  }
+
+  private goBack(toFirst: boolean): Turn {
+    const version = toFirst ? this.versions[0] : this.versions[this.versions.length - 1];
+    if (!version) return { say: `This is the first version. ${CONFIRM_PROMPT}` };
+    this.versions = toFirst ? [] : this.versions.slice(0, -1);
+    // Keep the change they took back out of later edits.
+    this.said = toFirst ? this.said.slice(0, 1) : this.said.slice(0, -1);
+    this.draft.body = version.body;
+    if (!this.draft.reply) this.draft.subject = version.subject;
+    this.step = 'confirm';
+    return { say: `Back to the ${toFirst ? 'first' : 'earlier'} version. ${this.readback()}` };
   }
 
   private async onConfirm(text: string, said: string): Promise<ComposeOutcome> {
     if (SEND.has(said)) return this.ready();
     if (READ_BACK.has(said)) return { turn: { say: this.readback() } };
     if (START_OVER.has(said)) return { turn: this.startOver() };
+    if (FIRST_VERSION.test(said)) return { turn: this.goBack(true) };
     const switched = await this.switchPerson(said);
     if (switched) return { turn: switched };
+    if (UNDO_CHANGE.test(said)) return { turn: this.goBack(false) };
     if (CHANGE.has(said)) {
       this.step = 'change';
       return { turn: { say: this.draft.reply
         ? 'What should I change? Describe it, like "make it shorter", or say "message" to dictate it again.'
         : 'What should I change? Describe it, like "make it shorter", or say "subject" or "message" to replace one.' } };
     }
+    const edit = said.replace(ASKING, '');
+    if (EDIT.test(edit)) return { turn: await this.revise(asSpoken(text, edit)) };
     // A reply's subject is the original email's; don't send it.
     const decision = await this.ai.decideOnDraft(text, this.draft.reply ? '' : this.draft.subject, this.draft.body);
     switch (decision?.kind) {
       case 'send':
         // Belt and braces: the model can't send on its own say-so.
-        if (AFFIRMATIVE.test(said)) return this.ready();
+        if (AFFIRMATIVE.test(said) && !NOT_YET.test(said)) return this.ready();
         return { turn: { say: `Just to be sure — say "send" to send it, or "cancel".` } };
       case 'cancel':
-        this.cancel();
-        return { turn: { say: "Okay, I've thrown that draft away. What next?" } };
+        // Nor can it throw their words away on a guess.
+        if (GIVE_UP.test(said)) return { turn: this.throwAway() };
+        return { turn: { say: 'Your draft is still here. Say "cancel" to throw it away, "send" to send it, or tell me what to change.' } };
       case 'read_back':
         return { turn: { say: this.readback() } };
       case 'start_over':
@@ -366,12 +544,14 @@ export class Composer {
 
   private ready(): ComposeOutcome {
     const draft = { ...this.draft };
+    this.sending = this.snapshot();
     this.cancel();
     return { send: draft };
   }
 
   private startOver(): Turn {
     this.step = 'message';
+    this.keepVersion();
     this.draft.body = '';
     return { say: 'Okay, say the message again.', listen: 'dictation' };
   }
@@ -385,16 +565,38 @@ export class Composer {
       this.step = 'body';
       return { say: 'Say the new message.', listen: 'dictation' };
     }
+    // "Send" here skipped the change. Read it once more rather than guess.
+    if (SEND.has(said) || READ_BACK.has(said)) {
+      this.unfinished = '';
+      this.step = 'confirm';
+      return { say: this.readback() };
+    }
+    if (!this.unfinished && UNDO_CHANGE.test(said)) return this.goBack(false);
+    if (!this.unfinished && FIRST_VERSION.test(said)) return this.goBack(true);
     return this.revise(text);
   }
 
-  private async revise(instruction: string): Promise<Turn> {
+  private async revise(request: string): Promise<Turn> {
     const isReply = !!this.draft.reply;
-    const revised = await this.ai.reviseEmail({ subject: isReply ? '' : this.draft.subject, body: this.draft.body }, instruction, isReply);
+    const instruction = this.unfinished ? `${this.unfinished} (${request})` : request;
+    this.unfinished = '';
+    // Only their own words again: the dictation and the changes asked for so far.
+    const revised = await this.ai.reviseEmail({ subject: isReply ? '' : this.draft.subject, body: this.draft.body }, instruction, isReply, this.said);
     this.step = 'confirm';
+    if (revised?.missing) {
+      // Better to ask than to have the AI make something up.
+      this.unfinished = instruction;
+      this.step = 'change';
+      return { say: `I don't know ${revised.missing}. What should I put?` };
+    }
     if (!revised) {
       return { say: `I couldn't make that change. Say "start over" to dictate it again, or "send" to send it as it is.` };
     }
+    if (revised.body === this.draft.body && (isReply || revised.subject === this.draft.subject)) {
+      return { say: `That left the draft as it was. Tell me another way, or say the new wording yourself. ${CONFIRM_PROMPT}` };
+    }
+    this.keepVersion();
+    this.said.push(instruction);
     this.draft.body = revised.body;
     if (!this.draft.reply) this.draft.subject = revised.subject;
     return { say: `Okay, here's the new version. ${this.readback()}` };
