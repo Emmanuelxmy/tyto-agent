@@ -127,6 +127,22 @@ conversations against an AI that always gives the most dangerous answer it can.
 **Checks.** `npx jest src/evals` needs no network. `npm run eval -- --live` in `server/`
 puts 78 sentences through the real model; `-- --claude` uses a Claude Code sign-in.
 
+### Telling people what an email says
+
+"Alex is asking if you can make Friday at four instead." `src/brain/reported.ts` turns
+the key sentence into reported speech by grammar alone, on the phone, on every iPhone.
+Every word of substance is the sender's, so a "not" or a time can't go missing; a test
+checks that on every sentence of 60 made-up emails. Tyto quotes instead when a sentence
+can't be turned cleanly, when "we" might include the listener, for news of a death or
+serious illness, and for anything aimed at an AI. "Read the exact words" or "what did he
+actually say" always reads the email itself.
+
+No email content goes to Anthropic or any other cloud service. This adds no processing
+outside the phone.
+
+**Apple's on-device model was tried and turned down** (December 2026, macOS 26.5, same
+framework as iOS 26). See `docs/research/on-device-summaries/`.
+
 ### For Antigravity
 
 No file in `src/voice` or `src/ui`, and not `src/brain/conversation.ts`, changed here.
@@ -134,16 +150,11 @@ Needed from that side:
 
 - `onSilence`, "wait" and "stop" now return `{ say: '', then: 'pause' }`. The end chime
   is the only cue, so it must always play, and never over a call.
-- Dictation ends after 2.4 seconds of quiet. The brief's three-second thinking pause
-  will cut people off until that changes.
+- Done: dictation now waits 5.2 seconds or more (`src/voice/endpointing.ts`).
 - A `{ say: '' }` turn that keeps listening ("lovely, thanks") just chimes again.
 
 ### Not done
 
-- **Summaries in Tyto's own words.** "Alex moved Friday to four" needs something to read
-  the email. Tyto quotes the key line instead. Paraphrasing means either sending email
-  to Claude, which breaks the privacy promise made to users and Google, or a model on
-  the phone.
 - Servers without version 3 still work: the app steps back to version 2 once.
 
 ## Merged into build 31

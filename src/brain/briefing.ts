@@ -1,10 +1,11 @@
 import type { MailMessage } from '../gmail/api';
-import { attention, clip, digest, Digest, Point } from '../gmail/digest';
+import { attention, clip, digest, Digest, Point, withDenial } from '../gmail/digest';
 import { shortSubject, spokenName, spokenTime } from '../gmail/text';
+import { reported } from './reported';
 
 // How Tyto talks about an email without reading all of it. Everything here is
-// either a fact from the headers or a quotation, and the wording says which:
-// "asks", or a colon, introduces someone's exact words.
+// a fact from the headers, the sender's own sentence retold ("is asking if…"), or a
+// quotation. "Asks" or "wrote" and a pause introduces someone's exact words.
 
 export interface Noted {
   message: MailMessage;
@@ -18,16 +19,20 @@ export function about(m: { subject: string }, words = 7): string {
   return subject === 'no subject' ? '' : subject;
 }
 
-// "David Kim asks: “Could we do three?”" "The school about Field trip form: “…”"
+// "Alex is asking if you can make Friday at four instead." In the sender's own
+// words, retold by grammar alone (reported.ts). When that can't be done cleanly
+// it is a quotation: "Alex asks: “Which is it?”"
 // Anything not from today says when, because "due Friday" depends on it.
-export function pointLine({ message }: Noted, point: Point, now: number, withSubject = true): string {
-  const { text, cut } = clip(point.quote);
+export function pointLine({ message, digest }: Noted, point: Point, now: number, withSubject = true): string {
+  const name = spokenName(message.from);
+  const when = isToday(message.date, now) ? '' : spokenTime(message.date, now);
+  const denied = withDenial(digest, point.index);
+  const told = denied ? null : reported(point.quote, name, when);
+  if (told) return told;
+  const { text, cut } = clip(denied ?? point.quote);
   // A question speaks for itself; anything else needs its subject.
   const subject = withSubject && point.kind !== 'question' ? about(message) : '';
-  const when = isToday(message.date, now) ? '' : `, ${spokenTime(message.date, now)}`;
-  const quote = `“${text}”`;
-  const who = `${spokenName(message.from)}${subject ? ` about ${subject}` : ''}`;
-  return `${who}${point.kind === 'question' ? ' asks' : ''}${when}: ${quote}${cut ? ' and goes on.' : ''}`;
+  return `${name}${subject ? ` about ${subject}` : ''}${point.kind === 'question' ? ' asks' : subject ? '' : ' wrote'}${when ? `, ${when}` : ''}: “${text}”${cut ? ' and goes on.' : ''}`;
 }
 
 export const MAX_HIGHLIGHTS = 2;

@@ -30,6 +30,9 @@ const ECHO_TAIL_MS = 650;
 const SENSITIVE_ECHO_GUARD_MS = 900;
 const SENSITIVE_ECHO_WORDS = new Set(['yes', 'send', 'confirm', 'ok', 'okay']);
 
+// Every phrase compose.ts accepts as permission to send.
+const AUTHORIZES_SEND = /^(?:re)?send(?: it)?(?: now| anyway| again anyway| duplicate)?$/;
+
 export interface EchoEvaluation {
   isEcho: boolean;
   score: number;
@@ -142,6 +145,11 @@ export class EchoTracker {
     const stripCount = findEchoPrefixLength(heard, ref.tokens);
     if (stripCount > 0 && stripCount < heard.length) {
       const cleaned = stripLeadingWords(trimmed, stripCount);
+      // The words taken off may have been the person's own. "Do not send it"
+      // must never arrive as "send it", so nothing cut short can authorize one.
+      if (AUTHORIZES_SEND.test(tokenizeSpeech(cleaned).join(' '))) {
+        return { isEcho: true, score: 1, cleaned: '', strippedWords: heard.length };
+      }
       return {
         isEcho: false,
         score: stripCount / heard.length,

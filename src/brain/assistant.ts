@@ -828,7 +828,9 @@ export class Assistant {
   }
 
   private inBrief(n: Noted): Turn {
-    const point = n.digest.points[0]?.quote ?? n.digest.sentences[0];
+    const [top] = n.digest.points;
+    if (top) return { say: pointLine(n, top, this.now, false) };
+    const point = n.digest.sentences[0];
     return point ? { say: `“${clip(point).text}”` } : { say: "There's nothing in it to read." };
   }
 
@@ -940,7 +942,7 @@ export class Assistant {
     const dictating = this.composer.stage === 'dictating';
     // Other words have been spoken since the draft was: read it again first.
     this.composer.invalidateReview();
-    return { say: `${answer} ${dictating ? 'So, what would you like to say?' : ''}`, listen: dictating ? 'dictation' : 'command' };
+    return { say: `${answer} ${dictating ? 'Go ahead.' : ''}`, listen: dictating ? 'dictation' : 'command' };
   }
 
   private mentionParked(turn: Turn): Turn {
@@ -1102,7 +1104,7 @@ export class Assistant {
 
   // Only ever on request. Short, about where they are, and no list to memorise.
   private help(): Turn {
-    if (this.open) return { say: `Ask me anything about ${spokenName(this.open.from)}'s email, or tell me what to write back. I can file it, bin it, or move on too.` };
+    if (this.open) return { say: `Ask me anything about ${spokenName(this.open.from)}'s email, tell me what to write back, or ask for the exact words. I can file it, bin it, or move on too.` };
     if (this.list.length) return { say: 'Give me a name or a number and I\'ll tell you what it says. Or ask for all of them, or your other tabs.' };
     return { say: "Just talk to me. Ask what's new, or what someone said. Tell me what to write and who to, and I'll read it back before it goes. I can file things away and find old ones too." };
   }
