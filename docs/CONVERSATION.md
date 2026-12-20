@@ -121,7 +121,7 @@ Silence gets silence.
 **Sending is unchanged.** Only "send", "send it" or "send now", exactly as said,
 straight after the whole draft was heard. Tidied-up speech is never used to allow a
 send. The one difference: "send" too early now reads the draft out instead of
-explaining what to say. `src/evals/__tests__/chaos.test.ts` plays 1,500 muddled
+explaining what to say. `src/evals/__tests__/chaos.test.ts` plays 2,000 muddled
 conversations against an AI that always gives the most dangerous answer it can.
 
 **Checks.** `npx jest src/evals` needs no network. `npm run eval -- --live` in `server/`
@@ -156,6 +156,30 @@ Needed from that side:
 ### Not done
 
 - Servers without version 3 still work: the app steps back to version 2 once.
+
+## Spelling names
+
+Speech recognition guesses at names ("Tito" or "Typo" for "Tyto"), and nobody
+using Tyto can see the draft to catch it. `src/brain/spelling.ts` decides when
+to check.
+
+- The listener passes on a name only when the recognizer itself was unsure:
+  its own alternatives spell the name differently, or it scored the name low.
+  Ordinary words ("there" or "their") are left to the drafting.
+- The name is fixed without asking when it matches someone they know (the
+  recipient, people in their mail) or a spelling they gave before.
+- Otherwise Tyto asks once, before the readback: "Before I read it back: Tito.
+  Is that spelled T, I, T, O?" They can answer "yes", spell it letter by letter
+  ("T Y T O", "tango yankee…", "double t"), or say anything else to carry on.
+- At most one question per draft. A spelling they give is never asked about
+  again. After two names in a row turn out right, it stops asking about names
+  that had no other spelling on offer.
+- At any time during review: "how do you spell Ashlee" spells it back, and
+  "it's spelled A S H L E Y" or "Ashlee is spelled …" fixes it in the draft.
+- Spellings are kept in the keychain (`tyto_spellings_v1`, at most 100), given
+  to the recognizer as hints, and erased by "delete my data".
+- None of this can send. A "send" while the question is open reads the draft
+  out first, like any other "send" before a full readback.
 
 ## Merged into build 31
 

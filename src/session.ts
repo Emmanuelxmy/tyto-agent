@@ -7,6 +7,7 @@ import { Conversation } from './brain/conversation';
 import { secureDraftStore } from './brain/draftStore';
 import { securePendingSendStore } from './brain/pendingSend';
 import { SendSignal } from './brain/sendSignal';
+import { memorySpellings, type SpellingMemory } from './brain/spelling';
 import { gmail } from './gmail/api';
 import { cachedContact, findContacts, knownNames, rememberContact, selfNameHints } from './gmail/contacts';
 import { resetOnboarded } from './lib/onboarding';
@@ -35,8 +36,24 @@ export const sendSignal = new SendSignal({
   cancel: () => cues.sendCancel(),
 });
 
+// Spellings of names they've given Tyto, kept in the keychain between launches.
+// Erased with everything else by "delete my data" (KEYS.spellings).
+const saveSpellings = (all: Record<string, string>) => { void writeKey(KEYS.spellings, JSON.stringify(all)); };
+let spellingStore: SpellingMemory = memorySpellings({}, saveSpellings);
+readKey(KEYS.spellings)
+  .then((v) => {
+    if (v) spellingStore = memorySpellings(JSON.parse(v), saveSpellings);
+  })
+  .catch(() => {});
+const spellings: SpellingMemory = {
+  get: (heard) => spellingStore.get(heard),
+  set: (heard, spelled) => spellingStore.set(heard, spelled),
+  words: () => spellingStore.words(),
+};
+
 function makeAssistant(): Assistant {
   const next = new Assistant({
+    spellings,
     mail: gmail,
     ai,
     contacts: {
@@ -65,6 +82,7 @@ function makeAssistant(): Assistant {
         await signOut();
         await wipeAll();
         readInFull = false;
+        spellingStore = memorySpellings({}, saveSpellings);
         await loadVoiceSettings();
         await resetOnboarded();
         resetSession();

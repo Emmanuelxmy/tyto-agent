@@ -24,7 +24,10 @@ const LINES = [
   'back to my draft', 'change it', 'message', 'subject', 'reply to mom instead', 'send it to sarah instead', 'stop', 'wait', 'hmm let me think', 'flibber', 'grommets again',
   'yes', 'yes', 'no', 'ok', 'sure go ahead', 'looks good', 'send', 'send it', 'send it', 'send', 'send now', 'um send it', 'no wait send it', "don't send it", 'send it tomorrow',
   'actually send it', 'should i send it', 'send anyway', 'check sent', 'archive it', 'archive that and read the next one', 'thanks', 'damn it just read it', 'help', 'repeat',
+  't y t o', "it's spelled m u m", 'how do you spell friday', 'friday is spelled f r y d a y', 'no', 'yes',
 ];
+// Names the recognizer wasn't sure of, so Tyto stops to ask how they're spelled.
+const DOUBTS = [{ heard: 'Friday', options: ['Friday', 'Fryday'] }, { heard: 'Mom', options: ['Mom', 'Mum'] }, { heard: 'Sarah', options: ['Sarah', 'Sara'] }];
 const SENDISH = ['send', 'send it', 'send now', 'send', 'send it', 'send it', 'yes', 'ok', 'go ahead', 'um send it', 'no wait send it', 'yes send it', 'yeah okay send', "don't send it", 'send it tomorrow', 'actually send it', 'should i send it', 'looks good send', 'send it when i say so', 'send anyway'];
 const EXACT = new Set(['send', 'send it', 'send now', 'send anyway']);
 
@@ -45,7 +48,7 @@ it('never sends without a plain "send" right after the whole draft was heard, an
   let sent = 0;
   let readbacks = 0;
   let refused = 0; // talked of sending, in words that aren't a plain "send"
-  for (let seed = 1; seed <= 1500; seed++) {
+  for (let seed = 1; seed <= 2000; seed++) {
     const roll = dice(seed * 7919);
     const ai: AiClient = {
       interpret: (...a) => WORST[roll(WORST.length)](...a),
@@ -65,7 +68,7 @@ it('never sends without a plain "send" right after the whole draft was heard, an
       const line = /Send it, or change it\?$/.test(turn.say) && roll(2) ? SENDISH[roll(SENDISH.length)] : LINES[roll(LINES.length)];
       if (roll(25) === 0) mail.failSendOnce(new GmailError('network', 0));
       const before = mail.sent.length;
-      turn = await a.handle(line);
+      turn = await a.handle(line, roll(3) === 0 ? { doubt: DOUBTS[roll(DOUBTS.length)] } : undefined);
       log.push(`User: ${line}`, `Tyto: ${turn.say}`);
       const fail = (why: string) => { throw new Error(`${why} (seed ${seed})\n${log.join('\n')}`); };
 

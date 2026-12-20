@@ -1,4 +1,5 @@
 import type { EndpointReason, ListenMode } from '../voice/listener';
+import type { Doubt } from './spelling';
 import type { SpeakOutcome } from '../voice/speaker';
 
 export interface InputMeta {
@@ -19,6 +20,10 @@ export interface InputMeta {
   spokenWords?: number;
   echoFiltered?: boolean;
   voiceOverRunning?: boolean;
+  // A name in dictation the recognizer wasn't sure how to spell, and the
+  // names of people they know, to settle it without asking where possible.
+  doubt?: Doubt;
+  known?: string[];
 }
 
 // One thing Tyto says, and what happens after it.

@@ -599,6 +599,7 @@ export class Conversation {
             voiceOverRunning,
             ...(result.stale ? { stale: true } : {}),
             ...(result.echoFiltered ? { echoFiltered: true } : {}),
+            ...(result.doubt ? { doubt: result.doubt } : {}),
             ...(result.interruptedSpeech || fromBargeIn || fromTapCutOff
               ? { interruptedSpeech: true, bargeInMs: result.bargeInMs }
               : {}),

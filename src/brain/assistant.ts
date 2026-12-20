@@ -12,6 +12,7 @@ import { asSpoken, Composer, ContactsDeps, ReadyDraft, SendIdentifiers } from '.
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
 import { differentSenders, isFrom, pick, pickByText } from './references';
 import { bare, eitherOr, isComplaint, isWrong, JUST_ACKNOWLEDGING, lookFor, meantInstead, mentions, pastComplaint, TOO_LONG, understand, WANTS_LESS_TALK } from './speech';
+import { memorySpellings, type SpellingMemory } from './spelling';
 import type { InputMeta, Turn } from './types';
 import type { SendEvent, TaskView } from './view';
 
@@ -40,6 +41,8 @@ export interface AssistantDeps {
   reading?: { inFull(): boolean; setInFull(full: boolean): Promise<void> };
   pendingSend?: PendingSendStore;
   drafts?: DraftStore;
+  // Spellings of names they've given, kept between launches.
+  spellings?: SpellingMemory;
   version?: () => string;
   onSendAccepted?: () => void;
   // Facts about each send attempt, for the screen and the haptics. Raised at
@@ -261,7 +264,7 @@ export class Assistant {
   private inFull: boolean | null = null;
 
   constructor(private deps: AssistantDeps) {
-    this.composer = new Composer(deps.contacts, deps.ai, () => this.now);
+    this.composer = new Composer(deps.contacts, deps.ai, () => this.now, deps.spellings ?? memorySpellings());
   }
 
   async loadPendingSend(): Promise<PendingSendRecord | null> {
@@ -579,7 +582,7 @@ export class Assistant {
       if (aside) return aside;
       const parkedBefore = this.composer.parkedName;
       const hadDuplicateRisk = this.composer.hasDuplicateRisk;
-      const outcome = await this.composer.handle(text, meta);
+      const outcome = await this.composer.handle(text, meta?.doubt ? { ...meta, known: this.hints() } : meta);
       if ('checkSent' in outcome) return this.checkSent(outcome.checkSent.draft, outcome.checkSent.identifiers);
       // Not about the draft as far as anyone can tell: perhaps it's about
       // something else. The draft waits where it is unless it clearly is.
@@ -1946,6 +1949,10 @@ export class Assistant {
     const names = new Set<string>();
     if (this.open?.from) names.add(spokenName(this.open.from));
     for (const s of this.summaries.values()) if (s.from) names.add(spokenName(s.from));
-    return Array.from(names).slice(0, 20);
+    const toName = this.composer.view()?.toName;
+    if (toName) names.add(toName);
+    // Names they've spelled for Tyto, so the recognizer gets them right next time.
+    const spelled = (this.deps.spellings?.words() ?? []).filter((w) => /^[A-Z]/.test(w)).slice(-10);
+    return [...Array.from(names).slice(0, 20), ...spelled];
   }
 }
