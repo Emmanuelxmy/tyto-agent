@@ -6,7 +6,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useStore } from '../lib/store';
 import { conversation, sendSignal } from '../session';
 import { spokenLineStore, wordBeatStore } from '../voice/speaker';
-import { announceForVoiceOver, focusForVoiceOver, isVoiceOverEnabled, letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
+import { announceForVoiceOver, focusForVoiceOver, letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
 import Dust, { DustSend, Tap } from './Dust';
 import { insetsFor, planHorizon, receiptRing } from './layout';
 import Recovery from './Recovery';
@@ -120,13 +120,11 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     let left = false;
     focusForVoiceOver(buttonRef);
     if (autoStart) {
-      // With VoiceOver on, the first microphone waits for a deliberate
-      // double-tap; it should never open while VoiceOver is still talking.
-      isVoiceOverEnabled().then((on) => {
-        if (on || left) return;
-        letVoiceOverFinish({ spokenLabel: `${MAIN_LABEL}. ${MAIN_HINT}`, waitForAnnouncement: true }).then(() => {
-          if (!left && AppState.currentState === 'active') conversation.start();
-        });
+      // Wait for VoiceOver to finish reading the focused control before
+      // starting so the chime and microphone never overlap system speech.
+      letVoiceOverFinish({ spokenLabel: `${MAIN_LABEL}. ${MAIN_HINT}`, waitForAnnouncement: true }).then(() => {
+        const onScreen = AppState.currentState !== 'inactive' && AppState.currentState !== 'background';
+        if (!left && onScreen) conversation.start();
       });
     }
     // Leaving the app (home, app switcher, phone call, Siri) turns the voice
@@ -298,7 +296,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
           </View>
         </ScrollView>
         <View
-          style={[styles.lower, { paddingBottom: insets.bottom + 76 }]}
+          style={[styles.lower, { paddingBottom: insets.bottom + space.edge }]}
           onLayout={onAction}
           accessible={false}
           importantForAccessibility="no-hide-descendants"
@@ -310,49 +308,6 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
           </View>
         </View>
       </Pressable>
-      {!private_ && model.outcome !== 'pending' && (
-        <View style={[styles.controls, { paddingBottom: insets.bottom + 12 }]}>
-          {conv.phase === 'listening' && (
-            <Pressable
-              onPress={finishListening}
-              style={({ pressed }) => [styles.controlButton, pressed && styles.controlButtonPressed]}
-              accessibilityRole="button"
-              accessibilityLabel="Done"
-              accessibilityHint="Finishes speaking and reviews your input without sending."
-            >
-              {({ pressed }) => <Text style={[type.state, pressed ? styles.onInk : styles.ink, styles.center]}>Done</Text>}
-            </Pressable>
-          )}
-          {(conv.phase === 'speaking' || conv.phase === 'listening' || conv.phase === 'thinking' || conv.paused) && (
-            <Pressable
-              onPress={pauseOrResume}
-              style={({ pressed }) => [styles.controlButton, pressed && styles.controlButtonPressed]}
-              accessibilityRole="button"
-              accessibilityLabel={conv.phase === 'speaking' ? 'Stop' : conv.paused ? 'Resume' : 'Pause'}
-              accessibilityHint={
-                conv.paused
-                  ? 'Resumes Tyto where you left off.'
-                  : 'Stops Tyto and turns off the microphone.'
-              }
-            >
-              {({ pressed }) => (
-                <Text style={[type.state, pressed ? styles.onInk : styles.ink, styles.center]}>
-                  {conv.phase === 'speaking' ? 'Stop' : conv.paused ? 'Resume' : 'Pause'}
-                </Text>
-              )}
-            </Pressable>
-          )}
-          <Pressable
-            onPress={askHelp}
-            style={({ pressed }) => [styles.controlButton, pressed && styles.controlButtonPressed]}
-            accessibilityRole="button"
-            accessibilityLabel="Help"
-            accessibilityHint="Explains what you can say right now."
-          >
-            {({ pressed }) => <Text style={[type.state, pressed ? styles.onInk : styles.ink, styles.center]}>Help</Text>}
-          </Pressable>
-        </View>
-      )}
       {optionsShown && !private_ && (
         <Pressable
           onLayout={onOptions}
@@ -400,25 +355,4 @@ const styles = StyleSheet.create({
     backgroundColor: colors.paper,
   },
   optionsPressed: { backgroundColor: colors.ink },
-  controls: {
-    position: 'absolute',
-    left: space.edge,
-    right: space.edge,
-    bottom: 0,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 10,
-  },
-  controlButton: {
-    flex: 1,
-    minHeight: 48,
-    justifyContent: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderWidth: 1.5,
-    borderColor: colors.rule,
-    borderRadius: 24,
-    backgroundColor: colors.paper,
-  },
-  controlButtonPressed: { backgroundColor: colors.ink },
 });

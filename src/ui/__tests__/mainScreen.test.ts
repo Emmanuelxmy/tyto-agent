@@ -67,17 +67,17 @@ beforeEach(() => {
 afterEach(async () => { await new Promise((r) => setTimeout(r, 120)); });
 
 describe('MainScreen without graphics', () => {
-  it('renders the words, stable primary control, and standard accessible controls per state', () => {
+  it('renders the words and a single full-screen control without bottom pill buttons', () => {
     let r!: ReactTestRenderer;
     act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
     expect(texts(r.root)).toEqual(expect.arrayContaining(['Ready', 'Tap to start']));
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Help']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk']);
     setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'speaking' });
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Stop', 'Help']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk']);
     setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'listening', micReady: true });
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Done', 'Pause', 'Help']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk']);
     setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'idle', paused: true });
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Resume', 'Help']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk']);
     act(() => r.unmount());
   });
 
@@ -119,6 +119,20 @@ describe('MainScreen without graphics', () => {
     act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
     expect(texts(r.root)).toContain('Sent');
     act(() => r.unmount());
+  });
+
+  it('auto-starts the listening session after onboarding without another tap', async () => {
+    const { AppState } = require('react-native');
+    const prev = AppState.currentState;
+    AppState.currentState = 'active';
+    let r!: ReactTestRenderer;
+    try {
+      await act(async () => { r = TestRenderer.create(React.createElement(MainScreen, { autoStart: true })); });
+      expect(session.calls).toContain('start');
+    } finally {
+      act(() => r.unmount());
+      AppState.currentState = prev;
+    }
   });
 });
 
@@ -184,7 +198,7 @@ describe('recovery', () => {
     expect(labelled(r.root)).not.toContain('Options');
     setTask(unknownWithDraft);
     expect(texts(r.root)).toContain('Send unconfirmed');
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Help', 'Options']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Options']);
     act(() => r.unmount());
   });
 

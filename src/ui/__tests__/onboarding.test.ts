@@ -1,73 +1,229 @@
-// First launch, sign-in trouble, and coming back after a call.
+// Concise 4-step onboarding, VoiceOver coordination, Reduce Motion, and recovery.
 import React from 'react';
 import TestRenderer, { act, ReactTestRenderer } from 'react-test-renderer';
-import { AppState } from 'react-native';
+import { AppState, Linking } from 'react-native';
 
 const mockSaid: string[] = [];
-const mockState = { mic: false, grant: true, signIn: 'ok' as string, reader: false };
-jest.mock('../Dust', () => () => null);
-jest.mock('../useAccessibility', () => ({ useScreenReader: () => mockState.reader }));
+const mockStop = jest.fn();
+const mockLetVoFinish = jest.fn(async (_opts?: any) => {});
+const mockDustProps: any[] = [];
+const mockState = {
+  mic: false,
+  grant: true,
+  signIn: 'ok' as string,
+  reader: false,
+  reduceMotion: false,
+  speakOutcome: 'done' as string,
+};
+
+jest.mock('../Dust', () => (props: any) => {
+  mockDustProps.push(props);
+  return null;
+});
+jest.mock('../useAccessibility', () => ({
+  useScreenReader: () => mockState.reader,
+  useReduceMotion: () => mockState.reduceMotion,
+}));
 jest.mock('../../auth/google', () => ({ signIn: async () => mockState.signIn }));
-jest.mock('../../lib/onboarding', () => ({ markOnboarded: async () => {} }));
-jest.mock('../../voice/cues', () => ({ cues: { tap() {}, success() {} } }));
-jest.mock('../../voice/listener', () => ({ listener: { hasPermission: async () => mockState.mic, requestPermission: async () => mockState.grant } }));
-jest.mock('../../voice/speaker', () => ({ speaker: { speak: async (t: string) => { mockSaid.push(t); return 'stopped'; }, stop() {} } }));
-jest.mock('../../voice/voiceover', () => ({ STARTS_AUDIO: 'button', focusForVoiceOver() {}, letVoiceOverFinish: async () => {} }));
+jest.mock('../../lib/onboarding', () => ({ markOnboarded: jest.fn(async () => {}) }));
+jest.mock('../../voice/cues', () => ({ cues: { tap: jest.fn(), success: jest.fn() } }));
+jest.mock('../../voice/listener', () => ({
+  listener: {
+    hasPermission: async () => mockState.mic,
+    requestPermission: async () => mockState.grant,
+  },
+}));
+jest.mock('../../voice/speaker', () => ({
+  speaker: {
+    speak: async (t: string) => {
+      mockSaid.push(t);
+      return mockState.speakOutcome;
+    },
+    stop: (...args: any[]) => mockStop(...args),
+  },
+}));
+jest.mock('../../voice/voiceover', () => ({
+  STARTS_AUDIO: 'button',
+  focusForVoiceOver: jest.fn(),
+  letVoiceOverFinish: (opts?: any) => mockLetVoFinish(opts),
+}));
 
 import Onboarding from '../Onboarding';
+const { markOnboarded } = jest.requireMock('../../lib/onboarding');
 
 let change: (s: string) => void = () => {};
 const done = jest.fn();
 let r: ReactTestRenderer;
 const go = (s: string) => { (AppState as any).currentState = s; };
 async function mount(reconnect = false) {
-  await act(async () => { r = TestRenderer.create(React.createElement(Onboarding, { reconnect, onDone: done })); });
+  await act(async () => {
+    r = TestRenderer.create(React.createElement(Onboarding, { reconnect, onDone: done }));
+  });
 }
-const tap = () => act(async () => { await r.root.findAll((n) => !!n.props.onPress)[0].props.onPress(); });
-const words = () => r.root.findAll((n) => (n.type as any) === 'Text').map((n) => [].concat(n.props.children).join('')).join(' | ');
+const pressable = () => r.root.findAll((n) => !!n.props.onPress)[0];
+const tap = () => act(async () => { await pressable().props.onPress(); });
+const words = () =>
+  r.root
+    .findAll((n) => (n.type as any) === 'Text')
+    .map((n) => [].concat(n.props.children).join(''))
+    .join(' | ');
 
 beforeEach(() => {
-  mockSaid.length = 0; done.mockClear();
-  Object.assign(mockState, { mic: false, grant: true, signIn: 'ok', reader: false });
+  mockSaid.length = 0;
+  mockDustProps.length = 0;
+  mockStop.mockClear();
+  mockLetVoFinish.mockClear();
+  markOnboarded.mockClear();
+  done.mockClear();
+  Object.assign(mockState, {
+    mic: false,
+    grant: true,
+    signIn: 'ok',
+    reader: false,
+    reduceMotion: false,
+    speakOutcome: 'done',
+  });
   go('active');
-  jest.spyOn(AppState, 'addEventListener').mockImplementation(((_: string, f: any) => { change = f; return { remove() {} }; }) as any);
+  jest.spyOn(AppState, 'addEventListener').mockImplementation(((_: string, f: any) => {
+    change = f;
+    return { remove() {} };
+  }) as any);
+  jest.spyOn(Linking, 'openSettings').mockImplementation(async () => {});
 });
-afterEach(() => { act(() => r.unmount()); jest.restoreAllMocks(); });
+afterEach(() => {
+  act(() => r.unmount());
+  jest.restoreAllMocks();
+});
 
-it('goes from welcome to ready, and teaches pausing', async () => {
-  await mount(); await tap(); await tap(); await tap();
-  expect(words()).toMatch(/You’re all set/);
-  expect(mockSaid).toHaveLength(4);
-  expect(mockSaid[3]).toMatch(/wait for you after each email.*press and hold/);
+it('speaks immediately on cold launch even when AppState starts as unknown', async () => {
+  go('unknown');
+  await mount();
+  expect(mockSaid).toEqual(["Hi, I'm Tyto. I can read and reply to your emails by voice. Let's get started."]);
+});
+
+it('walks through the concise 4-step flow and auto-transitions after ready narration without another tap', async () => {
+  await mount();
+  expect(words()).toBe("Hi, I'm Tyto. | Your inbox, by voice. | Get started | Tap anywhere");
+  expect(mockSaid[0]).toBe("Hi, I'm Tyto. I can read and reply to your emails by voice. Let's get started.");
+
+  await tap();
+  expect(words()).toBe("Let's hear you. | Microphone and speech recognition. | Continue | Tap anywhere");
+  expect(mockSaid[1]).toBe("I'll need your microphone and speech recognition to understand you.");
+
+  await tap();
+  expect(words()).toContain('Connect your Gmail.');
+  expect(words()).toContain('You control your email.');
+  expect(words()).toContain('Google verification is pending. Review permissions and decide freely.');
+  expect(words()).toContain('Connect Gmail');
+  expect(words()).toContain('Tap anywhere');
+  expect(mockSaid[2]).toBe(
+    'Connect your Gmail so I can read and send emails when you ask. Google verification is pending. Review permissions and decide freely.',
+  );
+
+  await tap();
+  expect(markOnboarded).toHaveBeenCalledTimes(1);
+  expect(words()).toBe("You're ready. | Try saying “Check my email.”");
+  expect(mockSaid[3]).toBe("You're all set. After the chime, try saying check my email.");
+  expect(done).toHaveBeenCalledTimes(1);
+});
+
+it('keeps every narration interruptible and never double-fires completion on ready tap', async () => {
+  mockState.speakOutcome = 'stopped';
+  await mount();
+  await tap();
+  expect(mockStop).toHaveBeenCalled();
+
+  await tap();
+  await tap();
+  expect(words()).toBe("You're ready. | Try saying “Check my email.”");
+  expect(done).not.toHaveBeenCalled();
+
+  await tap();
   await tap();
   expect(done).toHaveBeenCalledTimes(1);
 });
 
-it('teaches the VoiceOver gesture when VoiceOver is on', async () => {
+it('communicates step and action to VoiceOver, waits for VoiceOver before speaking, and speaks every step', async () => {
   mockState.reader = true;
-  await mount(); await tap(); await tap(); await tap();
-  expect(mockSaid[3]).toMatch(/double-tap with two fingers/);
+  await mount();
+
+  expect(words()).toContain('Double-tap anywhere');
+  expect(words()).not.toContain('Tap anywhere');
+  expect(pressable().props.accessibilityLabel).toBe("Step 1 of 4. Hi, I'm Tyto. Get started.");
+  expect(pressable().props.accessibilityHint).toBe('Double-tap anywhere to get started.');
+  expect(mockLetVoFinish).toHaveBeenCalledTimes(1);
+  expect(mockSaid[0]).toBe("Hi, I'm Tyto. I can read and reply to your emails by voice. Let's get started.");
+
+  await tap();
+  expect(pressable().props.accessibilityLabel).toBe("Step 2 of 4. Let's hear you. Continue.");
+  expect(pressable().props.accessibilityHint).toBe('Double-tap anywhere to continue.');
+  expect(mockSaid[1]).toBe("I'll need your microphone and speech recognition to understand you.");
+
+  await tap();
+  expect(pressable().props.accessibilityLabel).toBe('Step 3 of 4. Connect your Gmail. Connect Gmail.');
+  expect(pressable().props.accessibilityHint).toBe('Double-tap anywhere to connect Gmail.');
+  expect(mockSaid[2]).toContain('Google verification is pending. Review permissions and decide freely.');
+
+  await tap();
+  expect(pressable().props.accessibilityLabel).toBe("Step 4 of 4. You're ready.");
+  expect(pressable().props.accessibilityHint).toBeUndefined();
+  expect(mockLetVoFinish).toHaveBeenCalledTimes(4);
+  expect(mockSaid[3]).toBe("You're all set. After the chime, try saying check my email.");
+  expect(done).toHaveBeenCalledTimes(1);
 });
 
-it('explains a refused microphone and moves on by itself once it is allowed', async () => {
+it('respects Reduce Motion by keeping Dust calm and skipping tap ripples', async () => {
+  mockState.reduceMotion = true;
+  await mount();
+  const latest = mockDustProps[mockDustProps.length - 1];
+  expect(latest.quiet).toBe(true);
+  expect(latest.tap).toBeUndefined();
+
+  await act(async () => {
+    pressable().props.onPressIn({ nativeEvent: { pageX: 120 } });
+  });
+  expect(mockDustProps[mockDustProps.length - 1].tap).toBeUndefined();
+});
+
+it('explains a refused microphone and moves on automatically once allowed in Settings', async () => {
   mockState.grant = false;
-  await mount(); await tap(); await tap();
-  expect(words()).toMatch(/Microphone is off/);
+  await mount();
+  await tap();
+  await tap();
+  expect(words()).toContain('Microphone is off.');
+  expect(words()).toContain('Open Settings');
+  expect(pressable().props.accessibilityLabel).toContain('Open Settings.');
+
+  await tap();
+  expect(Linking.openSettings).toHaveBeenCalledTimes(1);
+
   mockState.mic = true;
   await act(async () => { await change('active'); });
-  expect(words()).toMatch(/Connect Gmail/);
+  expect(words()).toContain('Connect your Gmail.');
 });
 
-it.each([['cancelled', /Sign-in didn’t finish/], ['no_permission', /Gmail access is off/]])('a %s sign-in can be tried again', async (result, shown) => {
+it.each([
+  ['cancelled', /Sign-in didn’t finish\./],
+  ['no_permission', /Gmail access is off\./],
+])('a %s sign-in can be retried freely and completes cleanly', async (result, shown) => {
   mockState.signIn = result;
-  await mount(true); await tap();
+  await mount(true);
+  expect(words()).toContain('Connect your Gmail.');
+  expect(words()).toContain("You're signed out of Gmail.");
+  await tap();
   expect(words()).toMatch(shown);
+  expect(words()).toContain('Try again');
+  expect(markOnboarded).not.toHaveBeenCalled();
+  expect(done).not.toHaveBeenCalled();
+
   mockState.signIn = 'ok';
   await tap();
-  expect(words()).toMatch(/You’re all set/);
+  expect(words()).toContain("You're ready.");
+  expect(markOnboarded).toHaveBeenCalledTimes(1);
+  expect(done).toHaveBeenCalledTimes(1);
 });
 
-it('says the step after a call if it could not be heard, and does not repeat one that was', async () => {
+it('speaks the step after a call if it could not be heard, and does not repeat one that was', async () => {
   go('inactive');
   await mount();
   expect(mockSaid).toHaveLength(0);

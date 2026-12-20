@@ -1,79 +1,132 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, LayoutChangeEvent, Linking, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import {
+  AppState, GestureResponderEvent, LayoutChangeEvent, Linking, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View,
+} from 'react-native';
 import { signIn } from '../auth/google';
 import { markOnboarded } from '../lib/onboarding';
 import { cues } from '../voice/cues';
 import { listener } from '../voice/listener';
 import { speaker } from '../voice/speaker';
 import { focusForVoiceOver, letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
-import Dust from './Dust';
-import { HORIZON, insetsFor } from './layout';
+import Dust, { Tap } from './Dust';
+import { insetsFor, planHorizon } from './layout';
 import { colors, space, type } from './theme';
-import { useScreenReader } from './useAccessibility';
+import { useReduceMotion, useScreenReader } from './useAccessibility';
 
-const CONTINUE_LABEL = 'Tyto. Tap to continue';
-const CONTINUE_HINT = 'Double-tap anywhere to continue';
+type Step =
+  | 'welcome'
+  | 'mic'
+  | 'mic_denied'
+  | 'google'
+  | 'signing_in'
+  | 'google_retry'
+  | 'google_permission'
+  | 'done';
 
-type Step = 'welcome' | 'mic' | 'mic_denied' | 'google' | 'signing_in' | 'google_retry' | 'google_permission' | 'done';
+interface StepCopy {
+  stepNumber?: number;
+  title: string;
+  subtitle: string;
+  disclosure?: string;
+  say: string;
+  action: string;
+  hintAction: string;
+}
 
-// Title, one line under it, and what Tyto says. The spoken line never
-// promises a particular Google screen and never asks anyone to accept every
-// permission: Google's consent is theirs to read and decide.
-const SCRIPT: Record<Step, { title: string; detail: string; say: string }> = {
+const GOOGLE_DISCLOSURE = 'Google verification is pending. Review permissions and decide freely.';
+
+// Concise, direct copy for each step. The Google step always keeps the pending
+// verification disclosure and lets users review permissions and decide freely.
+const SCRIPT: Record<Step, StepCopy> = {
   welcome: {
-    title: 'Welcome to Tyto',
-    detail: 'Read and reply to Gmail by voice',
-    say: 'Welcome to Tyto. I read your Gmail out loud, and I write and send replies for you, all by voice. Setup takes about a minute. Tap anywhere on the screen to start.',
+    stepNumber: 1,
+    title: "Hi, I'm Tyto.",
+    subtitle: 'Your inbox, by voice.',
+    say: "Hi, I'm Tyto. I can read and reply to your emails by voice. Let's get started.",
+    action: 'Get started',
+    hintAction: 'to get started',
   },
   mic: {
-    title: 'Microphone and speech',
-    detail: 'Tyto needs both to hear your commands',
-    say: 'First, I need to hear you. Tap the screen. Your iPhone will ask about the microphone and speech recognition. I need both.',
+    stepNumber: 2,
+    title: "Let's hear you.",
+    subtitle: 'Microphone and speech recognition.',
+    say: "I'll need your microphone and speech recognition to understand you.",
+    action: 'Continue',
+    hintAction: 'to continue',
   },
   mic_denied: {
-    title: 'Microphone is off',
-    detail: 'Turn on Microphone and Speech Recognition for Tyto in Settings',
-    say: "I can't hear you yet: the microphone or speech recognition is off. Tap the screen to open Settings, turn on both for Tyto, then come back here.",
+    title: 'Microphone is off.',
+    subtitle: 'Turn on Microphone and Speech Recognition for Tyto in Settings.',
+    say: 'Microphone or speech recognition is off. Open Settings to turn both on for Tyto, then come back.',
+    action: 'Open Settings',
+    hintAction: 'to open Settings',
   },
   google: {
-    title: 'Connect Gmail',
-    detail: 'Review the access Google requests',
-    say: "Now let's connect Gmail. Tap the screen to open Google's sign-in. Google will show what Tyto is asking to do: read your email and send email you ask me to send. Review it and decide. If Google says Tyto hasn't been verified, its Advanced option lets you continue. You can cancel at any time and come back here.",
+    stepNumber: 3,
+    title: 'Connect your Gmail.',
+    subtitle: 'You control your email.',
+    disclosure: GOOGLE_DISCLOSURE,
+    say: `Connect your Gmail so I can read and send emails when you ask. ${GOOGLE_DISCLOSURE}`,
+    action: 'Connect Gmail',
+    hintAction: 'to connect Gmail',
   },
-  signing_in: { title: 'Signing in', detail: 'Finish in the Google window', say: '' },
+  signing_in: {
+    title: 'Signing in.',
+    subtitle: 'Finish in the Google window.',
+    say: '',
+    action: 'One moment',
+    hintAction: '',
+  },
   google_retry: {
-    title: 'Sign-in didn’t finish',
-    detail: 'Nothing was connected',
-    say: "Sign-in didn't finish, so nothing was connected. Tap the screen to try again.",
+    title: 'Sign-in didn’t finish.',
+    subtitle: 'Nothing was connected.',
+    say: "Sign-in didn't finish, so nothing was connected. Try again whenever you're ready.",
+    action: 'Try again',
+    hintAction: 'to try again',
   },
   google_permission: {
-    title: 'Gmail access is off',
-    detail: 'Tyto can’t read or send without it',
-    say: "You signed in, but Google didn't give me access to your email, so I can't read or send it. Tap the screen to try again and review the access Google requests.",
+    title: 'Gmail access is off.',
+    subtitle: 'Tyto can’t read or send without it.',
+    say: "You signed in, but Gmail access wasn't granted. Try again to review permissions and decide freely.",
+    action: 'Try again',
+    hintAction: 'to try again',
   },
   done: {
-    title: 'You’re all set',
-    detail: 'Say “Check my email” after the chime',
-    say: "You're all set. I'll always wait for you after each email. When you need a break, say pause, or press and hold the screen, and I'll stop talking and listening until you tap.",
+    stepNumber: 4,
+    title: "You're ready.",
+    subtitle: 'Try saying “Check my email.”',
+    say: "You're all set. After the chime, try saying check my email.",
+    action: '',
+    hintAction: '',
   },
 };
 
-const DONE_SAY_VOICEOVER =
-  "You're all set. I'll always wait for you after each email. When you need a break, say pause, or double-tap with two fingers, and I'll stop talking and listening until you double-tap again.";
-
+const RECONNECT_SUBTITLE = "You're signed out of Gmail.";
 const RECONNECT_SAY =
-  "You're signed out of Gmail. Tap the screen to sign in again, and review the access Google requests. If Google says Tyto hasn't been verified, its Advanced option lets you continue.";
+  `You're signed out of Gmail. Connect your Gmail so I can read and send emails when you ask. ${GOOGLE_DISCLOSURE}`;
 
-const ACTION: Record<Step, string> = {
-  welcome: 'to start setup',
-  mic: 'to continue',
-  mic_denied: 'to open Settings',
-  google: 'to sign in with Google',
-  signing_in: '',
-  google_retry: 'to try again',
-  google_permission: 'to try again',
-  done: 'to continue',
-};
+// 'unknown' (before the first iOS AppState event on cold launch) is on screen.
+const isOnScreen = () => AppState.currentState !== 'inactive' && AppState.currentState !== 'background';
+
+// Short step + action label for VoiceOver so VoiceOver communicates where you
+// are and what activating does, without repeating Tyto's spoken sentence.
+function accessibilityFor(step: Step, reconnect: boolean): { label: string; hint: string } {
+  const copy = SCRIPT[step];
+  const stepPrefix = !reconnect && copy.stepNumber ? `Step ${copy.stepNumber} of 4.` : '';
+  if (step === 'done') {
+    return {
+      label: [stepPrefix, copy.title].filter(Boolean).join(' '),
+      hint: '',
+    };
+  }
+  if (step === 'signing_in') {
+    return { label: `${copy.title} ${copy.subtitle}`, hint: '' };
+  }
+  const action = copy.action ? `${copy.action}.` : '';
+  const parts = [stepPrefix, copy.title, action].filter(Boolean);
+  const hint = copy.hintAction ? `Double-tap anywhere ${copy.hintAction}.` : '';
+  return { label: parts.join(' '), hint };
+}
 
 export default function Onboarding(props: { reconnect: boolean; onDone: () => void }) {
   const { onDone } = props;
@@ -81,37 +134,63 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
   const [reconnect] = useState(props.reconnect);
   const [step, setStep] = useState<Step>(reconnect ? 'google' : 'welcome');
   const busy = useRef(false);
+  const speaking = useRef(false);
+  const finished = useRef(false);
   const buttonRef = useRef<View>(null);
   const voiceOver = useScreenReader();
+  const reduceMotion = useReduceMotion();
   const { width, height } = useWindowDimensions();
   const insets = insetsFor(width, height);
-  const voiceOverRef = useRef(voiceOver);
-  voiceOverRef.current = voiceOver;
-  // Whether this step has been said. Coming back from a call, Settings or
-  // Google's page says it again if not; otherwise there would be only silence.
+  // Whether this step has been spoken. Coming back from a call, Settings or
+  // Google's page speaks it again if not; otherwise there would be only silence.
   const narrated = useRef(false);
   const [replay, setReplay] = useState(0);
+  const [tap, setTap] = useState<Tap>();
   const [textHeight, setTextHeight] = useState(0);
   const [room, setRoom] = useState(0);
+  const [textBottom, setTextBottom] = useState(0);
+  const [actionTop, setActionTop] = useState(height);
 
-  // Narrate each step as it appears, waiting for VoiceOver to finish reading
-  // the control label/hint across different speaking speeds.
+  const finish = useCallback(() => {
+    if (finished.current) return;
+    finished.current = true;
+    onDone();
+  }, [onDone]);
+
+  // Stop any onboarding speech if unmounted cleanly.
+  useEffect(() => () => speaker.stop(), []);
+
+  // Narrate every step as it appears, waiting for VoiceOver to finish reading
+  // the concise step/action label first so the two voices never collide.
   useEffect(() => {
     focusForVoiceOver(buttonRef);
-    const line = step === 'google' && reconnect ? RECONNECT_SAY
-      : step === 'done' && voiceOverRef.current ? DONE_SAY_VOICEOVER
-        : SCRIPT[step].say;
+    const line = step === 'google' && reconnect ? RECONNECT_SAY : SCRIPT[step].say;
     narrated.current = !line;
     if (!line) return;
     let cancelled = false;
-    letVoiceOverFinish({ spokenLabel: `${CONTINUE_LABEL}. ${CONTINUE_HINT}`, waitForAnnouncement: true }).then(async () => {
-      if (cancelled || AppState.currentState !== 'active') return;
-      const outcome = await speaker.speak(line);
-      if (!cancelled && AppState.currentState === 'active') narrated.current = true;
-      if (!cancelled && step === 'done' && outcome === 'done') onDone();
-    });
-    return () => { cancelled = true; };
-  }, [step, reconnect, onDone, replay]);
+    const a11y = accessibilityFor(step, reconnect);
+    const spokenLabel = [a11y.label, a11y.hint].filter(Boolean).join(' ');
+
+    (async () => {
+      await letVoiceOverFinish({ spokenLabel, waitForAnnouncement: true });
+      if (cancelled || !isOnScreen()) return;
+      speaking.current = true;
+      let outcome = 'failed';
+      try {
+        outcome = await speaker.speak(line);
+      } finally {
+        speaking.current = false;
+      }
+      if (!cancelled && isOnScreen()) narrated.current = true;
+      if (!cancelled && isOnScreen() && step === 'done' && outcome === 'done') {
+        finish();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [step, reconnect, finish, replay]);
 
   // Stop narration when backgrounded (phone call, Settings, OAuth sheet) and
   // restore VoiceOver focus on return. Advance automatically if mic permission
@@ -124,10 +203,16 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
       }
       focusForVoiceOver(buttonRef);
       if (step === 'mic_denied' && (await listener.hasPermission())) setStep('google');
-      else if (!narrated.current && !busy.current) setReplay((n) => n + 1);
+      else if (!narrated.current && !speaking.current && !busy.current) setReplay((n) => n + 1);
     });
     return () => sub.remove();
   }, [step]);
+
+  const onPressIn = (e: GestureResponderEvent) => {
+    if (reduceMotion || typeof e?.nativeEvent?.pageX !== 'number' || width <= 0) return;
+    const at = e.nativeEvent.pageX / width;
+    setTap((last) => ({ at, id: (last?.id ?? 0) + 1 }));
+  };
 
   const advance = useCallback(async () => {
     if (busy.current) return;
@@ -161,32 +246,52 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
           break;
         }
         case 'done':
-          onDone();
+          finish();
           break;
       }
     } finally {
       busy.current = false;
     }
-  }, [step, onDone]);
+  }, [step, finish]);
 
-  const { title, detail } = SCRIPT[step];
+  const copy = SCRIPT[step];
+  const subtitle = step === 'google' && reconnect ? RECONNECT_SUBTITLE : copy.subtitle;
   const busyNow = step === 'signing_in';
-  const action = busyNow ? 'One moment' : `${voiceOver ? 'Double-tap' : 'Tap'} ${ACTION[step]}`;
+  const showAction = !!copy.action;
+  const gestureHint = !busyNow && showAction ? `${voiceOver ? 'Double-tap' : 'Tap'} anywhere` : '';
+  const a11y = accessibilityFor(step, reconnect);
+
+  const onText = (e: LayoutChangeEvent) => {
+    const { y, height: h } = e.nativeEvent.layout;
+    setTextBottom(Math.round(y + h));
+  };
+  const onAction = (e: LayoutChangeEvent) => setActionTop(Math.round(e.nativeEvent.layout.y));
+
+  const effectiveActionTop = showAction ? actionTop : height - insets.bottom - space.edge;
+  const plan = planHorizon({ width, height, textBottom, actionTop: effectiveActionTop, gap: space.horizonGap });
+
   return (
     <Pressable
       ref={buttonRef}
       style={styles.root}
+      onPressIn={onPressIn}
       onPress={advance}
       disabled={busyNow}
       accessible
       accessibilityRole={STARTS_AUDIO}
-      // Never changes, so VoiceOver has no reason to talk over the narration.
-      accessibilityLabel={CONTINUE_LABEL}
-      accessibilityHint={CONTINUE_HINT}
+      accessibilityLabel={a11y.label}
+      accessibilityHint={a11y.hint || undefined}
       accessibilityState={{ disabled: busyNow, busy: busyNow }}
     >
-      <Dust phase={busyNow ? 'thinking' : 'idle'} horizon={HORIZON} />
-      {/* Scrolls only at the largest text sizes, where the words don't fit. */}
+      {plan.mode !== 'none' && (
+        <Dust
+          phase={busyNow ? 'thinking' : 'idle'}
+          horizon={plan.horizon}
+          tap={reduceMotion ? undefined : tap}
+          quiet={reduceMotion || plan.mode === 'quiet'}
+        />
+      )}
+      {/* Scrolls only at the largest Dynamic Type sizes, where the words don't fit. */}
       <ScrollView
         style={styles.upper}
         contentContainerStyle={{ paddingTop: insets.top + space.edge, paddingHorizontal: space.edge }}
@@ -196,15 +301,33 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
         showsVerticalScrollIndicator={false}
         bounces={false}
         accessible={false}
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
       >
-        <Text style={[type.title, styles.ink]}>{title}</Text>
-        <Text style={[type.caption, styles.inkSoft, styles.detail]}>{detail}</Text>
-      </ScrollView>
-      <View style={[styles.lower, { paddingBottom: insets.bottom + space.edge }]} accessible={false}>
-        <View style={styles.actionPlate}>
-          <Text style={[type.action, styles.ink, styles.center]}>{action}</Text>
+        <View onLayout={onText} style={styles.textBlock}>
+          <Text style={[type.title, styles.ink]}>{copy.title}</Text>
+          <Text style={[type.caption, styles.inkSoft, styles.detail]}>{subtitle}</Text>
+          {!!copy.disclosure && (
+            <Text style={[type.state, styles.inkSoft, styles.disclosure]}>{copy.disclosure}</Text>
+          )}
         </View>
-      </View>
+      </ScrollView>
+      {showAction && (
+        <View
+          style={[styles.lower, { paddingBottom: insets.bottom + space.edge }]}
+          onLayout={onAction}
+          accessible={false}
+          importantForAccessibility="no-hide-descendants"
+          accessibilityElementsHidden
+        >
+          <View style={styles.actionPlate}>
+            <Text style={[type.action, styles.ink, styles.center]}>{copy.action}</Text>
+            {!!gestureHint && (
+              <Text style={[type.state, styles.inkSoft, styles.center]}>{gestureHint}</Text>
+            )}
+          </View>
+        </View>
+      )}
     </Pressable>
   );
 }
@@ -212,9 +335,11 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.paper, justifyContent: 'space-between' },
   upper: { flex: 1 },
+  textBlock: { paddingBottom: 4 },
   detail: { marginTop: space.textGap },
+  disclosure: { marginTop: 16, fontWeight: '400' },
   lower: { paddingHorizontal: space.edge },
-  actionPlate: { backgroundColor: colors.paper, paddingVertical: 14, paddingHorizontal: 16 },
+  actionPlate: { backgroundColor: colors.paper, paddingVertical: 14, paddingHorizontal: 16, gap: 2 },
   ink: { color: colors.ink },
   inkSoft: { color: colors.inkSoft },
   center: { textAlign: 'center' },
