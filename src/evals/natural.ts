@@ -22,9 +22,11 @@ const toDraft = [{ say: 'what did mom say' }, { say: 'reply' }, { say: 'Friday a
 export const NATURAL: Scenario[] = [
   // ── The journey in the brief ──
   { id: 'two-alexes-by-topic', area: 'natural', why: 'Two people share a name; a detail settles it', emails: ALEXES, aiCalls: 0,
-    steps: [{ say: 'anything from Alex?', hears: [/^Alex Chen or Alex Rivera\?$/] }, { say: 'uh the one about Friday', hears: [/^Alex Chen asks: “Can we make Friday at four instead\?” There's more\.$/] }] },
+    steps: [{ say: 'anything from Alex?', hears: [/^Alex Chen or Alex Rivera\?$/] }, { say: 'uh the one about Friday', hears: [/^Alex Chen is asking if you can make Friday at four instead\. There's more\.$/] }] },
   { id: 'exact-words', area: 'natural', why: 'Reads the newest message word for word, then stops', emails: ALEXES, aiCalls: 0,
     steps: [{ say: 'what did alex chen say' }, { say: 'read the exact words', hears: ['Sorry about this', 'still bring the drawings with me.'], not: ['could we meet'], waits: true }] },
+  { id: 'retold-then-exact', area: 'natural', why: 'Retold first; the sender\'s own words the moment they are asked for', emails: ALEXES, aiCalls: 0,
+    steps: [{ say: 'what did alex chen say', hears: ['is asking if you can make Friday at four instead'] }, { say: 'what did he actually say', hears: ['Can we make Friday at four instead?', 'Sorry about this'] }] },
   { id: 'was-it-three-or-four', area: 'natural', why: 'A question about the thread, asked over the reading', emails: ALEXES, aiCalls: 0,
     steps: [{ say: 'what did alex chen say' }, { say: 'read it' }, { cutAt: 'Everything else' }, { say: 'wait, was it three or four?', hears: [/^Four\. It was three in the earlier email\.$/] }] },
   { id: 'dictation-fixes-itself', area: 'natural', why: 'A correction inside dictation, with the AI unreachable', emails: ALEXES, offline: true,
