@@ -8,7 +8,7 @@ import type { Tab } from '../gmail/api';
 export type Command =
   | { kind: 'check_inbox' }                // a short briefing
   | { kind: 'list_inbox' }                 // every unread email, numbered
-  | { kind: 'gist'; sender?: string }      // "what did David say": the main point, then the offer of the rest
+  | { kind: 'gist'; sender?: string; newest?: boolean } // "what did David say": the main point, then the offer of the rest. `newest`: "did Alex get back to me" answers with the latest rather than asking which Alex
   | { kind: 'meaning' }                    // "what did they mean": the key line in its context
   | { kind: 'ask'; aspect: 'when' | 'need' | 'who' } // "when is it due", "what do they need from me"
   | { kind: 'which'; a: string; b: string } // "was it three or four": answered from the conversation
@@ -39,6 +39,7 @@ export type Command =
   | { kind: 'undo' }
   | { kind: 'repeat' }
   | { kind: 'help' }
+  | { kind: 'identity' }                   // "who are you"
   | { kind: 'faster' }
   | { kind: 'slower' }
   | { kind: 'change_voice' }
@@ -173,7 +174,11 @@ const rules: Rule[] = [
     return found?.kind === 'find' && found.sender && !found.about ? { kind: 'gist', sender: found.sender } : found;
   }],
   [new RegExp(`^(?:read\\s+|open\\s+)?(?:me\\s+)?(.+?)'s\\s+(?:latest\\s+|last\\s+|newest\\s+|most recent\\s+|new\\s+)?(?:e-?mail|message|mail)(?:\\s+${TOPIC_WORD}\\s+(.+))?$`), (m) => findCommand(m[1], m[2])],
-  [new RegExp(`^(?:did|has)\\s+(.+?)\\s+(?:e-?mail(?:ed)?|written|write|wrote|reply|replied|respond|responded|answer|answered|get back to me|gotten back to me|got back to me)(?:\\s+(?:me|back|yet|to me))*(?:\\s+${TOPIC_WORD}\\s+(.+?))?(?:\\s+yet)?$`), (m) => findCommand(m[1], m[2])],
+  [new RegExp(`^(?:did|has)\\s+(.+?)\\s+(?:e-?mail(?:ed)?|written|write|wrote|reply|replied|respond|responded|answer|answered|get back to me|gotten back to me|got back to me)(?:\\s+(?:me|back|yet|to me))*(?:\\s+${TOPIC_WORD}\\s+(.+?))?(?:\\s+yet)?$`), (m) => {
+    // A yes-or-no question: answer it with what they said, not a whole reading.
+    const found = findCommand(m[1], m[2]);
+    return found?.kind === 'find' && found.sender && !found.about ? { kind: 'gist', sender: found.sender, newest: true } : found;
+  }],
   [/^(?:find|search for|search|look for|look up)\s+(.+)$/, (m) => parseFind(m[1])],
   [new RegExp(`^(?:(?:read|open|play|hear|get|go to)\\s+)?(?:(?:the|e-?mail|message|number|no)\\s+)*${NUM}(?:\\s+(?:one|e-?mail|message))?$`), (m) => {
     const n = parseNumber(m[1]);
@@ -208,6 +213,16 @@ const rules: Rule[] = [
 
   // ── replying ──
   [new RegExp(`^(?:reply|respond|answer|write back|reply back)(?:\\s+to\\s+${PRONOUN})?$`), () => ({ kind: 'reply' })],
+  // The lead-in alone, when a thinking pause ended the turn before the words:
+  // "Reply saying…", "Tell him…", "Let them know that…". Open the reply and
+  // ask for the words; never make a draft out of "saying" or "that".
+  [new RegExp(`^(?:reply|respond|answer|write back|reply back)(?:\\s+(?:to\\s+)?(?:${PRONOUN}))?\\s+${TOPIC_JOIN}$`), () => ({ kind: 'reply' })],
+  [/^(?:tell|let) (?:them|him|her)(?: know)?(?: that)?$/, () => ({ kind: 'reply' })],
+  // "Answer her saying …", and "Reply to him … I can meet" merged across a pause.
+  [new RegExp(`^(?:reply|respond|answer|write back)\\s+(?:to\\s+)?(?:him|her|them)\\s+(?!(?:e-?mails?|messages?|mail|note|last|latest|newest|new|first|second|other|one)\\b)(?:${TOPIC_JOIN}\\s+)?(.+)$`), (m) => {
+    const body = m[1].trim();
+    return body.split(/\s+/).length >= 2 ? { kind: 'reply', body } : null;
+  }],
   [new RegExp(`^(?:reply|respond|answer|write back)(?:\\s+to\\s+${PRONOUN})?\\s+${TOPIC_JOIN}\\s+(.+)$`), (m) => ({ kind: 'reply', body: m[1] })],
   [/^(?:tell|let) (?:them|him|her) (?:know )?(?:that )?(.+)$/, (m) => ({ kind: 'reply', body: m[1] })],
   [new RegExp(`^(?:reply|respond|write back)\\s+to\\s+(.+?)(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => {
@@ -242,12 +257,14 @@ const rules: Rule[] = [
 
   // ── conversation ──
   [/^(?:pause|pause (?:tyto|listening|reading|it|that|for (?:a|one) (?:moment|minute|second|bit))|stop|stop listening|stop talking|stop reading|be quiet|quiet|shut up|wait|wait a (?:minute|moment|second|sec)|hold on|hang on|(?:give me )?(?:a|one|just a) (?:minute|moment|second|sec)|give me a bit|let me think(?: about it)?|i need a (?:moment|second|minute)|i'?ll think about it|not yet i'?m thinking|be right back|i'?ll be right back)$/, () => ({ kind: 'pause' })],
+  [/^how many (?:new |unread )?(?:e-?mails?|messages?|mails?)(?: (?:do i have|have i got|are there|is there))?(?: left| now| today)?$/, () => ({ kind: 'check_inbox' })],
+  [/^(?:who are you|what are you|what is this|what is tyto|what's tyto|who is this|who am i talking to)$/, () => ({ kind: 'identity' })],
   [/^(?:help|help me|what can (?:you do|i say|i ask)|what do i say|what should i say|how does this work|how do i use this|how do i use you|what are my options|options|commands|i'?m lost|i'?m stuck|i'?m confused|i don'?t know|i don'?t know what to say)$/, () => ({ kind: 'help' })],
   [/^(?:repeat|repeat that|repeat it|say (?:that|it) again|again|what did you say|pardon|pardon me|sorry|come again|what|huh|one more time|can you repeat(?: that)?|i didn'?t catch that|say again)$/, () => ({ kind: 'repeat' })],
   [/^(?:yes|yeah|yep|yup|ya|yah|sure|ok|okay|please|yes please|go ahead|do it|please do|sounds good|alright|all right|of course|definitely|correct|right|confirm|that'?s right|yes do it|absolutely)$/, () => ({ kind: 'yes' })],
   [/^(?:no|nope|nah|no thanks|no thank you|not now|not right now|not yet|none|nothing|none of them|i'?m good|i'?m fine|i'?m ok|i'?m okay|don'?t|cancel|never ?mind|forget it|no that'?s okay|no it'?s fine)$/, () => ({ kind: 'no' })],
   [/^(?:thanks|thank you|thank you so much|thanks a lot|cheers|great|perfect|cool|nice|awesome|got it)$/, () => ({ kind: 'thanks' })],
-  [/^(?:goodbye|good bye|bye|bye bye|bye tyto|see you|see ya|later|that'?s all|that'?s it|that will be all|i'?m done|all done|done|we'?re done|exit|quit|go to sleep|sleep|thanks that'?s all|thank you that'?s all|thanks bye|thank you bye|that'?s all for now|nothing else)$/, () => ({ kind: 'goodbye' })],
+  [/^(?:goodbye|good bye|bye|bye bye|bye tyto|see you|see ya|later|that(?:'?s| is) all|that(?:'?s| is) it|that will be all|i'?m done|all done|done|we'?re done|exit|quit|go to sleep|sleep|thanks that(?:'?s| is) all|thank you that(?:'?s| is) all|thanks bye|thank you bye|that(?:'?s| is) all for now|nothing else)$/, () => ({ kind: 'goodbye' })],
   [/^(?:hi|hello|hey|hey there|hi there|hello there|good (?:morning|afternoon|evening)|what'?s up|howdy|yo|morning)$/, () => ({ kind: 'greeting' })],
 ];
 
@@ -310,6 +327,10 @@ export function matchCommand(text: string): Command | null {
       if (cmd) return cmd;
     }
   }
+  // "Any deals in my promotions?" A short request that names a Gmail tab is
+  // about that tab, whatever else is round it.
+  const tab = plain.split(' ').length <= 8 && plain.match(/\b(promotions?|promos?|social|forums?)\b/);
+  if (tab) return { kind: 'check_tabs', tab: TAB_NAMES.find(([re]) => re.test(tab[1]))![1] };
   return null;
 }
 

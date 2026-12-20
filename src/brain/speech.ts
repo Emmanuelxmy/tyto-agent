@@ -51,7 +51,7 @@ export function understand(text: string): Heard {
 export function bare(said: string): string {
   let out = said;
   for (let i = 0; i < 4; i++) {
-    const next = tidy(out.replace(PREAMBLE, '').replace(REQUEST_FRAME, '').replace(/ (?:please|thanks|thank you|for me|now|then|would you|will you|can you|this time|tyto)$/, ''));
+    const next = tidy(out.replace(PREAMBLE, '').replace(REQUEST_FRAME, '').replace(/ (?:please|thanks|thank you|for me|now|then|would you|will you|can you|this time|tyto|okay|ok|yeah|yep|right|alright)$/, ''));
     if (next === out || !next) break;
     out = next;
   }

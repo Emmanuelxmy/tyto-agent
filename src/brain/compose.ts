@@ -57,7 +57,18 @@ export type ComposeOutcome =
 type Step = 'to' | 'pick' | 'message' | 'confirm' | 'change' | 'subject' | 'body' | 'sending';
 
 // Only whole explicit local commands may authorize sending.
-const SEND = new Set(['send', 'send it', 'send now']);
+const SEND = new Set(['send', 'send it', 'send now', 'send that', 'send this', 'send the email', 'send the reply', 'send my reply', 'send it off']);
+// "Perfect, send it", "yes send it", "okay just send it already": approval and
+// courtesy around a plain send. Only these are taken off, never "no", "wait",
+// "actually" or "don't", and what remains must be a whole send by itself, so
+// "send it tomorrow" or "send it to Alex instead" still never sends.
+const SEND_LEAD = /^(?:(?:yes|yeah|yep|yup|ok|okay|alright|all right|sure|great|good|perfect|fine|cool|lovely|nice|brilliant|right|that'?s (?:fine|good|great|perfect|it)|(?:that |it )?(?:looks|sounds) (?:good|great|fine|perfect)|just|please|then|go ahead and|you can|so) )+/;
+const SEND_TAIL = /(?: (?:please|now|then|already|thanks|thank you|for me|off|tyto))+$/;
+export function isExplicitSend(said: string): boolean {
+  if (SEND.has(said)) return true;
+  const core = said.replace(SEND_LEAD, '').replace(SEND_TAIL, '').trim();
+  return core !== said && SEND.has(core);
+}
 // Explicit duplicate-risk confirmation required after an uncertain send.
 const RESEND_ANYWAY = new Set(['send anyway', 'send it anyway', 'resend anyway', 'resend it anyway', 'send duplicate', 'send it again anyway']);
 // Non-authorizing affirmatives are handled locally so they never send and never
@@ -271,6 +282,7 @@ export class Composer {
     // Answers to "what should I change?" and "what should I put?".
     if (this.unfinished || (this.step === 'change' && CHANGE_PART.test(said))) return true;
     if (NEW_EMAIL.test(said)) return false;
+    if (isExplicitSend(said)) return true;
     return [SEND, RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, NOT_NOW, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
       || UNDO_CHANGE.test(said) || FIRST_VERSION.test(said) || BLOCKED_SEND_PHRASE.test(said);
   }
@@ -280,7 +292,7 @@ export class Composer {
   }
 
   isSend(said: string): boolean {
-    return SEND.has(said);
+    return isExplicitSend(said);
   }
 
   // ─── Setting a draft aside ─────────────────────────────────────────────────
@@ -604,7 +616,7 @@ export class Composer {
       return { turn: this.help() };
     }
     // Tidied up here only because the answer is no: "um, send it" isn't a message.
-    if ((this.step === 'message' || this.step === 'body') && (SEND.has(said) || SEND.has(understand(text).said))) {
+    if ((this.step === 'message' || this.step === 'body') && (isExplicitSend(said) || isExplicitSend(understand(text).said))) {
       return { turn: {
         say: this.held
           ? "I haven't written that up yet. Carry on, or tell me that's all and I'll read it back."
@@ -638,7 +650,7 @@ export class Composer {
         if (VERIFY_ADDRESS.has(said) && this.draft.to) {
           return { turn: this.verifyAddressTurn('What should it say?', 'dictation') };
         }
-        const switched = await this.switchPerson(said, currentTurnSeq);
+        const switched = await this.switchPerson(said, currentTurnSeq) ?? await this.someoneElse(said, currentTurnSeq);
         if (switched) return { turn: switched };
         if (this.turnSeq !== currentTurnSeq) {
           return { turn: { say: "Something changed while I was working on that, so I left it." } };
@@ -783,6 +795,22 @@ export class Composer {
     if (people.length) return this.askWhich(people);
     this.step = 'to';
     return { say: `I don't know another ${this.askedFor}. What's their full name, or their address?` };
+  }
+
+  // "Oh sorry, I meant Priya" before a word of the email: a different person,
+  // not the message. Only when the name is someone they really email; "I
+  // meant to call you" is left as dictation.
+  private async someoneElse(said: string, expectedTurnSeq: number): Promise<Turn | null> {
+    if (this.draft.reply) return null;
+    const m = said.match(/^(?:(?:oh|oops|no|sorry|wait|actually|hang on)\s+)*(?:i meant|i mean|no to|it'?s (?:for|to)|make it to|send it to)\s+([a-z][a-z.' -]{1,30})$/);
+    const name = m?.[1].trim();
+    if (!name || name.split(' ').length > 3 || /^(?:to|say|ask|tell|call|write)\b/.test(name)) return null;
+    const startVersion = this.draftVersion;
+    const people = await this.contacts.find(name).catch(() => [] as Contact[]);
+    if (this.draftVersion !== startVersion || this.turnSeq !== expectedTurnSeq || !people.length) return null;
+    this.askedFor = name;
+    this.found = people;
+    return people.length === 1 ? this.setRecipient(people[0], name, expectedTurnSeq) : this.askWhich(people);
   }
 
   private async onPick(said: string, expectedTurnSeq: number): Promise<Turn> {
@@ -1035,7 +1063,7 @@ export class Composer {
       if (this.canSendCurrentDraft(review, priorTurnSeq)) return this.beginSend(true);
       return { turn: { say: this.blockedSendMessage(lastOutcome) } };
     }
-    if (SEND.has(said)) {
+    if (isExplicitSend(said)) {
       if (this.duplicateRisk) {
         return { turn: { say: this.blockedSendMessage(lastOutcome) } };
       }
@@ -1123,7 +1151,7 @@ export class Composer {
 
   // It stays unsent, and the same question is never put twice running.
   private notFollowing(): Turn {
-    const lines = ["Not sent. What would you like different?", "I'm missing it. Tell me the words you want instead.", 'Still not sent. Shall I read it again?'];
+    const lines = ['Not sent.', "I'm missing it. Tell me the words you want instead.", 'Still not sent. Shall I read it again?'];
     this.unclearCount = (this.unclearCount + 1) % lines.length;
     return { say: lines[this.unclearCount] };
   }
@@ -1173,11 +1201,11 @@ export class Composer {
       this.invalidateReview();
       return { say: 'Who should it go to instead?' };
     }
-    if (SEND.has(said) || RESEND_ANYWAY.has(said) || BLOCKED_SEND_PHRASE.test(said)) {
+    if (isExplicitSend(said) || RESEND_ANYWAY.has(said) || BLOCKED_SEND_PHRASE.test(said)) {
       this.unfinished = '';
       this.step = 'confirm';
       // "Send" here skipped the change. Read it once more rather than guess.
-      if (SEND.has(said)) return this.makeReadbackTurn("I didn't send it yet. ");
+      if (isExplicitSend(said)) return this.makeReadbackTurn("I didn't send it yet. ");
       return { say: "I didn't send it." };
     }
     if (/^(?:the )?subject(?: line)?$/.test(said) && !this.draft.reply) {

@@ -191,6 +191,21 @@ function unreadableBody(m: MailMessage): string {
   return `This email has no readable text. It has ${count} (${names}), which I can't read yet. I've left it unread.`;
 }
 
+// "the school one", "read me the one from the bank", "what about the permission
+// form". A verb or a trailing "one"/"email" is required, so a bare "the
+// weather" isn't taken for an email.
+const DESCRIBED = /^(?:(read|open|play|hear|check|tell me about|what about|how about|what'?s|what is|and|any news on|anything on)\s+)?(?:me\s+)?(?:the|that|my)\s+(?:one\s+(?:from|about)\s+(?:the\s+)?)?(.{2,40}?)(\s+(?:one|email|e-mail|message))?$/;
+const NOT_A_DESCRIPTION = /^(?:first|second|third|fourth|fifth|last|next|previous|other|same|newest|latest|oldest|whole|rest|end|weather|time|news|point|gist)\b/;
+function describedIn(plain: string): { what: string; read: boolean } | null {
+  const m = plain.match(DESCRIBED);
+  if (!m || (!m[1] && !m[3])) return null;
+  const what = m[2].trim();
+  if (!what || NOT_A_DESCRIPTION.test(what) || /^(?:one|email|message|it|this|that)$/.test(what)) return null;
+  return { what, read: !!m[1] && /^(?:read|open|play|hear)$/.test(m[1]) };
+}
+// A sentence that stops on a word that needs another after it.
+const DANGLING = /\s+(?:to|the|a|an|for|with|saying|that says|my|and|of)$/;
+
 export class Assistant {
   readonly composer: Composer;
   private lastSaid = '';
@@ -243,6 +258,7 @@ export class Assistant {
   private acted = { turn: -1 }; // when something was last archived or binned
   // For "not that one": who else it could have been, and what they wanted done.
   private rivals: MailSummary[] = [];
+  private fragment = '';               // an unfinished sentence waiting for the rest
   private lastAct: 'tell' | 'open' = 'tell';
   private conversations = 0;
   private sendInFlight = false;
@@ -583,12 +599,28 @@ export class Assistant {
       if ('checkSent' in outcome) return this.checkSent(outcome.checkSent.draft, outcome.checkSent.identifiers);
       // Not about the draft as far as anyone can tell: perhaps it's about
       // something else. The draft waits where it is unless it clearly is.
-      if ('unclear' in outcome) return (await this.elsewhere(text, said)) ?? outcome.turn;
+      if ('unclear' in outcome) {
+        const other = await this.elsewhere(text, said);
+        if (other) return other;
+        // Venting isn't a request to change anything. Say only what matters.
+        const vent = understand(text);
+        if (isComplaint(vent.said) || (vent.upset && !bare(vent.said))) return { say: 'Not sent.' };
+        return outcome.turn;
+      }
       const turn = 'send' in outcome ? await this.send(outcome.send, outcome.identifiers) : outcome.turn;
       if (this.composer.active) return turn;
       const kept = this.composer.parkedName !== parkedBefore;
       if (hadDuplicateRisk && !('send' in outcome) && !kept) await this.clearPendingSend();
       return kept || turn.then === 'end' || turn.then === 'pause' ? turn : this.mentionParked(turn);
+    }
+
+    // The rest of a sentence they started last turn.
+    const fragment = this.fragment;
+    this.fragment = '';
+    if (fragment) {
+      const joined = `${fragment} ${text}`;
+      const plainJoined = bare(understand(joined).said);
+      if (this.match(joined) || describedIn(plainJoined)) return this.route(joined, meta);
     }
 
     const expected = this.expect;
@@ -649,8 +681,26 @@ export class Assistant {
       if (fixed) return fixed;
     }
 
+    // "Read the school one", "what about the permission form", "the rent one".
+    const described = !local && describedIn(plain);
+    if (described) {
+      const found = await this.byDescription(described.what, described.read);
+      if (found) return found;
+    }
+
     const told = await this.tellByName(text, said);
     if (told) return told;
+
+    // An unfinished sentence ("reply to…", "send an email to…", "what about
+    // the…"): try it without the dangling word, else wait for the rest.
+    if (!local && DANGLING.test(plain)) {
+      const trimmed = plain.replace(DANGLING, '');
+      const whole = trimmed && matchCommand(trimmed);
+      if (whole && isConfident(whole)) return this.run(whole, expected);
+      keep();
+      this.fragment = plain;
+      return { say: '' };
+    }
 
     if (local && isConfident(local)) return this.run(this.inTheirWords(local, text), expected);
 
@@ -681,7 +731,9 @@ export class Assistant {
   private match(text: string): Command | null {
     const { said, restarted } = understand(text);
     const tidied = () => matchCommand(said) ?? matchCommand(bare(said));
-    return restarted ? tidied() : matchCommand(text) ?? tidied();
+    // "um so did uh did my mom write": the ums and the stutter aren't part of a name.
+    if (restarted || said !== normalize(text)) return tidied() ?? (restarted ? null : matchCommand(text));
+    return matchCommand(text) ?? tidied();
   }
 
   // Questions and remarks that aren't commands but need no AI either.
@@ -777,6 +829,30 @@ export class Assistant {
     const message = await this.fetch(m);
     this.enter(message, index);
     return this.tellGist(note(message));
+  }
+
+  // An email picked out by what it is rather than who sent it: someone in the
+  // list, a sender's name, or else words in it. Null when nothing fits, so the
+  // sentence can still go elsewhere.
+  private async byDescription(what: string, read: boolean): Promise<Turn | null> {
+    const act = async (m: MailSummary): Promise<Turn> => {
+      const index = this.list.findIndex((r) => r.id === m.id);
+      if (read) return this.openMessage(m, index);
+      const message = await this.fetch(m);
+      this.enter(message, index);
+      return this.tellGist(note(message));
+    };
+    const known = this.known();
+    const i = pick(known, what);
+    if (i >= 0) return act(known[i]);
+    if (what.split(' ').length <= 3) {
+      const bySender = await this.bySender(what, act, true);
+      if (bySender) return bySender;
+    }
+    const refs = await this.deps.mail.search(`${what} {in:inbox -in:sent} -in:chats`, 5);
+    if (!refs.length) return null;
+    const found = await this.deps.mail.summaries(refs);
+    return found.length ? act(found[0]) : null;
   }
 
   // "No, I meant the school." Only the part they corrected changes.
@@ -971,7 +1047,7 @@ export class Assistant {
     switch (cmd.kind) {
       case 'check_inbox': return this.checkInbox();
       case 'list_inbox': return this.listInbox();
-      case 'gist': return this.gist(cmd.sender);
+      case 'gist': return this.gist(cmd.sender, cmd.newest);
       case 'meaning': return this.withFocus(async (n) => ({ say: this.meaningOf(n) }));
       case 'ask': return this.withFocus(async (n) => ({ say: this.answerAbout(n, cmd.aspect) }));
       case 'other': return this.other();
@@ -1015,6 +1091,7 @@ export class Assistant {
       case 'undo': return this.undo();
       case 'repeat': return { say: this.lastSaid || "I haven't said anything yet." };
       case 'help': return this.help();
+      case 'identity': return { say: "I'm Tyto. I read your Gmail to you and write what you tell me." };
       case 'faster': {
         const speed = await this.deps.voice.faster();
         return { say: speed === null ? "That's as fast as I go." : 'Okay, is this better?' };
@@ -1334,10 +1411,13 @@ export class Assistant {
   }
 
   // The newest email from someone, or a question if two people fit the name.
-  private async bySender(name: string, act: Choice['act']): Promise<Turn | null> {
+  // `newest`: take the latest from anyone of that name instead of asking
+  // which; the others stay one "no, the other one" away.
+  private async bySender(name: string, act: Choice['act'], newest = false): Promise<Turn | null> {
     const among = (found: MailSummary[]): Promise<Turn> | Turn => {
       const people = found.filter((m, i) => found.findIndex((o) => !differentSenders(o, m, name)) === i);
       this.rivals = people;
+      if (newest && people.length > 1) return act([...found].sort((x, y) => y.date - x.date)[0]);
       return people.length > 1 ? this.askWhich(people.slice(0, 4), act) : act(found[0]);
     };
     const known = this.known().filter((m) => isFrom(m, name));
@@ -1352,13 +1432,13 @@ export class Assistant {
 
   // ─── Saying what an email is about ─────────────────────────────────────────
 
-  private async gist(sender?: string): Promise<Turn> {
+  private async gist(sender?: string, newest = false): Promise<Turn> {
     if (!sender) return this.withFocus((n) => this.tellGist(n));
     const turn = await this.bySender(sender, async (m) => {
       const message = await this.fetch(m);
       this.enter(message, this.list.findIndex((r) => r.id === m.id));
       return this.tellGist(note(message));
-    });
+    }, newest);
     return turn ?? { say: `I couldn't find any email from ${sender}.` };
   }
 

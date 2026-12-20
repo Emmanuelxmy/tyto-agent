@@ -86,7 +86,8 @@ export function extractAlternatives(event: any): SpeechAlternative[] {
 
 function isSensitive(transcript: string): boolean {
   const norm = normalize(transcript);
-  if (SENSITIVE_PHRASE.test(norm)) return true;
+  // A recognizer's second guess is never allowed to be the one that sends.
+  if (SENSITIVE_PHRASE.test(norm) || /\bsend\b/.test(norm)) return true;
   const cmd = matchCommand(transcript);
   if (cmd && SENSITIVE_COMMAND_KINDS.has(cmd.kind)) return true;
   return false;

@@ -47,8 +47,9 @@ describe('matchCommand', () => {
     expectCommand('the one from sarah jones', { kind: 'find', sender: 'sarah jones' });
     expectCommand("read Sarah's latest email", { kind: 'find', sender: 'sarah' });
     expectCommand('anything from my mom', { kind: 'gist', sender: 'mom' });
-    expectCommand('did Sarah reply', { kind: 'find', sender: 'sarah' });
-    expectCommand('has Alex emailed me back yet', { kind: 'find', sender: 'alex' });
+    // A yes-or-no question is answered with the newest one's main point.
+    expectCommand('did Sarah reply', { kind: 'gist', sender: 'sarah', newest: true });
+    expectCommand('has Alex emailed me back yet', { kind: 'gist', sender: 'alex', newest: true });
     expectCommand('emails from amazon', { kind: 'find', sender: 'amazon' });
     expectCommand('find the email about the lease', { kind: 'find', about: 'lease' });
     expectCommand('emails from Sarah about dinner', { kind: 'find', sender: 'sarah', about: 'dinner' });
@@ -145,4 +146,24 @@ describe('matchCommand', () => {
     expectCommand('find the receipt from my flight last month', null);
     expectCommand('send an email to the person who wrote about the lease', null);
   });
+
+  it('opens a reply when the person stops right after the lead-in ("Reply saying", "Tell him")', () => {
+    for (const s of ['Reply saying', 'reply to him saying', 'Respond saying', 'write back saying', 'answer them saying',
+      'reply and say', 'Tell him', 'let her know', 'let them know that', 'tell them that']) {
+      expectCommand(s, { kind: 'reply' });
+    }
+  });
+
+  it('keeps a body that follows a pronoun with no joining word', () => {
+    expectCommand('Reply to him I can meet Thursday at four', { kind: 'reply', body: 'i can meet thursday at four' });
+    expectCommand('Answer her saying I can meet Thursday', { kind: 'reply', body: 'i can meet thursday' });
+    // A named person is still a recipient, never a body.
+    expectCommand('Reply to Dana', { kind: 'reply', to: 'dana' });
+    // Words about which email are never taken as the reply's text.
+    for (const s of ['answer her email from yesterday', 'reply to them first thing tomorrow', 'reply to him latest one']) {
+      const cmd = matchCommand(s);
+      expect({ s, body: cmd && 'body' in cmd ? cmd.body : undefined }).toEqual({ s, body: undefined });
+    }
+  });
 });
+

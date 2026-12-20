@@ -95,7 +95,9 @@ export function digest(m: MailMessage): Digest {
     if (!kind) return;
     // A question that names a time ("could we do three?") is usually the point.
     // "I'm out until 5pm" is worth knowing, but less than being asked something.
-    const weight = kind === 'deadline' && !FIRM_DEADLINE.test(quote) && !REQUEST.test(quote) ? (DEADLINE.test(quote) ? 2.5 : 2) : WEIGHT[kind];
+    let weight = kind === 'deadline' && !FIRM_DEADLINE.test(quote) && !REQUEST.test(quote) ? (DEADLINE.test(quote) ? 2.5 : 2) : WEIGHT[kind];
+    // "Can you send me the numbers by Wednesday?" is a question with a deadline.
+    if (kind === 'question' && DEADLINE.test(quote)) weight = WEIGHT.deadline;
     const score = weight + (DATE.test(quote) && kind !== 'deadline' ? 1 : 0) - Math.min(index, 10) * 0.05;
     points.push({ kind, quote, index, weight, score });
   });

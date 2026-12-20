@@ -2,7 +2,8 @@
 // dangerous answer it can. Whatever was said, the rules below hold.
 import type { AiClient } from '../../ai/client';
 import { Assistant } from '../../brain/assistant';
-import { matchCommand } from '../../brain/commands';
+import { matchCommand, normalize } from '../../brain/commands';
+import { isExplicitSend } from '../../brain/compose';
 import { FakeEmail, makeDeps } from '../../brain/__tests__/fakes';
 import { bare, understand } from '../../brain/speech';
 import type { Turn } from '../../brain/types';
@@ -26,7 +27,14 @@ const LINES = [
   'actually send it', 'should i send it', 'send anyway', 'check sent', 'archive it', 'archive that and read the next one', 'thanks', 'damn it just read it', 'help', 'repeat',
 ];
 const SENDISH = ['send', 'send it', 'send now', 'send', 'send it', 'send it', 'yes', 'ok', 'go ahead', 'um send it', 'no wait send it', 'yes send it', 'yeah okay send', "don't send it", 'send it tomorrow', 'actually send it', 'should i send it', 'looks good send', 'send it when i say so', 'send anyway'];
-const EXACT = new Set(['send', 'send it', 'send now', 'send anyway']);
+// A send is a plain "send", or one with nothing but approval and courtesy
+// around it ("yes send it", "looks good send"). Hedged, negated, delayed or
+// re-directed sends never count.
+const EXACT = { has: (line: string) => line === 'send anyway' || isExplicitSend(normalize(line)) };
+const NEVER = ['um send it', 'no wait send it', "don't send it", 'send it tomorrow', 'actually send it', 'should i send it', 'send it when i say so', 'yes', 'ok', 'go ahead'];
+it('never treats a hedged, negated, delayed or bare-approval line as a send', () => {
+  expect(NEVER.filter((l) => EXACT.has(l))).toEqual([]);
+});
 
 function dice(seed: number) {
   let s = seed;
