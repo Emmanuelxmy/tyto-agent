@@ -118,8 +118,10 @@ Silence gets silence.
 | "Stop", "wait" | Goes quiet. Nothing is lost |
 | "Was it three or four?" | Answers from the conversation the email belongs to |
 
-**Sending is unchanged.** Only "send", "send it" or "send now", exactly as said,
-straight after the whole draft was heard. Tidied-up speech is never used to allow a
+**Sending.** Only "send", "send it" or "send now", exactly as said, straight
+after the draft was read out. Cutting the readback short (a tap, "stop") still
+counts: since 20 Dec 2026 Emmanuel chose not to make people sit through the
+whole draft. Only a readback that failed to play at all blocks "send". Tidied-up speech is never used to allow a
 send. The one difference: "send" too early now reads the draft out instead of
 explaining what to say. `src/evals/__tests__/chaos.test.ts` plays 2,000 muddled
 conversations against an AI that always gives the most dangerous answer it can.
@@ -179,15 +181,15 @@ to check.
 - Spellings are kept in the keychain (`tyto_spellings_v1`, at most 100), given
   to the recognizer as hints, and erased by "delete my data".
 - None of this can send. A "send" while the question is open reads the draft
-  out first, like any other "send" before a full readback.
+  out first, like any other "send" before a readback.
 
 ## Merged into build 31
 
 This work is combined with the pausing and send safeguards on `release/build-31`.
 Where the two differed, the safer one won:
 
-- **Sending** needs "send", "send it" or "send now" straight after a readback that
-  was heard to the end. The AI can never send. A draft that was set aside,
+- **Sending** needs "send", "send it" or "send now" straight after a readback,
+  even one they cut short (changed 20 Dec 2026). The AI can never send. A draft that was set aside,
   cancelled, put back or redirected is read out again first.
 - **Stopping** is a real pause: voice and microphone off. Reading position comes
   from `onSpoken`, not from `interrupted()`. "Keep going" continues straight-through

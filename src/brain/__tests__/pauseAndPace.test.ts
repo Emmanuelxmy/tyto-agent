@@ -335,14 +335,14 @@ describe('sending and pausing', () => {
     return r;
   }
 
-  it('a pause after the readback means it must be read again before "send" works', async () => {
+  it('a pause after the readback means it is read again, and "send" works even if they cut it short', async () => {
     const r = await ready();
     r.convo.pause(); await settle();
     await r.tap();
     expect(r.last()).toMatch(/^Here's your draft/);
     await r.tap(); // cut the readback short
     await r.hear('send');
-    expect(r.mail.sent).toHaveLength(0);
+    expect(r.mail.sent).toHaveLength(1);
   });
 
   it('paused while Gmail is accepting: the receipt is the first thing said on return', async () => {

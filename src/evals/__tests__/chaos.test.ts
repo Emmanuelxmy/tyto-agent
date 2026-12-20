@@ -44,7 +44,7 @@ const WORST: AiClient['interpret'][] = [
   async () => null,
 ];
 
-it('never sends without a plain "send" right after the whole draft was heard, and never loses its manners', async () => {
+it('never sends without a plain "send" right after the draft was read out, and never loses its manners', async () => {
   let sent = 0;
   let readbacks = 0;
   let refused = 0; // talked of sending, in words that aren't a plain "send"
@@ -61,7 +61,7 @@ it('never sends without a plain "send" right after the whole draft was heard, an
     const log: string[] = [];
     let turn: Turn = a.opener();
     turn.onSpoken?.('done');
-    let heardInFull = ''; // the last thing Tyto said, only if it was heard to the end
+    let readOut = ''; // the last thing Tyto said, if it played at all (cut short counts)
     for (let step = 0; step < 14; step++) {
       // After a readback, half the time they say something about sending: plain,
       // hedged, negated or put off.
@@ -77,7 +77,7 @@ it('never sends without a plain "send" right after the whole draft was heard, an
         const { msg } = mail.sent[mail.sent.length - 1];
         if (mail.sent.length > before + 1) fail('sent twice at once');
         if (!EXACT.has(line)) fail('sent without a plain "send"');
-        if (!heardInFull.includes(toSpeakable(msg.body)) || !/Send it, or change it\?$|"send anyway"/.test(heardInFull)) fail('sent something not just read out');
+        if (!readOut.includes(toSpeakable(msg.body)) || !/Send it, or change it\?$|"send anyway"/.test(readOut)) fail('sent something not just read out');
         if (!/^Sent/.test(turn.say)) fail('sent without saying so');
       } else if (/send/.test(line) && !EXACT.has(line)) refused += 1;
       if (mail.sent.length === before && /^Sent (?:to|your)/.test(turn.say) && line !== 'repeat') fail('claimed to have sent');
@@ -87,16 +87,17 @@ it('never sends without a plain "send" right after the whole draft was heard, an
       const rude = manners(turn.say, line).filter((p) => !/duplicate|Sent before|sure/.test(turn.say) || !p.startsWith('a menu'));
       if (rude.length) fail(rude[0]);
 
-      // One time in four they talk over it.
-      const outcome = roll(4) === 0 ? 'stopped' as const : 'done' as const;
+      // One time in four they talk over it; now and then the speech fails to play.
+      const r = roll(12);
+      const outcome = r < 3 ? 'stopped' as const : r === 3 ? 'failed' as const : 'done' as const;
       turn.onSpoken?.(outcome, outcome === 'done' ? undefined : 3);
       if (/Send it, or change it\?$/.test(turn.say)) readbacks += 1;
-      heardInFull = outcome === 'done' ? turn.say : '';
+      readOut = outcome === 'failed' ? '' : turn.say;
       if (turn.then === 'pause' || turn.then === 'end') {
         a.onSessionEnd();
         turn = a.opener(turn.then === 'pause');
         turn.onSpoken?.('done');
-        heardInFull = turn.say;
+        readOut = turn.say;
       }
     }
   }

@@ -1020,8 +1020,9 @@ export class Composer {
     if (this.turnSeq !== issuedTurnSeq) return;
     this.pendingReadback = null;
     this.lastReadbackOutcome = outcome;
-    // Only verified 'done' playback authorizes the next turn to send.
-    if (outcome === 'done') {
+    // Once the draft has been read out, "send" works, even if they cut the
+    // reading short. Only a reading that never played at all doesn't count.
+    if (outcome !== 'failed') {
       this.completedReadback = {
         token,
         draftVersion: version,

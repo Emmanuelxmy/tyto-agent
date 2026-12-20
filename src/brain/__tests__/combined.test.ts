@@ -26,7 +26,7 @@ describe('a draft that has been somewhere else must be read out again', () => {
     await go(a, ...draft, ...lines.slice(0, -1));
     const back = await a.handle(lines[lines.length - 1]);
     expect(back.say).toMatch(/Your reply to .*Send it, or change it\?/);
-    back.onSpoken?.('stopped'); // not heard to the end
+    back.onSpoken?.('failed'); // never got read out
     expect((await a.handle('send')).say).not.toMatch(/^Sent/);
     expect(mail.sent).toHaveLength(0);
     expect(await go(a, 'read it back', 'send')).toMatch(/^Sent/);
