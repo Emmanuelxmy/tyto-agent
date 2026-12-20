@@ -1,5 +1,6 @@
 import { AccessibilityInfo, AccessibilityRole, findNodeHandle } from 'react-native';
 import { settleWithin } from '../lib/timeout';
+import { diagnostics } from './diagnostics';
 
 // iOS won't let an app turn VoiceOver off, so Tyto takes turns with it.
 
@@ -13,8 +14,10 @@ const DEFAULT_WAIT_MS = 1200;
 const MIN_ADAPTIVE_MS = 1200;
 const MAX_ADAPTIVE_MS = 4000;
 const POST_ANNOUNCEMENT_GAP_MS = 150;
+const DUPLICATE_ANNOUNCEMENT_MS = 900;
 
 let activeAnnouncement: Promise<void> | null = null;
+let lastAnnounced = { text: '', key: '', at: 0 };
 
 export async function isVoiceOverEnabled(): Promise<boolean> {
   let on = false;
@@ -52,6 +55,7 @@ export async function letVoiceOverFinish(opts: VoiceOverWaitOptions = {}): Promi
   const on = await isVoiceOverEnabled();
   if (!on) return;
 
+  const startedAt = Date.now();
   if (activeAnnouncement) {
     await settleWithin(activeAnnouncement, opts.maxMs ?? MAX_ADAPTIVE_MS);
   }
@@ -82,21 +86,31 @@ export async function letVoiceOverFinish(opts: VoiceOverWaitOptions = {}): Promi
       } catch {}
     }
   });
+  diagnostics.record({ kind: 'voiceover_wait', durationMs: Date.now() - startedAt });
 }
 
 // Wait only if a Tyto-initiated VoiceOver announcement is currently in flight,
-// preventing the microphone from opening over system speech.
+// preventing TTS or the microphone from overlapping with system speech.
 export async function waitForVoiceOverSilence(maxMs = MAX_ADAPTIVE_MS): Promise<void> {
   if (!activeAnnouncement) return;
+  const startedAt = Date.now();
   await settleWithin(activeAnnouncement, maxMs);
+  diagnostics.record({ kind: 'voiceover_wait', durationMs: Date.now() - startedAt });
 }
 
 // Announce text through VoiceOver and track completion via iOS's
-// 'announcementFinished' event (with a safe ceiling so we never hang).
-export async function announceForVoiceOver(text: string): Promise<void> {
+// 'announcementFinished' event (with a safe ceiling and duplicate suppression).
+export async function announceForVoiceOver(text: string, dedupeKey?: string): Promise<void> {
   const clean = text.trim();
   if (!clean) return;
   if (!(await isVoiceOverEnabled())) return;
+
+  const now = Date.now();
+  const key = dedupeKey ?? clean.toLowerCase();
+  if (lastAnnounced.key === key && now - lastAnnounced.at < DUPLICATE_ANNOUNCEMENT_MS) {
+    return;
+  }
+  lastAnnounced = { text: clean, key, at: now };
 
   const ceilingMs = Math.max(1500, Math.min(6000, 600 + clean.split(/\s+/).length * 280));
   const pending = new Promise<void>((resolve) => {
@@ -128,6 +142,11 @@ export async function announceForVoiceOver(text: string): Promise<void> {
   } finally {
     if (activeAnnouncement === pending) activeAnnouncement = null;
   }
+}
+
+export function _resetVoiceOverForTest(): void {
+  activeAnnouncement = null;
+  lastAnnounced = { text: '', key: '', at: 0 };
 }
 
 // Restore VoiceOver focus after returning from Google OAuth consent, Settings,

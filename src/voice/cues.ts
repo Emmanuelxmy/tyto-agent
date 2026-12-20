@@ -1,11 +1,21 @@
 import * as Haptics from 'expo-haptics';
 import { createAudioPlayer, AudioPlayer } from 'expo-audio';
+import { createStore } from '../lib/store';
 import { settleWithin } from '../lib/timeout';
 import { enterPlaybackSession } from './audioSession';
 
-// Non-verbal signals. The chime replaces the spoken "Listening." every turn:
-// a tester without VoiceOver couldn't tell when the mic opened from the
-// haptic alone, but hearing the word each time got old fast.
+// Non-verbal signals. Optional sound and haptics let users distinguish
+// listening, processing, speaking, and paused without verbal chatter.
+export interface CueSettings {
+  sound: boolean;
+  haptics: boolean;
+}
+
+export const cueSettingsStore = createStore<CueSettings>({ sound: true, haptics: true });
+
+export function setCueSettings(patch: Partial<CueSettings>): void {
+  cueSettingsStore.set((s) => ({ ...s, ...patch }));
+}
 
 const SOURCES = {
   listen: require('../../assets/sounds/listen.wav'),
@@ -48,9 +58,14 @@ function scheduleBuildup(fn: () => void, ms: number): void {
   sendTimers.add(timer);
 }
 
+// listen.wav is 180ms; end.wav is 200ms. Waiting 240ms ensures the chime
+// finishes cleanly before AVAudioEngine starts recording (no chime feedback).
+const CHIME_SETTLE_MS = 240;
+
 // The mic opens once this returns, so it always does, chime or no chime. A
 // sound that got stuck is dropped: playing it late would go into the open mic.
 async function chime(name: keyof typeof SOURCES): Promise<void> {
+  if (!cueSettingsStore.get().sound) return;
   const p = player(name);
   if (!p) return;
   let tooLate = false;
@@ -60,27 +75,41 @@ async function chime(name: keyof typeof SOURCES): Promise<void> {
     if (tooLate) return;
     p.volume = 0.9;
     p.play();
-    // Let it finish before the recognizer grabs the audio session, so the
-    // chime is neither cut off nor transcribed.
-    await delay(230);
+    await delay(CHIME_SETTLE_MS);
   };
   await settleWithin(play(), 1500);
   tooLate = true;
 }
 
+function hapticImpact(style: Haptics.ImpactFeedbackStyle): void {
+  if (!cueSettingsStore.get().haptics) return;
+  Haptics.impactAsync(style).catch(() => {});
+}
+
+function hapticNotification(type: Haptics.NotificationFeedbackType): void {
+  if (!cueSettingsStore.get().haptics) return;
+  Haptics.notificationAsync(type).catch(() => {});
+}
+
 export const cues = {
   async listening(): Promise<void> {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    hapticImpact(Haptics.ImpactFeedbackStyle.Light);
     await chime('listen');
   },
+  // Used when the user just interrupted playback by tapping: haptic-only with
+  // zero chime delay so the microphone opens immediately and first words are kept.
+  interruptListen(): void {
+    hapticImpact(Haptics.ImpactFeedbackStyle.Light);
+  },
   thinking(): void {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft).catch(() => {});
+    hapticImpact(Haptics.ImpactFeedbackStyle.Soft);
   },
   async ended(): Promise<void> {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    hapticImpact(Haptics.ImpactFeedbackStyle.Medium);
     await chime('end');
   },
   tap(): void {
+    if (!cueSettingsStore.get().haptics) return;
     Haptics.selectionAsync().catch(() => {});
   },
   // Stop any queued buildup beats (fast acceptance, failure, backgrounding).
@@ -91,36 +120,36 @@ export const cues = {
   // A crisp Heavy release followed by iOS's unmistakable Success notification.
   success(): void {
     clearSendBuildup();
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+    hapticImpact(Haptics.ImpactFeedbackStyle.Heavy);
     setTimeout(() => {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      hapticNotification(Haptics.NotificationFeedbackType.Success);
     }, 95);
   },
   // A send was handed to Gmail: a rising 4-step tactile crescendo
   // (Soft -> Light -> Medium -> Rigid) that builds tension until Gmail answers.
   sendBegin(): void {
     clearSendBuildup();
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft).catch(() => {});
+    hapticImpact(Haptics.ImpactFeedbackStyle.Soft);
     scheduleBuildup(() => {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      hapticImpact(Haptics.ImpactFeedbackStyle.Light);
     }, 105);
     scheduleBuildup(() => {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      hapticImpact(Haptics.ImpactFeedbackStyle.Medium);
     }, 210);
     scheduleBuildup(() => {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+      hapticImpact(Haptics.ImpactFeedbackStyle.Rigid);
     }, 315);
   },
   // Still waiting on Gmail after the buildup reaches its peak. Never repeated.
   sendPulse(): void {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+    hapticImpact(Haptics.ImpactFeedbackStyle.Heavy);
   },
   // Not sent, or can't tell. Distinct halt signature; the words say which.
   attention(): void {
     clearSendBuildup();
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+    hapticNotification(Haptics.NotificationFeedbackType.Warning);
     setTimeout(() => {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      hapticImpact(Haptics.ImpactFeedbackStyle.Medium);
     }, 150);
   },
 };

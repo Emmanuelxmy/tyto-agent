@@ -131,7 +131,7 @@ function cleanName(raw: string): string | undefined {
 // Understood at any point, even while dictating an email, so "pause" can never
 // end up as the message.
 export function isPauseRequest(text: string): boolean {
-  return /^(?:(?:please|tyto|ok|okay|hey) )*pause(?: (?:please|tyto|listening|reading|it|that|for (?:a|one) (?:moment|minute|second|bit)))*$/.test(normalize(text));
+  return /^(?:(?:please|tyto|ok|okay|hey) )*(?:pause(?: (?:please|tyto|listening|reading|it|that|for (?:a|one) (?:moment|minute|second|bit)))*|stop listening)$/.test(normalize(text));
 }
 
 type Rule = [RegExp, (m: RegExpMatchArray) => Command | null];
@@ -214,6 +214,11 @@ const rules: Rule[] = [
     const to = cleanName(m[1]);
     if (!to) return null;
     return m[2] ? { kind: 'reply', to, body: m[2] } : { kind: 'reply', to };
+  }],
+  // Direct inline reply without "saying": "Reply, four works ... actually make that four fifteen"
+  [/^(?:reply|respond|write back)\s+(?!to\b|back\b|all\b|please\b|reply\b|respond\b|thanks\b|thank you\b|tyto\b|now\b)(.+)$/, (m) => {
+    const body = m[1].trim();
+    return body.split(/\s+/).length >= 2 ? { kind: 'reply', body } : null;
   }],
 
   // ── composing ──

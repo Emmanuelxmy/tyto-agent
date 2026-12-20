@@ -454,7 +454,8 @@ export class Assistant {
   // Someone thinking is not someone who needs prompting. The end chime says the
   // microphone is off; a tap picks up exactly here.
   onSilence(_count: number): Turn {
-    return { say: '', then: 'pause' };
+    this.composer.invalidateReview();
+    return { say: '', then: 'pause', quiet: true };
   }
 
   // What the AI needs to know to make sense of a follow-up. Deliberately
@@ -496,6 +497,10 @@ export class Assistant {
   };
 
   async handle(text: string, meta?: InputMeta): Promise<Turn> {
+    if (meta?.signal?.aborted) return { say: '', quiet: true };
+    if (this.sendInFlight) {
+      return { say: "I'm still sending your email. Please wait a moment." };
+    }
     if (this.nonStop) this.heldStream = true;
     this.nonStop = false;
     // Keeps the place, and any question Tyto was asking.
@@ -503,6 +508,7 @@ export class Assistant {
     this.turnCount += 1;
     this.justMissed = false;
     const turn = await this.guard(() => this.route(text, meta));
+    if (meta?.signal?.aborted) return { say: '', quiet: true };
     if (!this.justMissed) this.misses = 0;
     this.keepDraft();
     return turn;
@@ -535,7 +541,8 @@ export class Assistant {
   }
 
   private pauseTurn(): Turn {
-    return { say: '', then: 'pause' };
+    this.composer.invalidateReview();
+    return { say: '', then: 'pause', quiet: true };
   }
 
   private async guard(work: () => Promise<Turn>): Promise<Turn> {
@@ -1418,6 +1425,11 @@ export class Assistant {
 
   private async other(): Promise<Turn> {
     const current = this.open?.id;
+    if (current && this.rivals.some((m) => m.id === current)) {
+      const rivalOthers = this.rivals.filter((m) => m.id !== current);
+      if (rivalOthers.length === 1) return this.openMessage(rivalOthers[0], this.list.findIndex((r) => r.id === rivalOthers[0].id));
+      if (rivalOthers.length > 1) return this.askWhich(rivalOthers, (m) => this.openMessage(m, this.list.findIndex((r) => r.id === m.id)));
+    }
     const others = this.mentioned.filter((id) => id !== current);
     const id = current && others.length === 1 ? others[0] : undefined;
     const back = !id && current ? this.visited[this.visited.length - 1] : undefined;

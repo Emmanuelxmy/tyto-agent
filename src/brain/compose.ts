@@ -563,6 +563,7 @@ export class Composer {
   }
 
   async handle(text: string, meta?: InputMeta): Promise<ComposeOutcome> {
+    if (meta?.signal?.aborted) return { turn: { say: '', quiet: true } };
     if (this.step === 'sending') {
       return { turn: { say: "I'm still sending your email. Please wait a moment." } };
     }
@@ -921,6 +922,7 @@ export class Composer {
     this.lastReadbackOutcome = 'pending';
     return {
       say: `${prefix}${this.readback()}`,
+      allowVoiceBargeIn: false,
       onSpoken: (outcome: SpeakOutcome) => {
         this.recordReadbackOutcome(token, version, snapshot, issuedTurnSeq, outcome);
       },

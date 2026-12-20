@@ -7,19 +7,72 @@ export const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 export interface VoiceSettings {
   speed: number;
   voiceId?: string;
+  // Optional user-selected speech recognition locale (e.g. 'en-CA', 'en-GB', 'en-US').
+  recognitionLocale?: string;
 }
 
 export const voiceStore = createStore<VoiceSettings>({ speed: 1 });
 export const useVoiceSettings = () => useStore(voiceStore);
 
 let voices: Speech.Voice[] = [];
+let supportedRecognitionLocales: string[] | null = null;
+
+// Sanitize Intl locale (strips Unicode extensions like "-u-hc-h12" and converts
+// underscores to hyphens) so SFSpeechRecognizer's exact-match locale resolver
+// never rejects a valid English variant with "language-not-supported".
+export function sanitizeLocaleTag(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/_/g, '-').split('-u-')[0];
+  const m = cleaned.match(/^([a-z]{2})(?:-([A-Z]{2}|[a-z]{2}))?/i);
+  if (!m) return null;
+  const lang = m[1].toLowerCase();
+  const region = m[2] ? m[2].toUpperCase() : '';
+  return region ? `${lang}-${region}` : lang;
+}
 
 export function deviceLocale(): string {
   try {
-    const locale = Intl.DateTimeFormat().resolvedOptions().locale;
-    if (/^en[-_]/i.test(locale)) return locale.replace('_', '-');
+    const raw = Intl.DateTimeFormat().resolvedOptions().locale;
+    const clean = sanitizeLocaleTag(raw);
+    if (clean && /^en(?:-|$)/i.test(clean)) return clean.includes('-') ? clean : 'en-US';
   } catch {}
   return 'en-US';
+}
+
+export function recognitionLocale(): string {
+  const preferred = sanitizeLocaleTag(voiceStore.get().recognitionLocale);
+  if (preferred) return preferred;
+  const base = deviceLocale();
+  if (supportedRecognitionLocales?.length) {
+    const exact = supportedRecognitionLocales.find((l) => l.toLowerCase() === base.toLowerCase());
+    if (exact) return exact;
+    const prefix = base.split('-')[0].toLowerCase();
+    const fallback = supportedRecognitionLocales.find((l) => l.toLowerCase() === `${prefix}-us`)
+      ?? supportedRecognitionLocales.find((l) => l.toLowerCase().startsWith(`${prefix}-`));
+    if (fallback) return fallback;
+  }
+  return base;
+}
+
+export function setRecognitionLocale(locale: string | undefined): void {
+  const clean = sanitizeLocaleTag(locale);
+  voiceStore.set((s) => ({ ...s, recognitionLocale: clean ?? undefined }));
+}
+
+export async function refreshSupportedRecognitionLocales(nativeMod?: { getSupportedLocales?: (opts: any) => Promise<{ locales?: string[]; installedLocales?: string[] }> }): Promise<string[]> {
+  try {
+    const res = await nativeMod?.getSupportedLocales?.({});
+    const list = res?.installedLocales?.length ? res.installedLocales : res?.locales;
+    if (Array.isArray(list) && list.length) {
+      supportedRecognitionLocales = list.map((l) => l.replace(/_/g, '-'));
+      return supportedRecognitionLocales;
+    }
+  } catch {}
+  return supportedRecognitionLocales ?? [];
+}
+
+export function _resetRecognitionLocalesForTest(): void {
+  supportedRecognitionLocales = null;
 }
 
 // Best voices first: premium, then enhanced, then the rest; the device's own

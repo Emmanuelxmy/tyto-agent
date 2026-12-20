@@ -1,4 +1,4 @@
-import type { ListenMode } from '../voice/listener';
+import type { EndpointReason, ListenMode } from '../voice/listener';
 import type { SpeakOutcome } from '../voice/speaker';
 
 export interface InputMeta {
@@ -7,6 +7,18 @@ export interface InputMeta {
   startedAt?: number;
   heardAt?: number;
   stale?: boolean;
+  // Engine–policy contract fields (docs/CONVERSATION_CONTRACT.md).
+  turnId?: number;
+  epoch?: number;
+  signal?: AbortSignal;
+  source?: 'voice' | 'tap' | 'control' | 'magicTap';
+  mode?: ListenMode;
+  endpointReason?: EndpointReason;
+  interruptedSpeech?: boolean;
+  bargeInMs?: number;
+  spokenWords?: number;
+  echoFiltered?: boolean;
+  voiceOverRunning?: boolean;
 }
 
 // One thing Tyto says, and what happens after it.
@@ -16,11 +28,21 @@ export interface Turn {
   // 'pause' closes it but keeps the place; 'advance' goes on to the next email
   // without opening the mic, only while the user has asked for that.
   then?: 'listen' | 'end' | 'pause' | 'advance';
-  // How to listen next: short command, or a dictated message.
+  // How to listen next: short command, decision, or a dictated message.
   listen?: ListenMode;
   // Side effect to run once the line has been spoken (sign out, wipe data).
   after?: () => void | Promise<void>;
   // Reports actual TTS playback completion for turns that gate sensitive actions.
   // `words` is how many words of `say` were spoken, when known.
   onSpoken?: (outcome: SpeakOutcome, words?: number) => void;
+  // Speak nothing (at most one subtle end cue when transitioning to paused).
+  quiet?: boolean;
+  // Outside dictation, 'none' goes quiet immediately after speaking; 'brief'
+  // (or default) opens one bounded listening window, then pauses silently.
+  followUp?: 'listen' | 'brief' | 'none';
+  // Whether echo-guarded hands-free voice barge-in may run during this turn.
+  // Explicitly false for send-confirmation readbacks and sensitive prompts.
+  allowVoiceBargeIn?: boolean;
+  // Optional deduplication key for accessibility announcements.
+  dedupeKey?: string;
 }

@@ -22,9 +22,12 @@ export interface ScreenInput {
   heard: string; // what the user last said
 }
 
+export type StatusLabel = 'Ready' | 'Listening' | 'Processing' | 'Speaking' | 'Paused';
+
 export interface ScreenModel {
   tone: Tone;
   outcome: Outcome;
+  status: StatusLabel;
   heading: string;
   detail?: string;   // one short line under the heading
   caption?: string;  // the current spoken sentence, or what was heard
@@ -104,6 +107,13 @@ function draftHeading(task: TaskView): { heading: string; detail?: string } | nu
   }
 }
 
+function statusLabelOf(input: ScreenInput, sending: boolean): StatusLabel {
+  if (sending || input.phase === 'thinking') return 'Processing';
+  if (input.phase === 'listening') return 'Listening';
+  if (input.phase === 'speaking') return 'Speaking';
+  return input.paused ? 'Paused' : 'Ready';
+}
+
 export function screenModel(input: ScreenInput): ScreenModel {
   const { phase, task, send, now, line, heard } = input;
   const outcome = outcomeOf(send, task);
@@ -112,7 +122,7 @@ export function screenModel(input: ScreenInput): ScreenModel {
   const dust: ScreenModel['dust'] = sending ? 'thinking' : phase;
   const speaking = phase === 'speaking' && !!line;
   const caption = speaking ? line : phase === 'thinking' && heard ? quote(heard) : undefined;
-  const base = { ...lower, dust, outcome, options: false, tone: 'paper' as Tone };
+  const base = { ...lower, dust, outcome, status: statusLabelOf(input, sending), options: false, tone: 'paper' as Tone };
 
   if (outcome === 'pending') {
     const slow = now - send!.pendingSince >= STILL_SENDING_MS;

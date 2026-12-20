@@ -104,7 +104,7 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
     narrated.current = !line;
     if (!line) return;
     let cancelled = false;
-    letVoiceOverFinish({ spokenLabel: `${CONTINUE_LABEL}. ${CONTINUE_HINT}` }).then(async () => {
+    letVoiceOverFinish({ spokenLabel: `${CONTINUE_LABEL}. ${CONTINUE_HINT}`, waitForAnnouncement: true }).then(async () => {
       if (cancelled || AppState.currentState !== 'active') return;
       const outcome = await speaker.speak(line);
       if (!cancelled && AppState.currentState === 'active') narrated.current = true;
