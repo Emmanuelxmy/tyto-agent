@@ -44,6 +44,8 @@ const REQUEST = new RegExp([
   /^(?:(?:and|then|also|so|just)[\s,]+)?(?:bring|call|ring|send|reply|respond|confirm|return|complete|fill|pick up|register|review|sign|upload|contact|email|check|tell|ask) (?:me|us|your|the|it|this|that|them|in|out|back|to|any|a|an|by|before|page)\b|\bhave a (?:look|read|think)\b/,
 ].map((r) => r.source).join('|'), 'i');
 const CHANGE = /\b(?:instead of|rescheduled?|postponed?|cancell?ed|called off|delayed|moved (?:to|our|your|the)|pushed (?:back|to|out)|brought forward|has changed|have changed|running late|no longer|(?:isn't|is not|aren't|are not|not) (?:running|happening|going ahead|available)|(?:is|are) (?:off|closed) (?:today|tonight|tomorrow|this|next|on|until|because)|can't make it|cannot make it|won't be able to)\b/i;
+// News that must not be buried under a lesser detail, nor put in other words.
+export const GRAVE = /\b(?:died|passed away|has died|is dying|funeral|cancer|tumou?r|miscarriage|hospice|heart attack|had a stroke|intensive care)\b/i;
 // Something that will happen at a time: "The plumber will be there on Wednesday."
 const EVENT = /\b(?:will|starts?|begins?|is (?:on|at|booked|set)|are (?:on|booked))\b/i;
 const OWN_PLANS = /\b(?:i|we)(?:'ll| will)\b/i;
@@ -83,6 +85,10 @@ export function digest(m: MailMessage): Digest {
     if (quote.length > 400 || NEGATED.test(quote) || BOILERPLATE.test(quote)) return;
     const question = quote.endsWith('?') && !SMALL_TALK.test(quote);
     let kind: PointKind | null = null;
+    if (!bulk && GRAVE.test(quote)) {
+      points.push({ kind: 'change', quote, index, weight: 6, score: 6 - index * 0.05 });
+      return;
+    }
     if (bulk) {
       // Automated mail asks rhetorical questions and says "sale ends Friday".
       // Only a plain due date counts.
@@ -120,6 +126,13 @@ export function dateSentences(d: Digest): string[] {
   const deadlines = dated.filter((s) => DEADLINE.test(s));
   const exact = dated.filter((s) => !DEADLINE.test(s) && DATE.test(s.replace(/\b(?:this|next) (?:week|month)\b/gi, '')));
   return deadlines.length || exact.length ? [...deadlines, ...exact] : dated;
+}
+
+// "Some have heard it's cancelled. It is not." One without the other misleads.
+const TAKES_IT_BACK = /^(?:(?:it|that|this|they|he|she|these|those)(?:'s| is| are| was| were|) ?(?:not|n't)\b|(?:it|that|this) (?:isn't|wasn't)|(?:they|these|those) (?:aren't|weren't)|not (?:true|so|any ?more)|but\b|however\b|except\b|unless\b|only\b|if not\b)/i;
+export function withDenial(d: Digest, index: number): string | null {
+  const next = d.sentences[index + 1];
+  return next && TAKES_IT_BACK.test(next) ? `${d.sentences[index]} ${next}` : null;
 }
 
 // A quote and the sentence either side of it, for "what did they mean?".

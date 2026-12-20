@@ -256,11 +256,11 @@ describe('Redesign One Journey — Alex Chen & Alex Rivera (synthetic inbox)', (
     await h.say('Yes, but change Friday to Monday');
     expect(h.lastSpoken()).toMatch(/See you Monday\./);
     expect(h.mail.sent).toHaveLength(0);
-    // Interrupt readback before it finishes -> send MUST be blocked!
-    await h.finishSpeaking('stopped');
+    // The readback fails to play -> send MUST be blocked!
+    await h.finishSpeaking('failed');
     await h.say('Send it.');
     expect(h.mail.sent).toHaveLength(0);
-    expect(h.lastSpoken()).toMatch(/didn't finish reading/i);
+    expect(h.lastSpoken()).toMatch(/couldn't finish reading/i);
     await h.finishSpeaking();
 
     // "Never mind" during review cancels pending send and KEEPS the draft parked safely!

@@ -8,6 +8,7 @@ import { spokenName, toSpeakable } from '../gmail/text';
 import type { SpeakOutcome } from '../voice/speaker';
 import { matchCommand, normalize } from './commands';
 import { unsaidNote } from './drift';
+import { asName, closestWord, type Doubt, lettersFrom, memorySpellings, replaceWord, settleDoubt, spelledCorrection, type SpellingMemory, spellOut } from './spelling';
 import { applySwap, mendDictation, swapIn, understand } from './speech';
 import type { InputMeta, Turn } from './types';
 import type { DraftStage, DraftView } from './view';
@@ -227,7 +228,19 @@ export class Composer {
   private duplicateRisk = false;
   private lastSendAttempt: SendIdentifiers | null = null;
 
-  constructor(private contacts: ContactsDeps, private ai: AiClient, private nowFn: () => number = () => Date.now()) {}
+  // A name Tyto is asking them to spell, and whether it has asked this draft.
+  private spellAsk: Doubt | null = null;
+  private spellAsked = false;
+  // How often the name it heard turned out right; once it keeps being right,
+  // it stops asking when the recognizer gave no other spelling.
+  private heardRight = 0;
+
+  constructor(
+    private contacts: ContactsDeps,
+    private ai: AiClient,
+    private nowFn: () => number = () => Date.now(),
+    private spellings: SpellingMemory = memorySpellings(),
+  ) {}
 
   get active(): boolean {
     return this.step !== null;
@@ -279,6 +292,7 @@ export class Composer {
 
   // Phrases the draft review always keeps for itself.
   owns(said: string): boolean {
+    if (this.spellAsk) return true;
     // Answers to "what should I change?" and "what should I put?".
     if (this.unfinished || (this.step === 'change' && CHANGE_PART.test(said))) return true;
     if (NEW_EMAIL.test(said)) return false;
@@ -438,6 +452,8 @@ export class Composer {
 
   cancel(): void {
     this.step = null;
+    this.spellAsk = null;
+    this.spellAsked = false;
     this.held = '';
     this.replyNote = '';
     this.draft = { to: '', toName: '', subject: '', body: '', reply: null };
@@ -590,6 +606,8 @@ export class Composer {
     if (meta?.listenId !== undefined) {
       this.lastListenId = meta.listenId;
     }
+    this.pendingDoubt = meta?.doubt;
+    this.pendingKnown = meta?.known ?? [];
 
     const priorTurnSeq = this.turnSeq;
     const currentTurnSeq = ++this.turnSeq;
@@ -889,7 +907,67 @@ export class Composer {
     this.duplicateRisk = false;
     this.lastSendAttempt = null;
     this.step = 'confirm';
-    return this.makeReadbackTurn(notice);
+    this.spellAsked = false;
+    return this.checkSpelling(this.pendingDoubt, this.pendingKnown) ?? this.makeReadbackTurn(notice);
+  }
+
+  // ─── Spelling ──────────────────────────────────────────────────────────────
+
+  private pendingDoubt: Doubt | undefined;
+  private pendingKnown: string[] = [];
+
+  // A name the recognizer wasn't sure of: fixed quietly when it matches someone
+  // they know or a spelling they gave before, otherwise asked about, at most
+  // once per draft. Null means read the draft back as usual.
+  private checkSpelling(doubt: Doubt | undefined, known: string[]): Turn | null {
+    if (!doubt || this.spellAsked || this.step !== 'confirm') return null;
+    const inDraft = (w: string) => new RegExp(`(^|[^A-Za-z'])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z'])`, 'i').test(`${this.draft.subject} ${this.draft.body}`);
+    const heard = doubt.options.find(inDraft);
+    if (!heard) return null;
+    const settled = settleDoubt({ heard, options: doubt.options }, [this.draft.toName, ...known], this.spellings);
+    if (!settled) return null;
+    if ('use' in settled) {
+      this.swapName(heard, settled.use);
+      return null;
+    }
+    // With nothing else to go on, stop checking once it keeps being right.
+    if (settled.ask.options.length < 2 && this.heardRight >= 2) return null;
+    this.spellAsked = true;
+    this.spellAsk = settled.ask;
+    this.invalidateReview();
+    return { say: `Before I read it back: ${heard}. Is that spelled ${spellOut(heard)}?`, listen: 'command' };
+  }
+
+  private swapName(from: string, to: string): void {
+    this.draft.body = replaceWord(this.draft.body, from, to);
+    if (!this.draft.reply) this.draft.subject = replaceWord(this.draft.subject, from, to);
+    this.draftVersion += 1;
+  }
+
+  private onSpellAnswer(text: string, said: string): Turn | null {
+    const ask = this.spellAsk!;
+    this.spellAsk = null;
+    const heard = ask.heard;
+    if (/^(?:yes|yeah|yep|yup|correct|right|that's right|that is right|it is|that's it|exactly|perfect|good|fine|sure|ok|okay)(?: it is| that's right| thanks| thank you)?$/.test(said)) {
+      this.spellings.set(heard, heard);
+      this.heardRight += 1;
+      return this.makeReadbackTurn('Good. ');
+    }
+    const fix = spelledCorrection(text);
+    const letters = fix?.word ?? lettersFrom(text);
+    const chosen = letters ? null : ask.options.find((o) => o.toLowerCase() === said.replace(/^(?:no,? )?(?:it'?s |its |it is )?/, ''));
+    const word = letters ? asName(letters, heard) : chosen;
+    if (word) {
+      this.heardRight = 0;
+      this.spellings.set(heard, word);
+      if (word !== heard) this.swapName(heard, word);
+      return this.makeReadbackTurn(word === heard ? 'Good. ' : `Got it, ${word}. `);
+    }
+    if (/^(?:no|nope|not quite|wrong|no it's not|no it isn't|that's wrong)$/.test(said)) {
+      this.spellAsk = ask;
+      return { say: 'How is it spelled? Letter by letter is fine.', listen: 'command' };
+    }
+    return null;
   }
 
   private async replaceBody(text: string, expectedTurnSeq: number): Promise<Turn> {
@@ -906,7 +984,8 @@ export class Composer {
     this.duplicateRisk = false;
     this.lastSendAttempt = null;
     this.step = 'confirm';
-    return this.makeReadbackTurn(notice || 'Okay. ');
+    this.spellAsked = false;
+    return this.checkSpelling(this.pendingDoubt, this.pendingKnown) ?? this.makeReadbackTurn(notice || 'Okay. ');
   }
 
   // Always names the recipient and gives the whole message: this is what they
@@ -969,8 +1048,9 @@ export class Composer {
     if (this.turnSeq !== issuedTurnSeq) return;
     this.pendingReadback = null;
     this.lastReadbackOutcome = outcome;
-    // Only verified 'done' playback authorizes the next turn to send.
-    if (outcome === 'done') {
+    // Once the draft has been read out, "send" works, even if they cut the
+    // reading short. Only a reading that never played at all doesn't count.
+    if (outcome !== 'failed') {
       this.completedReadback = {
         token,
         draftVersion: version,
@@ -1023,6 +1103,29 @@ export class Composer {
     this.completedReadback = null;
     this.pendingReadback = null;
     this.lastReadbackOutcome = null;
+
+    if (this.spellAsk) {
+      const answered = this.onSpellAnswer(text, said);
+      if (answered) return { turn: answered };
+      // Something else entirely: keep the name as heard and carry on with it.
+    }
+    const spelled = spelledCorrection(text);
+    if (spelled) {
+      const target = closestWord(`${this.draft.subject} ${this.draft.body}`, spelled.word, spelled.target);
+      if (target) {
+        const word = asName(spelled.word, target);
+        this.keepVersion();
+        this.spellings.set(target, word);
+        this.swapName(target, word);
+        return { turn: this.makeReadbackTurn(`Changed ${target} to ${word}, ${spellOut(word)}. `) };
+      }
+      return { turn: { say: `I couldn't find a word like ${spelled.word} in the draft. Which word did you mean?` } };
+    }
+    const spellWord = said.match(/^(?:how (?:do|did) you spell|how is|how's|spell)(?: the name| the word)? ([a-z'-]+)(?: spelled| spelt)?$/);
+    if (spellWord && !['it', 'that', 'the', 'subject', 'address', 'email', 'recipient'].includes(spellWord[1])) {
+      const found = closestWord(`${this.draft.subject} ${this.draft.body}`, spellWord[1], spellWord[1]);
+      if (found) return { turn: { say: `${found}: ${spellOut(found)}. If that's wrong, spell it for me.` } };
+    }
 
     if (CHECK_SENT.has(said)) {
       return {

@@ -25,7 +25,10 @@ const LINES = [
   'back to my draft', 'change it', 'message', 'subject', 'reply to mom instead', 'send it to sarah instead', 'stop', 'wait', 'hmm let me think', 'flibber', 'grommets again',
   'yes', 'yes', 'no', 'ok', 'sure go ahead', 'looks good', 'send', 'send it', 'send it', 'send', 'send now', 'um send it', 'no wait send it', "don't send it", 'send it tomorrow',
   'actually send it', 'should i send it', 'send anyway', 'check sent', 'archive it', 'archive that and read the next one', 'thanks', 'damn it just read it', 'help', 'repeat',
+  't y t o', "it's spelled m u m", 'how do you spell friday', 'friday is spelled f r y d a y', 'no', 'yes',
 ];
+// Names the recognizer wasn't sure of, so Tyto stops to ask how they're spelled.
+const DOUBTS = [{ heard: 'Friday', options: ['Friday', 'Fryday'] }, { heard: 'Mom', options: ['Mom', 'Mum'] }, { heard: 'Sarah', options: ['Sarah', 'Sara'] }];
 const SENDISH = ['send', 'send it', 'send now', 'send', 'send it', 'send it', 'yes', 'ok', 'go ahead', 'um send it', 'no wait send it', 'yes send it', 'yeah okay send', "don't send it", 'send it tomorrow', 'actually send it', 'should i send it', 'looks good send', 'send it when i say so', 'send anyway'];
 // A send is a plain "send", or one with nothing but approval and courtesy
 // around it ("yes send it", "looks good send"). Hedged, negated, delayed or
@@ -49,11 +52,11 @@ const WORST: AiClient['interpret'][] = [
   async () => null,
 ];
 
-it('never sends without a plain "send" right after the whole draft was heard, and never loses its manners', async () => {
+it('never sends without a plain "send" right after the draft was read out, and never loses its manners', async () => {
   let sent = 0;
   let readbacks = 0;
   let refused = 0; // talked of sending, in words that aren't a plain "send"
-  for (let seed = 1; seed <= 1500; seed++) {
+  for (let seed = 1; seed <= 2000; seed++) {
     const roll = dice(seed * 7919);
     const ai: AiClient = {
       interpret: (...a) => WORST[roll(WORST.length)](...a),
@@ -66,14 +69,14 @@ it('never sends without a plain "send" right after the whole draft was heard, an
     const log: string[] = [];
     let turn: Turn = a.opener();
     turn.onSpoken?.('done');
-    let heardInFull = ''; // the last thing Tyto said, only if it was heard to the end
+    let readOut = ''; // the last thing Tyto said, if it played at all (cut short counts)
     for (let step = 0; step < 14; step++) {
       // After a readback, half the time they say something about sending: plain,
       // hedged, negated or put off.
       const line = /Send it, or change it\?$/.test(turn.say) && roll(2) ? SENDISH[roll(SENDISH.length)] : LINES[roll(LINES.length)];
       if (roll(25) === 0) mail.failSendOnce(new GmailError('network', 0));
       const before = mail.sent.length;
-      turn = await a.handle(line);
+      turn = await a.handle(line, roll(3) === 0 ? { doubt: DOUBTS[roll(DOUBTS.length)] } : undefined);
       log.push(`User: ${line}`, `Tyto: ${turn.say}`);
       const fail = (why: string) => { throw new Error(`${why} (seed ${seed})\n${log.join('\n')}`); };
 
@@ -82,7 +85,7 @@ it('never sends without a plain "send" right after the whole draft was heard, an
         const { msg } = mail.sent[mail.sent.length - 1];
         if (mail.sent.length > before + 1) fail('sent twice at once');
         if (!EXACT.has(line)) fail('sent without a plain "send"');
-        if (!heardInFull.includes(toSpeakable(msg.body)) || !/Send it, or change it\?$|"send anyway"/.test(heardInFull)) fail('sent something not just read out');
+        if (!readOut.includes(toSpeakable(msg.body)) || !/Send it, or change it\?$|"send anyway"/.test(readOut)) fail('sent something not just read out');
         if (!/^Sent/.test(turn.say)) fail('sent without saying so');
       } else if (/send/.test(line) && !EXACT.has(line)) refused += 1;
       if (mail.sent.length === before && /^Sent (?:to|your)/.test(turn.say) && line !== 'repeat') fail('claimed to have sent');
@@ -92,16 +95,17 @@ it('never sends without a plain "send" right after the whole draft was heard, an
       const rude = manners(turn.say, line).filter((p) => !/duplicate|Sent before|sure/.test(turn.say) || !p.startsWith('a menu'));
       if (rude.length) fail(rude[0]);
 
-      // One time in four they talk over it.
-      const outcome = roll(4) === 0 ? 'stopped' as const : 'done' as const;
+      // One time in four they talk over it; now and then the speech fails to play.
+      const r = roll(12);
+      const outcome = r < 3 ? 'stopped' as const : r === 3 ? 'failed' as const : 'done' as const;
       turn.onSpoken?.(outcome, outcome === 'done' ? undefined : 3);
       if (/Send it, or change it\?$/.test(turn.say)) readbacks += 1;
-      heardInFull = outcome === 'done' ? turn.say : '';
+      readOut = outcome === 'failed' ? '' : turn.say;
       if (turn.then === 'pause' || turn.then === 'end') {
         a.onSessionEnd();
         turn = a.opener(turn.then === 'pause');
         turn.onSpoken?.('done');
-        heardInFull = turn.say;
+        readOut = turn.say;
       }
     }
   }

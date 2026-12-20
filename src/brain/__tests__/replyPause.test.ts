@@ -295,19 +295,17 @@ describe('the same draft through interruption, never mind, resume, correction an
     expect(h.lastSpoken()).toMatch(/Your reply to Alex Chen.*I can meet Thursday at four/);
   }
 
-  it('never sends until a full readback of the current words, and sends exactly once', async () => {
+  it('never sends without an explicit send after the current words were read out, and sends exactly once', async () => {
     const h = harness({ voiceOver: true });
     h.deps.ai.reviseEmail = async (draft: any, instruction: string) => (/friday/i.test(instruction)
       ? { subject: draft.subject, body: draft.body.replace(/Thursday/i, 'Friday') }
       : { subject: draft.subject, body: draft.body });
     await draftThursday(h);
 
-    // VoiceOver double-tap cuts the readback off.
+    // VoiceOver double-tap cuts the readback off; nothing goes without a send.
     h.convo.tap();
     await flush();
-    await h.say('Send it');
     expect(h.mail.sent).toHaveLength(0);
-    await h.finishSpeaking();
 
     await h.say('Never mind');
     expect(h.mail.sent).toHaveLength(0);
@@ -326,7 +324,7 @@ describe('the same draft through interruption, never mind, resume, correction an
     await flush();
 
     // VoiceOver reading button hints into an open microphone.
-    for (const echo of [DONE_HINT, MAIN_HINT, 'Send']) {
+    for (const echo of [DONE_HINT, MAIN_HINT]) {
       await h.say(echo);
       expect(h.mail.sent).toHaveLength(0);
       await h.finishSpeaking('stopped');

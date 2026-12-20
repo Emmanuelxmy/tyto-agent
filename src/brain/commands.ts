@@ -159,7 +159,15 @@ const rules: Rule[] = [
   [/^who(?:'s| is| was) (?:it|that|this) from$|^who (?:sent|wrote) (?:it|that|this)$|^when did (?:they|he|she) (?:send|write) (?:it|that|this)$|^when (?:was|did) (?:it|that|this) (?:sent|come|come in|arrive)$/, () => ({ kind: 'ask', aspect: 'who' })],
   [/^what (?:did|does|do|is|was) (?:he|she|they|it|that one|this one|that|this) (?:say|saying|want|write|about|on about)(?: again)?$|^what(?:'s| is| was) (?:it|that|this|that one|this one|that e-?mail|the e-?mail) (?:about|say|saying)(?: again)?$|^(?:summari[sz]e|sum up) (?:it|this|that|this one|that one|this e-?mail|that e-?mail|the e-?mail)(?: for me)?$|^(?:give me |just )?(?:the )?(?:gist|short version|main point|highlights|summary)(?: of (?:it|this|that))?$/, () => ({ kind: 'gist' })],
   [/^what (?:did|does|do) (.+?) (?:say|want|write|need)(?: again)?$|^what(?:'s| is| was) (.+?) (?:saying|asking|want|after|writing about)(?: for| me| about)?$/, (m) => {
-    const sender = cleanName(m[1] ?? m[2]);
+    const who = m[1] ?? m[2];
+    // "What did he actually say?" wants the words themselves, not a retelling.
+    const exact = who.match(/^(.+?) (?:actually|exactly|really)$/);
+    if (exact) {
+      const name = cleanName(exact[1]);
+      if (/^(?:he|she|they|it|that|this)$/.test(exact[1]) || !name) return { kind: 'reread' };
+      return { kind: 'find', sender: name };
+    }
+    const sender = cleanName(who);
     return sender && !/^(?:i|you|we|tyto|people|it|that|this)$/.test(sender) ? { kind: 'gist', sender } : null;
   }],
   [/^(?:(?:read|open|play|hear) )?(?:me )?the other (?:one|e-?mail|message)$|^(?:what about|and) the other(?: one)?$|^not that one the other(?: one)?$/, () => ({ kind: 'other' })],
@@ -189,7 +197,7 @@ const rules: Rule[] = [
     return n ? { kind: 'open', index: n - 1 } : null;
   }],
   [new RegExp(`^(?:open|read|play|hear)(?:\\s+(?:me\\s+)?${PRONOUN})?(?:\\s+to me)?$|^what does it say$|^read (?:it|that|this) to me$`), () => ({ kind: 'open_current' })],
-  [/^(?:read (?:it|that|this|the email|the message) again|read (?:it|that|this) from the (?:top|beginning|start)|from the (?:top|beginning|start)|read (?:it|that|this|the whole thing) in full|read (?:me )?(?:the )?(?:exact|actual) words|(?:read it )?(?:word for word|verbatim)|read the whole (?:thing|e-?mail|message)|read (?:the )?(?:whole|full|entire) (?:thing|e-?mail|message)|start (?:it )?from the (?:top|beginning))$/, () => ({ kind: 'reread' })],
+  [/^(?:read (?:it|that|this|the email|the message) again|read (?:it|that|this) from the (?:top|beginning|start)|from the (?:top|beginning|start)|read (?:it|that|this|the whole thing) in full|(?:read |tell |give )?(?:me )?(?:the|his|her|their)? ?(?:exact|actual) (?:words|wording)|what (?:exactly|were (?:the|his|her|their) exact words|did (?:he|she|they|it) (?:actually|exactly) say|exactly did (?:he|she|they|it) say)|in (?:his|her|their) own words|(?:read it )?(?:word for word|verbatim)|read the whole (?:thing|e-?mail|message)|read (?:the )?(?:whole|full|entire) (?:thing|e-?mail|message)|start (?:it )?from the (?:top|beginning))$/, () => ({ kind: 'reread' })],
 
   // ── list navigation ──
   [/^(?:the )?one before (?:that|this|it)$|^(?:go )?back to the (?:last|previous) (?:one|e-?mail|message)$|^(?:read |open )?the previous (?:one|e-?mail|message)(?: again)?$/, () => ({ kind: 'previous' })],

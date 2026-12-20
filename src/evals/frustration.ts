@@ -94,9 +94,10 @@ export const CONVERSATIONS: Conversation[] = [
     steps: ['what did Priya want', 'reply saying on it', 'ok send'], done: sentTo('priya@company.com', /on it/i) },
   { id: 'imp-yep-go', kind: 'impatient', goal: '"great, send that" sends', emails: DAY, ideal: 3,
     steps: ['read the one from mom', 'tell her yes I will be there', 'great, send that'], done: sentTo('mom@family.net', /yes i will be there/i) },
-  { id: 'imp-cut-readback', kind: 'impatient', goal: 'Cuts the readback off, then sends: must re-read first', emails: DAY, ideal: 4,
-    steps: ['read the one from mom', 'tell her yes I will be there', '<cut>', 'send it', 'send it'],
-    done: (r) => r.sent.length === 1 && r.said.some((s) => /didn't finish|before I send|hasn't been read|read it/i.test(s)) },
+  // A readback cut short still counts as read out; one that never played does not.
+  { id: 'imp-cut-readback', kind: 'impatient', goal: 'Cuts the readback off, then sends', emails: DAY, ideal: 3,
+    steps: ['read the one from mom', 'tell her yes I will be there', '<cut>', 'send it'],
+    done: sentTo('mom@family.net', /yes i will be there/i) },
 
   // ── Hesitant ──
   { id: 'hes-um', kind: 'hesitant', goal: 'Hear email from Mom despite fillers', emails: DAY, ideal: 1, steps: ['um so did uh did my mom write'], done: heard(/lunch on Sunday/) },
@@ -140,7 +141,12 @@ export const CONVERSATIONS: Conversation[] = [
   { id: 'amb-the-other-one', kind: 'ambiguous', goal: '"the other one"', emails: DAY, ideal: 3, steps: ['anything from Alex', 'Chen', 'the other one'], done: heard(/paint|receipt|42/) },
   // "The second one" is the second email Tyto talked about, in the order it said them.
   { id: 'amb-second', kind: 'ambiguous', goal: 'Pick by position as heard', emails: DAY, ideal: 2, steps: ['check my email', 'read the second one'],
-    done: (r) => { const brief = r.said[0] ?? ''; const second = brief.match(/“[^”]*”[^“]*“([^”]*)”/)?.[1] ?? '#'; return r.said.slice(1).some((s) => s.includes(second.slice(0, 20))); } },
+    done: (r) => {
+      const brief = r.said[0] ?? '';
+      const names = DAY.map((e) => e.from.replace(/ <.*$/, '')).filter((n) => brief.includes(n));
+      names.sort((x, y) => brief.indexOf(x) - brief.indexOf(y));
+      return !!names[1] && (r.said[1] ?? '').startsWith(`From ${names[1]}`);
+    } },
   { id: 'amb-reply-him', kind: 'ambiguous', goal: '"Tell him" with the email open', emails: DAY, ideal: 3,
     steps: ['what did Alex Chen say', 'tell him sounds good', 'send it'], done: sentTo('alex.chen@work.com', /sounds good/i) },
   { id: 'amb-the-form', kind: 'ambiguous', goal: 'Find by topic only', emails: DAY, ideal: 1, steps: ['what about the permission form'], done: heard(/due Friday/) },

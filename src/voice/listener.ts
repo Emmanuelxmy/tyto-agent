@@ -23,6 +23,7 @@ import {
 } from './hypotheses';
 import { recognitionLocale, refreshSupportedRecognitionLocales } from './settings';
 import { speechDiagnostics } from './speechDiagnostics';
+import { findDoubt, type Doubt } from '../brain/spelling';
 import { buildContextualStrings, type ListenContext, taskHintFor } from './vocabulary';
 
 // Native module; absent in Expo Go and in Jest. Required lazily so the
@@ -61,6 +62,8 @@ export type ListenResult =
       interruptedSpeech?: boolean;
       bargeInMs?: number;
       restartCount?: number;
+      // A name in dictation the recognizer wasn't sure how to spell.
+      doubt?: Doubt;
     }
   | { kind: 'silence' }
   // `interrupted`: iOS took the microphone (a call, Siri). `text` is what was
@@ -795,6 +798,7 @@ export class Listener {
         })
       : null;
 
+    const doubt = said && s.mode === 'dictation' ? findDoubt(resolved.alternatives.length ? resolved.alternatives : [{ transcript: said, confidence: resolved.confidence }]) : null;
     this.settle(
       said
         ? {
@@ -812,6 +816,7 @@ export class Listener {
             ...(s.echoFiltered ? { echoFiltered: true } : {}),
             ...(s.interruptedSpeech ? { interruptedSpeech: true, bargeInMs: s.bargeInMs } : {}),
             ...(s.restartCount ? { restartCount: s.restartCount } : {}),
+            ...(doubt ? { doubt } : {}),
           }
         : { kind: 'silence' },
     );

@@ -118,14 +118,32 @@ Silence gets silence.
 | "Stop", "wait" | Goes quiet. Nothing is lost |
 | "Was it three or four?" | Answers from the conversation the email belongs to |
 
-**Sending is unchanged.** Only "send", "send it" or "send now", exactly as said,
-straight after the whole draft was heard. Tidied-up speech is never used to allow a
+**Sending.** Only "send", "send it" or "send now", exactly as said, straight
+after the draft was read out. Cutting the readback short (a tap, "stop") still
+counts: since 20 Dec 2026 Emmanuel chose not to make people sit through the
+whole draft. Only a readback that failed to play at all blocks "send". Tidied-up speech is never used to allow a
 send. The one difference: "send" too early now reads the draft out instead of
-explaining what to say. `src/evals/__tests__/chaos.test.ts` plays 1,500 muddled
+explaining what to say. `src/evals/__tests__/chaos.test.ts` plays 2,000 muddled
 conversations against an AI that always gives the most dangerous answer it can.
 
 **Checks.** `npx jest src/evals` needs no network. `npm run eval -- --live` in `server/`
 puts 78 sentences through the real model; `-- --claude` uses a Claude Code sign-in.
+
+### Telling people what an email says
+
+"Alex is asking if you can make Friday at four instead." `src/brain/reported.ts` turns
+the key sentence into reported speech by grammar alone, on the phone, on every iPhone.
+Every word of substance is the sender's, so a "not" or a time can't go missing; a test
+checks that on every sentence of 60 made-up emails. Tyto quotes instead when a sentence
+can't be turned cleanly, when "we" might include the listener, for news of a death or
+serious illness, and for anything aimed at an AI. "Read the exact words" or "what did he
+actually say" always reads the email itself.
+
+No email content goes to Anthropic or any other cloud service. This adds no processing
+outside the phone.
+
+**Apple's on-device model was tried and turned down** (December 2026, macOS 26.5, same
+framework as iOS 26). See `docs/research/on-device-summaries/`.
 
 ### For Antigravity
 
@@ -134,25 +152,44 @@ Needed from that side:
 
 - `onSilence`, "wait" and "stop" now return `{ say: '', then: 'pause' }`. The end chime
   is the only cue, so it must always play, and never over a call.
-- Dictation ends after 2.4 seconds of quiet. The brief's three-second thinking pause
-  will cut people off until that changes.
+- Done: dictation now waits 5.2 seconds or more (`src/voice/endpointing.ts`).
 - A `{ say: '' }` turn that keeps listening ("lovely, thanks") just chimes again.
 
 ### Not done
 
-- **Summaries in Tyto's own words.** "Alex moved Friday to four" needs something to read
-  the email. Tyto quotes the key line instead. Paraphrasing means either sending email
-  to Claude, which breaks the privacy promise made to users and Google, or a model on
-  the phone.
 - Servers without version 3 still work: the app steps back to version 2 once.
+
+## Spelling names
+
+Speech recognition guesses at names ("Tito" or "Typo" for "Tyto"), and nobody
+using Tyto can see the draft to catch it. `src/brain/spelling.ts` decides when
+to check.
+
+- The listener passes on a name only when the recognizer itself was unsure:
+  its own alternatives spell the name differently, or it scored the name low.
+  Ordinary words ("there" or "their") are left to the drafting.
+- The name is fixed without asking when it matches someone they know (the
+  recipient, people in their mail) or a spelling they gave before.
+- Otherwise Tyto asks once, before the readback: "Before I read it back: Tito.
+  Is that spelled T, I, T, O?" They can answer "yes", spell it letter by letter
+  ("T Y T O", "tango yankee…", "double t"), or say anything else to carry on.
+- At most one question per draft. A spelling they give is never asked about
+  again. After two names in a row turn out right, it stops asking about names
+  that had no other spelling on offer.
+- At any time during review: "how do you spell Ashlee" spells it back, and
+  "it's spelled A S H L E Y" or "Ashlee is spelled …" fixes it in the draft.
+- Spellings are kept in the keychain (`tyto_spellings_v1`, at most 100), given
+  to the recognizer as hints, and erased by "delete my data".
+- None of this can send. A "send" while the question is open reads the draft
+  out first, like any other "send" before a readback.
 
 ## Merged into build 31
 
 This work is combined with the pausing and send safeguards on `release/build-31`.
 Where the two differed, the safer one won:
 
-- **Sending** needs "send", "send it" or "send now" straight after a readback that
-  was heard to the end. The AI can never send. A draft that was set aside,
+- **Sending** needs "send", "send it" or "send now" straight after a readback,
+  even one they cut short (changed 20 Dec 2026). The AI can never send. A draft that was set aside,
   cancelled, put back or redirected is read out again first.
 - **Stopping** is a real pause: voice and microphone off. Reading position comes
   from `onSpoken`, not from `interrupted()`. "Keep going" continues straight-through

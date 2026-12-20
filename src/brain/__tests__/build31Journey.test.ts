@@ -274,9 +274,9 @@ describe('Build 31 journey (synthetic inbox)', () => {
     expect(j.screen().heading).toBe('Sent');
   });
 
-  it('interrupted review: zero requests', async () => {
+  it('readback that failed to play: zero requests', async () => {
     let interrupt = false;
-    const j = journey({ speak: (text) => (interrupt && /Send it, or change it/.test(text) ? 'stopped' : 'done') });
+    const j = journey({ speak: (text) => (interrupt && /Send it, or change it/.test(text) ? 'failed' : 'done') });
     convoToDraft: {
       j.convo.start();
       await j.say('check my email');

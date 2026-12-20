@@ -132,7 +132,25 @@ describe('send safety: explicit local authorization & unreliable AI', () => {
 });
 
 describe('send safety: readback completion & invalidation', () => {
-  it('blocks sending before readback finishes, after interrupted readback, and after failed TTS', async () => {
+  it.each(['stopped', 'cancelled', 'interrupted', 'timeout', 'uncertain'] as const)('a readback cut short (%s) still lets "send" through', async (outcome) => {
+    const { deps, mail } = makeDeps({ people: { sarah: [SARAH] }, ai: alwaysSendAi() });
+    const a = new Assistant(deps);
+    await a.handle('email sarah');
+    (await a.handle('hello there')).onSpoken?.(outcome);
+    expect((await a.handle('send')).say).toBe('Sent to Sarah Jones.');
+    expect(mail.sent).toHaveLength(1);
+  });
+
+  it.each(['yes', 'ok', 'send it later', "don't send it"])('a cut-short readback still needs a plain "send", not "%s"', async (said) => {
+    const { deps, mail } = makeDeps({ people: { sarah: [SARAH] }, ai: alwaysSendAi() });
+    const a = new Assistant(deps);
+    await a.handle('email sarah');
+    (await a.handle('hello there')).onSpoken?.('stopped');
+    await a.handle(said);
+    expect(mail.sent).toHaveLength(0);
+  });
+
+  it('blocks sending before the readback is spoken, and after TTS failed to play it', async () => {
     const { deps, mail } = makeDeps({ people: { sarah: [SARAH] }, ai: alwaysSendAi() });
     const a = new Assistant(deps);
 
@@ -148,25 +166,11 @@ describe('send safety: readback completion & invalidation', () => {
     expect((await a.handle('send')).say).toMatch(/hasn't gone|read it back first/i);
     expect(mail.sent).toHaveLength(0);
 
-    // Interrupted readback ('stopped'): must block.
-    const rb2 = await a.handle('read it back');
-    rb2.onSpoken?.('stopped');
-    expect((await a.handle('send now')).say).toMatch(/didn't finish reading/i);
-    expect(mail.sent).toHaveLength(0);
-
     // Failed TTS ('failed'): must block.
     const rb3 = await a.handle('read it back');
     rb3.onSpoken?.('failed');
     expect((await a.handle('send it')).say).toMatch(/couldn't finish reading/i);
     expect(mail.sent).toHaveLength(0);
-
-    // Uncertain / timeout / cancelled playback outcomes MUST ALL block sending.
-    for (const outcome of ['uncertain', 'timeout', 'cancelled'] as const) {
-      const rb = await a.handle('read it back');
-      rb.onSpoken?.(outcome);
-      expect((await a.handle('send')).say).toMatch(/hasn't gone/i);
-      expect(mail.sent).toHaveLength(0);
-    }
 
     // Complete readback: now explicit send succeeds.
     const rb4 = await a.handle('read it back');
@@ -175,7 +179,7 @@ describe('send safety: readback completion & invalidation', () => {
     expect(mail.sent).toHaveLength(1);
   });
 
-  it('invalidates prior approval when a second readback is interrupted in Conversation', async () => {
+  it('sends when they cut a readback short with a tap and then say send', async () => {
     const { deps, mail } = makeDeps({ people: { sarah: [SARAH] }, ai: alwaysSendAi() });
     const assistant = new Assistant(deps);
     const script: ListenResult[] = [
@@ -226,9 +230,9 @@ describe('send safety: readback completion & invalidation', () => {
     convo.tap();
     for (let i = 0; i < 12; i++) await flush();
 
-    expect(mail.sent).toHaveLength(0);
-    expect(spoken.some((s) => /didn't finish reading/i.test(s))).toBe(true);
-    expect(spoken.some((s) => /^Sent\b/.test(s))).toBe(false);
+    // Cutting the readback short is their choice: "send" after it still works.
+    expect(mail.sent).toHaveLength(1);
+    expect(spoken.some((s) => /^Sent\b/.test(s))).toBe(true);
   });
 
   it('invalidates approval when the recipient changes, subject/body is edited, or draft is revised', async () => {
@@ -245,35 +249,35 @@ describe('send safety: readback completion & invalidation', () => {
     const rb1 = await a.handle('lunch is at noon');
     rb1.onSpoken?.('done');
 
-    // 2. Switch recipient -> interrupt new readback -> "send" must fail!
+    // 2. Switch recipient -> "send" before the new readback must fail!
     const switched = await a.handle('no the other emmanuel');
     expect(switched.say).toContain('Emmanuel Tremblay');
-    switched.onSpoken?.('stopped');
-    expect((await a.handle('send')).say).toMatch(/didn't finish reading/i);
+    // Not read out yet: the earlier approval doesn't carry over.
+    expect((await a.handle('send')).say).toMatch(/haven't finished reading/i);
     expect(mail.sent).toHaveLength(0);
 
-    // 3. Edit via AI revision -> interrupt new readback -> "send" must fail!
+    // 3. Edit via AI revision -> "send" before the new readback must fail!
     const revised = await a.handle('make it shorter');
     expect(revised.say).toContain('[make it shorter]');
-    revised.onSpoken?.('stopped');
-    expect((await a.handle('send')).say).toMatch(/didn't finish reading/i);
+    // Not read out yet: the earlier approval doesn't carry over.
+    expect((await a.handle('send')).say).toMatch(/haven't finished reading/i);
     expect(mail.sent).toHaveLength(0);
 
-    // 4. Replace subject -> interrupt new readback -> "send" must fail!
+    // 4. Replace subject -> "send" before the new readback must fail!
     await a.handle('change it');
     await a.handle('subject');
     const subjRb = await a.handle('Noon lunch');
     expect(subjRb.say).toContain('Subject: Noon lunch.');
-    subjRb.onSpoken?.('stopped');
-    expect((await a.handle('send')).say).toMatch(/didn't finish reading/i);
+    // Not read out yet: the earlier approval doesn't carry over.
+    expect((await a.handle('send')).say).toMatch(/haven't finished reading/i);
     expect(mail.sent).toHaveLength(0);
 
-    // 5. Replace body -> interrupt new readback -> "send" must fail!
+    // 5. Replace body -> "send" before the new readback must fail!
     await a.handle('change it');
     await a.handle('message');
     const bodyRb = await a.handle('See you at noon sharp');
-    bodyRb.onSpoken?.('stopped');
-    expect((await a.handle('send')).say).toMatch(/didn't finish reading/i);
+    // Not read out yet: the earlier approval doesn't carry over.
+    expect((await a.handle('send')).say).toMatch(/haven't finished reading/i);
     expect(mail.sent).toHaveLength(0);
 
     // 6. Change recipient explicitly via voice -> complete readback -> now send goes to Alex!
