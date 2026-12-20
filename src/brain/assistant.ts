@@ -472,9 +472,19 @@ export class Assistant {
 
   // Someone thinking is not someone who needs prompting. The end chime says the
   // microphone is off; a tap picks up exactly here.
-  onSilence(_count: number): Turn {
+  onSilence(count: number): Turn {
+    if (count === 1) {
+      // Give the user room to think instead of silently dropping out.
+      return this.remember({
+        say: this.vary(
+          "Take your time, I'm still here.",
+          "No rush, I'm listening whenever you're ready.",
+        ),
+        listen: this.composer.view()?.stage === 'dictating' ? 'dictation' : 'decision',
+      });
+    }
     this.composer.invalidateReview();
-    return { say: '', then: 'pause', quiet: true };
+    return this.remember({ say: "I'll pause here for now.", then: 'pause' });
   }
 
   // What the AI needs to know to make sense of a follow-up. Deliberately

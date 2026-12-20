@@ -67,8 +67,8 @@ export const SCENARIOS: Scenario[] = [
     steps: [{ say: 'the email from ken' }, { say: "what's new" }, { say: 'reply', hears: ['Lincoln School or David Kim?'], not: ['Ken'] }] },
 
   // ── Pacing ──
-  { id: 'waits-after-each', area: 'pacing', why: 'Tyto never moves on by itself', emails: INBOX,
-    steps: [{ say: 'list my email' }, { say: 'number four' }, { silence: 1, hears: [/^$/], ends: true }, { reopen: true, hears: ["You're on Mom's email"] }] },
+  { id: 'waits-after-each', area: 'pacing', why: 'Tyto reassures on first silence, pauses on second, and never moves on by itself', emails: INBOX,
+    steps: [{ say: 'list my email' }, { say: 'number four' }, { silence: 1, hears: [/Take your time|No rush/] }, { silence: 2, hears: [/pause/i], ends: true }, { reopen: true, hears: ["You're on Mom's email"] }] },
   { id: 'a-minute-to-think', area: 'pacing', why: 'Stop, think, come back to the same email', emails: INBOX,
     steps: [{ say: 'the email from ken' }, { say: 'give me a minute', ends: true }, { reopen: true, hears: ["You're on Ken Wu's email, Chess club."] }, { say: 'reply', hears: ['Replying to Ken Wu'] }] },
   { id: 'straight-through', area: 'pacing', why: 'Continuous reading when asked for, with no questions in between', emails: INBOX,

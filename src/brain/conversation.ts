@@ -623,17 +623,22 @@ export class Conversation {
             paused = true;
             break;
           }
-          // During dictation, silence expiration preserves any partial draft and
-          // goes quiet with one end cue — never discards, sends, or nags.
+          // During dictation, preserve any partial words right away, or pause
+          // after the user has already been given extra thinking time.
           if (nextMode === 'dictation') {
             const partial = this.deps.listener.partial?.() ?? '';
-            if (partial) this.deps.brain.onPartial?.(partial);
-            endedNaturally = true;
-            paused = true;
-            break;
+            if (partial || silences >= 1) {
+              if (partial) this.deps.brain.onPartial?.(partial);
+              endedNaturally = true;
+              paused = true;
+              break;
+            }
           }
           silences += 1;
           turn = this.deps.brain.onSilence(silences);
+          if (nextMode === 'dictation' && !turn.listen && turn.then !== 'pause' && turn.then !== 'end') {
+            turn = { ...turn, listen: 'dictation' };
+          }
           continue;
         }
         if (result.kind === 'cancelled') {

@@ -87,12 +87,18 @@ describe('waiting after each email', () => {
     expect(r.modes).toEqual(['command', 'decision', 'decision']);
   });
 
-  it('silence never moves on and never nags: it goes quiet and keeps the place', async () => {
+  it('silence gently reassures while thinking, never moves on, and pauses cleanly after a second silence', async () => {
     const r = rig();
     await r.open(); await r.finish();
-    const { length } = r.spoken;
     await r.result({ kind: 'silence' });
-    expect(r.spoken).toHaveLength(length);
+    expect(r.last()).toMatch(/Take your time|No rush/);
+    await r.finish();
+    expect(r.micOpen()).toBe(true);
+    expect(r.a.view().from).toBe('Sarah Jones');
+
+    await r.result({ kind: 'silence' });
+    expect(r.last()).toMatch(/pause/i);
+    await r.finish();
     expect(r.convo.state.get()).toMatchObject({ phase: 'idle', paused: true });
     await r.tap();
     expect(r.last()).toBe("You're on Sarah Jones's email, Coffee Thursday?.");
