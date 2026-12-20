@@ -7,7 +7,7 @@ import { markOnboarded } from '../lib/onboarding';
 import { cues } from '../voice/cues';
 import { listener } from '../voice/listener';
 import { speaker } from '../voice/speaker';
-import { focusForVoiceOver, letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
+import { focusForVoiceOver, isVoiceOverEnabled, letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
 import Dust, { Tap } from './Dust';
 import { insetsFor, planHorizon } from './layout';
 import { colors, space, type } from './theme';
@@ -28,21 +28,22 @@ interface StepCopy {
   title: string;
   subtitle: string;
   disclosure?: string;
-  say: string;
+  say: (gesture: 'Tap' | 'Double-tap') => string;
   action: string;
   hintAction: string;
 }
 
 const GOOGLE_DISCLOSURE = 'Google verification is pending. Review permissions and decide freely.';
 
-// Concise, direct copy for each step. The Google step always keeps the pending
-// verification disclosure and lets users review permissions and decide freely.
+// Concise, direct copy for each step. Speaks clearly prior to each system prompt
+// (microphone & speech recognition, Google sign-in, and the listening chime),
+// while preserving the pending verification disclosure and free user choice.
 const SCRIPT: Record<Step, StepCopy> = {
   welcome: {
     stepNumber: 1,
     title: "Hi, I'm Tyto.",
     subtitle: 'Your inbox, by voice.',
-    say: "Hi, I'm Tyto. I can read and reply to your emails by voice. Let's get started.",
+    say: (g) => `Hi, I'm Tyto. I can read and reply to your emails by voice. ${g} to get started.`,
     action: 'Get started',
     hintAction: 'to get started',
   },
@@ -50,14 +51,14 @@ const SCRIPT: Record<Step, StepCopy> = {
     stepNumber: 2,
     title: "Let's hear you.",
     subtitle: 'Microphone and speech recognition.',
-    say: "I'll need your microphone and speech recognition to understand you.",
+    say: (g) => `I need to hear you. Please allow microphone and speech recognition when your iPhone asks. ${g} to continue.`,
     action: 'Continue',
     hintAction: 'to continue',
   },
   mic_denied: {
     title: 'Microphone is off.',
     subtitle: 'Turn on Microphone and Speech Recognition for Tyto in Settings.',
-    say: 'Microphone or speech recognition is off. Open Settings to turn both on for Tyto, then come back.',
+    say: (g) => `I can't hear you yet. Microphone or speech recognition is off. ${g} to open Settings, turn both on for Tyto, then come back.`,
     action: 'Open Settings',
     hintAction: 'to open Settings',
   },
@@ -66,28 +67,28 @@ const SCRIPT: Record<Step, StepCopy> = {
     title: 'Connect your Gmail.',
     subtitle: 'You control your email.',
     disclosure: GOOGLE_DISCLOSURE,
-    say: `Connect your Gmail so I can read and send emails when you ask. ${GOOGLE_DISCLOSURE}`,
+    say: (g) => `Now let's connect your Gmail so I can read and send emails when you ask. ${GOOGLE_DISCLOSURE} ${g} to connect Gmail.`,
     action: 'Connect Gmail',
     hintAction: 'to connect Gmail',
   },
   signing_in: {
     title: 'Signing in.',
     subtitle: 'Finish in the Google window.',
-    say: '',
+    say: () => '',
     action: 'One moment',
     hintAction: '',
   },
   google_retry: {
     title: 'Sign-in didn’t finish.',
     subtitle: 'Nothing was connected.',
-    say: "Sign-in didn't finish, so nothing was connected. Try again whenever you're ready.",
+    say: (g) => `Sign-in didn't finish, so nothing was connected. ${g} to try again.`,
     action: 'Try again',
     hintAction: 'to try again',
   },
   google_permission: {
     title: 'Gmail access is off.',
     subtitle: 'Tyto can’t read or send without it.',
-    say: "You signed in, but Gmail access wasn't granted. Try again to review permissions and decide freely.",
+    say: (g) => `You signed in, but Gmail access wasn't granted. ${g} to try again and review the permissions.`,
     action: 'Try again',
     hintAction: 'to try again',
   },
@@ -95,15 +96,15 @@ const SCRIPT: Record<Step, StepCopy> = {
     stepNumber: 4,
     title: "You're ready.",
     subtitle: 'Try saying “Check my email.”',
-    say: "You're all set. After the chime, try saying check my email.",
+    say: () => "You're all set. After the chime, try saying check my email.",
     action: '',
     hintAction: '',
   },
 };
 
 const RECONNECT_SUBTITLE = "You're signed out of Gmail.";
-const RECONNECT_SAY =
-  `You're signed out of Gmail. Connect your Gmail so I can read and send emails when you ask. ${GOOGLE_DISCLOSURE}`;
+const reconnectSay = (g: 'Tap' | 'Double-tap') =>
+  `You're signed out of Gmail. Connect your Gmail so I can read and send emails when you ask. ${GOOGLE_DISCLOSURE} ${g} to connect Gmail.`;
 
 // 'unknown' (before the first iOS AppState event on cold launch) is on screen.
 const isOnScreen = () => AppState.currentState !== 'inactive' && AppState.currentState !== 'background';
@@ -164,16 +165,22 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
   // the concise step/action label first so the two voices never collide.
   useEffect(() => {
     focusForVoiceOver(buttonRef);
-    const line = step === 'google' && reconnect ? RECONNECT_SAY : SCRIPT[step].say;
-    narrated.current = !line;
-    if (!line) return;
+    const hasSpeech = step !== 'signing_in';
+    narrated.current = !hasSpeech;
+    if (!hasSpeech) return;
     let cancelled = false;
     const a11y = accessibilityFor(step, reconnect);
     const spokenLabel = [a11y.label, a11y.hint].filter(Boolean).join(' ');
 
     (async () => {
-      await letVoiceOverFinish({ spokenLabel, waitForAnnouncement: true });
+      const voOn = await isVoiceOverEnabled();
       if (cancelled || !isOnScreen()) return;
+      if (voOn) {
+        await letVoiceOverFinish({ spokenLabel, waitForAnnouncement: true });
+        if (cancelled || !isOnScreen()) return;
+      }
+      const gesture = voOn ? 'Double-tap' : 'Tap';
+      const line = step === 'google' && reconnect ? reconnectSay(gesture) : SCRIPT[step].say(gesture);
       speaking.current = true;
       let outcome = 'failed';
       try {

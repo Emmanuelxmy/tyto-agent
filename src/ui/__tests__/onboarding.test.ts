@@ -45,6 +45,7 @@ jest.mock('../../voice/speaker', () => ({
 jest.mock('../../voice/voiceover', () => ({
   STARTS_AUDIO: 'button',
   focusForVoiceOver: jest.fn(),
+  isVoiceOverEnabled: async () => mockState.reader,
   letVoiceOverFinish: (opts?: any) => mockLetVoFinish(opts),
 }));
 
@@ -98,17 +99,17 @@ afterEach(() => {
 it('speaks immediately on cold launch even when AppState starts as unknown', async () => {
   go('unknown');
   await mount();
-  expect(mockSaid).toEqual(["Hi, I'm Tyto. I can read and reply to your emails by voice. Let's get started."]);
+  expect(mockSaid).toEqual(["Hi, I'm Tyto. I can read and reply to your emails by voice. Tap to get started."]);
 });
 
 it('walks through the concise 4-step flow and auto-transitions after ready narration without another tap', async () => {
   await mount();
   expect(words()).toBe("Hi, I'm Tyto. | Your inbox, by voice. | Get started | Tap anywhere");
-  expect(mockSaid[0]).toBe("Hi, I'm Tyto. I can read and reply to your emails by voice. Let's get started.");
+  expect(mockSaid[0]).toBe("Hi, I'm Tyto. I can read and reply to your emails by voice. Tap to get started.");
 
   await tap();
   expect(words()).toBe("Let's hear you. | Microphone and speech recognition. | Continue | Tap anywhere");
-  expect(mockSaid[1]).toBe("I'll need your microphone and speech recognition to understand you.");
+  expect(mockSaid[1]).toBe('I need to hear you. Please allow microphone and speech recognition when your iPhone asks. Tap to continue.');
 
   await tap();
   expect(words()).toContain('Connect your Gmail.');
@@ -117,7 +118,7 @@ it('walks through the concise 4-step flow and auto-transitions after ready narra
   expect(words()).toContain('Connect Gmail');
   expect(words()).toContain('Tap anywhere');
   expect(mockSaid[2]).toBe(
-    'Connect your Gmail so I can read and send emails when you ask. Google verification is pending. Review permissions and decide freely.',
+    "Now let's connect your Gmail so I can read and send emails when you ask. Google verification is pending. Review permissions and decide freely. Tap to connect Gmail.",
   );
 
   await tap();
@@ -152,17 +153,17 @@ it('communicates step and action to VoiceOver, waits for VoiceOver before speaki
   expect(pressable().props.accessibilityLabel).toBe("Step 1 of 4. Hi, I'm Tyto. Get started.");
   expect(pressable().props.accessibilityHint).toBe('Double-tap anywhere to get started.');
   expect(mockLetVoFinish).toHaveBeenCalledTimes(1);
-  expect(mockSaid[0]).toBe("Hi, I'm Tyto. I can read and reply to your emails by voice. Let's get started.");
+  expect(mockSaid[0]).toBe("Hi, I'm Tyto. I can read and reply to your emails by voice. Double-tap to get started.");
 
   await tap();
   expect(pressable().props.accessibilityLabel).toBe("Step 2 of 4. Let's hear you. Continue.");
   expect(pressable().props.accessibilityHint).toBe('Double-tap anywhere to continue.');
-  expect(mockSaid[1]).toBe("I'll need your microphone and speech recognition to understand you.");
+  expect(mockSaid[1]).toBe('I need to hear you. Please allow microphone and speech recognition when your iPhone asks. Double-tap to continue.');
 
   await tap();
   expect(pressable().props.accessibilityLabel).toBe('Step 3 of 4. Connect your Gmail. Connect Gmail.');
   expect(pressable().props.accessibilityHint).toBe('Double-tap anywhere to connect Gmail.');
-  expect(mockSaid[2]).toContain('Google verification is pending. Review permissions and decide freely.');
+  expect(mockSaid[2]).toContain('Google verification is pending. Review permissions and decide freely. Double-tap to connect Gmail.');
 
   await tap();
   expect(pressable().props.accessibilityLabel).toBe("Step 4 of 4. You're ready.");
