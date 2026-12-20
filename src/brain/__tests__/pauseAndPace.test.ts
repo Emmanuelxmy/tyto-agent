@@ -87,15 +87,14 @@ describe('waiting after each email', () => {
     expect(r.modes).toEqual(['command', 'decision', 'decision']);
   });
 
-  it('silence never moves on: it says where you are, then pauses there', async () => {
+  it('silence never moves on: it goes quiet without nagging and keeps the place', async () => {
     const r = rig();
     await r.open(); await r.finish();
+    const spokenBefore = r.spoken.length;
     await r.result({ kind: 'silence' });
-    expect(r.last()).toMatch(/^Take your time\. You're on the email from Sarah Jones/);
-    await r.finish();
-    await r.result({ kind: 'silence' });
-    expect(r.last()).toMatch(/keep your place/);
-    await r.finish();
+    // No nagging speech on silence; one quiet end cue and paused with place kept.
+    expect(r.spoken).toHaveLength(spokenBefore);
+    expect(r.chimes).toEqual(['end']);
     expect(r.convo.state.get()).toMatchObject({ phase: 'idle', paused: true });
     expect(r.spoken.some((s) => /Alex/.test(s) && /^From/.test(s))).toBe(false);
     await r.tap();
@@ -232,12 +231,13 @@ describe('pausing', () => {
     expect(r.last()).toMatch(/^From Alex/);
   });
 
-  it.each(['pause', 'Pause.', 'hold on', 'stop', 'stop listening', 'just a minute'])('"%s" pauses by voice', async (said) => {
+  it.each(['pause', 'Pause.', 'hold on', 'stop', 'stop listening', 'just a minute'])('"%s" pauses quietly by voice', async (said) => {
     const r = rig();
     await r.open(); await r.finish();
+    const spokenBefore = r.spoken.length;
     await r.hear(said);
-    expect(r.last()).toMatch(/^Paused\./);
-    await r.finish();
+    // Remains quiet when paused by voice (no repeated spoken instructions).
+    expect(r.spoken).toHaveLength(spokenBefore);
     expect(r.convo.state.get()).toMatchObject({ phase: 'idle', paused: true });
     expect(r.micOpen()).toBe(false);
   });
@@ -320,12 +320,14 @@ describe('calls and other interruptions', () => {
     expect(r.mail.sent).toHaveLength(0);
   });
 
-  it('"pause" while dictating pauses instead of becoming the message', async () => {
+  it('"pause" while dictating pauses quietly instead of becoming the message', async () => {
     const r = rig();
     await r.open(); await r.finish();
     await r.hear('reply'); await r.finish();
+    const spokenBefore = r.spoken.length;
     await r.hear('pause');
-    expect(r.last()).toMatch(/^Paused\./);
+    expect(r.spoken).toHaveLength(spokenBefore);
+    expect(r.convo.state.get()).toMatchObject({ phase: 'idle', paused: true });
     expect(r.a.view().draft).toMatchObject({ stage: 'dictating', body: '' });
   });
 });

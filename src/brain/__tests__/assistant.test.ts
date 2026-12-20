@@ -327,7 +327,7 @@ describe('account + settings', () => {
     const { deps, account } = makeDeps();
     const a = new Assistant(deps);
     expect((await a.handle('delete my data')).say).toMatch(/Should I go ahead\?$/);
-    expect((await a.handle('no')).say).toBe('Okay, nothing was deleted. What next?');
+    expect((await a.handle('no')).say).toBe('Okay, nothing was deleted.');
     expect(account.wiped).toBe(false);
     await a.handle('delete my data');
     const yes = await a.handle('yes');

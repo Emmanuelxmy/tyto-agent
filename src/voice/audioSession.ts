@@ -1,5 +1,6 @@
 import { setAudioModeAsync } from 'expo-audio';
 import { settleWithin } from '../lib/timeout';
+import { diagnostics } from './diagnostics';
 import { isVoiceOverEnabled } from './voiceover';
 
 export interface NativeAudioSessionControl {
@@ -33,23 +34,37 @@ const MAX_VERIFY_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 80;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Tracks whether iOS took the audio session away (phone call, Siri, alarm)
+// so resume can restore the session cleanly.
+let interruptedBySystem = false;
+
+export function markAudioInterrupted(): void {
+  interruptedBySystem = true;
+  diagnostics.record({ kind: 'audio_interrupted', category: 'audio_session' });
+}
+
+export function wasAudioInterrupted(): boolean {
+  return interruptedBySystem;
+}
+
+export function clearAudioInterrupted(): void {
+  if (!interruptedBySystem) return;
+  interruptedBySystem = false;
+  diagnostics.record({ kind: 'audio_restored', category: 'audio_session' });
+}
+
 // Playback category: loudspeaker, unaffected by the mute switch or the
 // proximity sensor. Music and podcasts are ducked while Tyto talks, except with
 // VoiceOver on: ducking would turn the user's screen reader down too, and the
-// two would keep lowering each other. Then Tyto mixes instead. It never touches
-// the system volume, and VoiceOver's own Audio Ducking setting stays the
-// user's to choose (it can still lower Tyto). Re-applied before every utterance because speech recognition
-// switches the session to play-and-record and its AVAudioEngine teardown runs
-// asynchronously on iOS.
+// two would keep lowering each other. Then Tyto mixes instead.
 //
-// expo-audio's setAudioModeAsync omits AVAudioSession.Mode when options are
-// non-empty (leaving any previous mode intact) and silently drops busy errors.
-// We also explicitly set category + mode via ExpoSpeechRecognitionModule and
-// verify the active category/mode/options took effect, retrying briefly if AVAudioEngine
-// was still releasing the mic.
-export async function enterPlaybackSession(): Promise<void> {
+// `isAlive` lets a cancelled speak() abort session switching immediately so a
+// stale playback setup can never clobber an active microphone session.
+export async function enterPlaybackSession(isAlive?: () => boolean): Promise<void> {
+  if (isAlive && !isAlive()) return;
   noteAudioUse();
   const others = (await isVoiceOverEnabled()) ? 'mixWithOthers' : 'duckOthers';
+  if (isAlive && !isAlive()) return;
   const wanted = { ...PLAYBACK, categoryOptions: [others] };
   try {
     await settleWithin(setAudioModeAsync({
@@ -59,11 +74,16 @@ export async function enterPlaybackSession(): Promise<void> {
       interruptionMode: others,
     }), 1000);
   } catch {}
+  if (isAlive && !isAlive()) return;
 
   const mod = nativeSpeechAudio;
-  if (!mod?.setCategoryIOS) return;
+  if (!mod?.setCategoryIOS) {
+    clearAudioInterrupted();
+    return;
+  }
 
   for (let attempt = 0; attempt < MAX_VERIFY_ATTEMPTS; attempt++) {
+    if (isAlive && !isAlive()) return;
     try {
       mod.setCategoryIOS(wanted);
       mod.setAudioSessionActiveIOS?.(true);
@@ -73,6 +93,7 @@ export async function enterPlaybackSession(): Promise<void> {
       const ducking = !!current?.categoryOptions?.includes('duckOthers');
       if (!current || (current.category === wanted.category && current.mode === wanted.mode
         && (!current.categoryOptions || ducking === (others === 'duckOthers')))) {
+        clearAudioInterrupted();
         return;
       }
     } catch {
@@ -83,6 +104,13 @@ export async function enterPlaybackSession(): Promise<void> {
       await wait(RETRY_DELAY_MS);
     }
   }
+}
+
+// Restore normal audio after a system interruption (call, Siri, route change)
+// once the user intentionally resumes.
+export async function restoreAudioSessionAfterInterruption(): Promise<void> {
+  await enterPlaybackSession();
+  clearAudioInterrupted();
 }
 
 // Counts every use of the session, so a late release can tell it's in use again.
@@ -112,6 +140,15 @@ export function releaseAudioSessionSoon(): void {
 // mode: 'default' avoids Apple's 'measurement' mode (which lowers output
 // dynamics and can linger if a subsequent category switch omits mode).
 export const RECOGNITION_SESSION = {
+  category: 'playAndRecord',
+  categoryOptions: ['defaultToSpeaker', 'allowBluetooth'],
+  mode: 'default',
+} as const;
+
+// Full-duplex session used only when hands-free barge-in is enabled (and
+// VoiceOver is off). Paired with iosVoiceProcessingEnabled: true for hardware
+// acoustic echo cancellation alongside the software EchoTracker.
+export const BARGE_IN_SESSION = {
   category: 'playAndRecord',
   categoryOptions: ['defaultToSpeaker', 'allowBluetooth'],
   mode: 'default',

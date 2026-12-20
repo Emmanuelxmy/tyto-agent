@@ -12,12 +12,12 @@ import { cachedContact, findContacts, knownNames, rememberContact, selfNameHints
 import { resetOnboarded } from './lib/onboarding';
 import { deleteKey, KEYS, readKey, wipeAll, writeKey } from './lib/secure';
 import { spokenVersion } from './lib/version';
-import { releaseAudioSessionSoon } from './voice/audioSession';
+import { releaseAudioSessionSoon, restoreAudioSessionAfterInterruption } from './voice/audioSession';
 import { cues } from './voice/cues';
 import { listener } from './voice/listener';
 import { faster, loadVoiceSettings, nextVoice, slower } from './voice/settings';
 import { speaker } from './voice/speaker';
-import { waitForVoiceOverSilence } from './voice/voiceover';
+import { isVoiceOverEnabled, waitForVoiceOverSilence } from './voice/voiceover';
 
 // Wires the real Gmail, AI, voice and storage into the assistant and the
 // conversation loop. Tests build the same objects with fakes instead.
@@ -123,6 +123,7 @@ export const conversation = new Conversation({
   listener,
   cues: {
     ...cues,
+    beforeSpeak: () => waitForVoiceOverSilence(),
     beforeListen: () => waitForVoiceOverSilence(),
   },
   brain: {
@@ -140,6 +141,11 @@ export const conversation = new Conversation({
     onCommand: () => sendSignal.acknowledge(),
   },
   releaseAudio: releaseAudioSessionSoon,
+  restoreAudio: restoreAudioSessionAfterInterruption,
+  // Hands-free echo-guarded voice barge-in runs only when VoiceOver is off so
+  // playAndRecord voice-processing never interferes with VoiceOver speech.
+  bargeInEnabled: async () => !(await isVoiceOverEnabled()),
+  isVoiceOverRunning: () => isVoiceOverEnabled(),
   // A blind user can go minutes without touching the screen mid-email;
   // auto-lock would kill the mic.
   keepAwake: {

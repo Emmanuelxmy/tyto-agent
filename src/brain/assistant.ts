@@ -206,6 +206,8 @@ export class Assistant {
 
   private lastAction: { kind: 'archive' | 'trash'; threadId: string } | null = null;
   private hintsGiven = 0;
+  private consecutiveFailures = 0;
+  private handleSeq = 0;
   private conversations = 0;
   private sendInFlight = false;
   private unresolvedPendingSend: PendingSendRecord | null = null;
@@ -403,24 +405,12 @@ export class Assistant {
     });
   }
 
-  onSilence(count: number): Turn {
-    if (count >= 2) {
-      this.composer.invalidateReview();
-      return {
-        say: this.composer.active
-          ? "I'll stop listening for now and keep your draft. Tap the screen when you're ready."
-          : this.open
-            ? "I'll stop listening for now and keep your place. Tap the screen when you're ready."
-            : "I'll stop listening for now. Tap the screen when you need me.",
-        then: 'pause',
-      };
-    }
-    if (this.composer.active) {
-      const resume = this.composer.resumePrompt();
-      return this.remember(resume ? { ...resume, say: `Take your time. ${resume.say}` } : { say: 'Take your time.' });
-    }
-    if (this.open) return this.unhurried({ say: `Take your time. ${this.place()} Say next, reply or archive whenever you're ready.` });
-    return this.remember({ say: "I'm still here. What would you like to do?" });
+  onSilence(_count: number): Turn {
+    // A quiet gap never means yes, cancel, next, or send. Never nag someone who
+    // is thinking: preserve context/draft, invalidate any pending send approval,
+    // and transition silently to paused (mic off) with one end cue.
+    this.composer.invalidateReview();
+    return { say: '', then: 'pause', quiet: true };
   }
 
   // What the AI needs to know to make sense of a follow-up. Deliberately
@@ -457,12 +447,22 @@ export class Assistant {
   };
 
   async handle(text: string, meta?: InputMeta): Promise<Turn> {
+    if (meta?.signal?.aborted) return { say: '', quiet: true };
+    if (this.sendInFlight) {
+      return { say: "I'm still sending your email. Please wait a moment." };
+    }
+    const seq = ++this.handleSeq;
     if (this.nonStop) this.heldStream = true;
     this.nonStop = false;
     // Keeps the place, and any question Tyto was asking.
     if (isPauseRequest(text)) return this.pauseTurn();
-    const turn = await this.guard(() => this.route(text, meta));
-    this.keepDraft();
+    const turn = await this.guard(() => this.route(text, meta, seq));
+    if (meta?.signal?.aborted) {
+      return { say: '', quiet: true };
+    }
+    if (this.handleSeq === seq) {
+      this.keepDraft();
+    }
     return turn;
   }
 
@@ -493,7 +493,9 @@ export class Assistant {
   }
 
   private pauseTurn(): Turn {
-    return { say: "Paused. Tap the screen when you're ready.", then: 'pause' };
+    // Remain quiet when stopped/paused by voice ("wait", "stop", "pause").
+    this.composer.invalidateReview();
+    return { say: '', then: 'pause', quiet: true };
   }
 
   private async guard(work: () => Promise<Turn>): Promise<Turn> {
@@ -517,16 +519,25 @@ export class Assistant {
 
   // ─── Routing ───────────────────────────────────────────────────────────────
 
-  private async route(text: string, meta?: InputMeta): Promise<Turn> {
+  private async route(text: string, meta?: InputMeta, seq = this.handleSeq): Promise<Turn> {
+    const aborted = () => Boolean(meta?.signal?.aborted);
+    const stale = () => aborted() || this.handleSeq !== seq;
+    if (aborted()) return { say: '', quiet: true };
     if (this.sendInFlight) {
       return { say: "I'm still sending your email. Please wait a moment." };
     }
     const said = normalize(text);
     if (this.composer.active) {
       const aside = await this.aside(text, said);
-      if (aside) return aside;
+      if (aborted()) return { say: '', quiet: true };
+      if (aside) {
+        this.consecutiveFailures = 0;
+        return aside;
+      }
       const hadDuplicateRisk = this.composer.hasDuplicateRisk;
       const outcome = await this.composer.handle(text, meta);
+      if (aborted() && !('send' in outcome)) return { say: '', quiet: true };
+      this.consecutiveFailures = 0;
       if ('checkSent' in outcome) return this.checkSent(outcome.checkSent.draft, outcome.checkSent.identifiers);
       const turn = 'send' in outcome ? await this.send(outcome.send, outcome.identifiers) : outcome.turn;
       if (this.composer.active) return turn;
@@ -546,22 +557,39 @@ export class Assistant {
     this.choice = null;
     if (choice) {
       const answered = await this.answerChoice(choice, said, local);
-      if (answered) return answered;
+      if (stale()) return { say: '', quiet: true };
+      if (answered) {
+        this.consecutiveFailures = 0;
+        return answered;
+      }
     }
     // A draft that was set aside is read out again before it can be sent.
-    if (this.composer.isSend(said)) return this.composer.unpark() ?? { say: "There's no draft to send." };
+    if (this.composer.isSend(said)) {
+      this.consecutiveFailures = 0;
+      return this.composer.unpark() ?? { say: "There's no draft to send." };
+    }
 
     // "Want to hear either of those?" — "David", or "the school one".
     if (!local && this.list.length && said.split(' ').length <= 5) {
       const known = this.known();
       const named = pick(known, said.replace(/^(?:yes|yeah|ok|okay|sure|um|uh|maybe)\s+/, ''), true);
-      if (named >= 0) return this.openMessage(known[named], this.list.findIndex((r) => r.id === known[named].id));
+      if (named >= 0) {
+        this.consecutiveFailures = 0;
+        return this.openMessage(known[named], this.list.findIndex((r) => r.id === known[named].id), false, stale);
+      }
     }
 
     const told = await this.tellByName(text, said);
-    if (told) return told;
+    if (stale()) return { say: '', quiet: true };
+    if (told) {
+      this.consecutiveFailures = 0;
+      return told;
+    }
 
-    if (local && isConfident(local)) return this.run(this.inTheirWords(local, text), expected);
+    if (local && isConfident(local)) {
+      if (local.kind !== 'unknown') this.consecutiveFailures = 0;
+      return this.run(this.inTheirWords(local, text), expected, undefined, stale);
+    }
 
     const asked = expected ? Assistant.ASKED[expected] : '';
     // Only requests that already went to the AI are repeated as context. What
@@ -569,12 +597,20 @@ export class Assistant {
     const recent = this.recent;
     this.recent = [...recent, text].slice(-3);
     const ai = await this.deps.ai.interpret(text, asked, this.situation(), recent);
+    if (stale()) {
+      this.recent = recent;
+      return { say: '', quiet: true };
+    }
     if (ai) {
-      if (ai.command.kind === 'unknown') return ai.say && !CLAIMS.test(ai.say) ? { say: ai.say } : this.run({ kind: 'unknown' }, expected);
-      return this.run(ai.command, expected, said);
+      if (ai.command.kind === 'unknown') {
+        return ai.say && !CLAIMS.test(ai.say) ? { say: ai.say } : this.run({ kind: 'unknown' }, expected, undefined, stale);
+      }
+      this.consecutiveFailures = 0;
+      return this.run(ai.command, expected, said, stale);
     }
     // AI unreachable: fall back to the local match even if it wasn't sure.
-    return this.run(local ? this.inTheirWords(local, text) : { kind: 'unknown' }, expected);
+    if (local && local.kind !== 'unknown') this.consecutiveFailures = 0;
+    return this.run(local ? this.inTheirWords(local, text) : { kind: 'unknown' }, expected, undefined, stale);
   }
 
   // Keep the capitals and punctuation of a message they spoke.
@@ -676,7 +712,7 @@ export class Assistant {
   }
 
   // `fromAi` holds their words when the AI chose the command.
-  private async run(cmd: Command, expected: Expectation, fromAi?: string): Promise<Turn> {
+  private async run(cmd: Command, expected: Expectation, fromAi?: string, stale: () => boolean = () => false): Promise<Turn> {
     if (fromAi !== undefined) {
       const evidence = ASKED_FOR[cmd.kind];
       if (evidence && !evidence.test(fromAi)) return this.confirmFirst(cmd.kind as 'archive' | 'trash' | 'sign_out');
@@ -712,7 +748,7 @@ export class Assistant {
       case 'check_tabs': return this.checkTabs(cmd.tab);
       case 'continue': return this.continue();
       case 'open': return this.openAt(cmd.index);
-      case 'find': return this.find(cmd.sender, cmd.about);
+      case 'find': return this.find(cmd.sender, cmd.about, stale);
       case 'open_latest': return this.openLatest();
       case 'open_current':
         if (this.open) return this.readOpen(0);
@@ -774,19 +810,23 @@ export class Assistant {
         return { say: "Your email never leaves this phone. Tyto reads it only when you ask, and sends only after you say send. To understand you and tidy up what you dictate, only your own words go to Anthropic's Claude, which doesn't train on them. An email you haven't finished is kept on this phone until you send or cancel it. Nothing is sold or shared. Say 'delete my data' anytime to erase what Tyto keeps here." };
       case 'yes': return this.yes(expected);
       case 'no':
-        if (expected === 'delete_data') return { say: 'Okay, nothing was deleted. What next?' };
-        return { say: 'Okay. Anything else?' };
-      case 'thanks': return { say: "You're welcome. Anything else?" };
+        if (expected === 'delete_data') return { say: 'Okay, nothing was deleted.' };
+        return { say: 'Okay.' };
+      case 'thanks': return { say: "You're welcome." };
       case 'goodbye': {
         const draft = this.composer.parkedName;
         return { say: draft ? `Okay, talk soon. I'm keeping your draft to ${draft}.` : 'Okay, talk soon.', then: 'end' };
       }
       case 'greeting':
-        this.expect = 'check_inbox';
-        return { say: 'Hi! Want me to check your email?' };
+        return { say: 'Hi.' };
       case 'unknown':
-      default:
-        return { say: "Sorry, I didn't get that. You can say 'check my email', 'email' and someone's name, or 'help'." };
+      default: {
+        this.consecutiveFailures += 1;
+        if (this.consecutiveFailures >= 2) {
+          return { say: "Still didn't catch that. Tap Help for options, say repeat, or spell a name." };
+        }
+        return { say: "I didn't catch that. Say it again, or say help." };
+      }
     }
   }
 
@@ -1146,7 +1186,7 @@ export class Assistant {
     const others = this.mentioned.filter((id) => id !== current);
     const id = current && others.length === 1 ? others[0] : undefined;
     const back = !id && current ? this.visited[this.visited.length - 1] : undefined;
-    const ref = id ? this.list.find((r) => r.id === id) : back;
+    const ref = id ? (this.list.find((r) => r.id === id) ?? this.summaryOf(id)) : back;
     if (ref) return this.openMessage(ref, this.list.findIndex((r) => r.id === ref.id));
     if (!current) return this.withFocus(async () => this.readOpen(0));
     return { say: "I'm not sure which other one you mean. Say a name or a number." };
@@ -1293,8 +1333,10 @@ export class Assistant {
     return this.openMessage(this.list[index], index);
   }
 
-  private async openMessage(ref: MessageRef, index: number, goingBack = false): Promise<Turn> {
-    this.enter(await this.fetch(ref), index, goingBack);
+  private async openMessage(ref: MessageRef, index: number, goingBack = false, stale: () => boolean = () => false): Promise<Turn> {
+    const message = await this.fetch(ref);
+    if (stale()) return { say: '', quiet: true };
+    this.enter(message, index, goingBack);
     this.openUnheard = true;
     // Never mark read on fetch — mark read only after verified final playback
     // completes ('done') or when the user explicitly asks.
@@ -1353,18 +1395,9 @@ export class Assistant {
     } else if (!isLast) {
       this.expect = 'keep_reading';
       tail = ' That\'s part of a long email. Want me to keep going?';
-    } else if (this.hintsGiven < 2) {
-      this.hintsGiven += 1;
-      const top = note(m).digest.points[0];
-      if (top?.kind === 'question') {
-        this.expect = 'reply_open';
-        tail = ` That's the end. Would you like to reply to ${spokenName(m.from)}?`;
-      } else {
-        tail = this.openIndex >= 0 && this.openIndex < this.list.length - 1
-          ? " Say next, reply or archive whenever you're ready."
-          : " Say reply or archive whenever you're ready.";
-      }
     }
+    // Stop cleanly at the end of an email: no unsolicited menus or closing questions.
+    void this.hintsGiven;
     const msgId = m.id;
     const shouldMarkRead = isLast && m.unread && this.openHasReadableText && !this.openMarkedRead && this.deps.account.canModify();
     const lead = `${leadIn}${header}`;
@@ -1436,18 +1469,47 @@ export class Assistant {
   // "The email from Sarah" opens her latest. Anything with a topic ("emails
   // from Sarah about dinner", "the lease") searches all mail and reads the
   // matches out as a numbered list — or opens the one match directly.
-  private async find(sender?: string, about?: string): Promise<Turn> {
+  private async find(sender?: string, about?: string, stale: () => boolean = () => false): Promise<Turn> {
     const from = sender ? `from:${/\s/.test(sender) ? `"${sender}"` : sender}` : '';
     const query = [from, about ?? '', '{in:inbox -in:sent} -in:chats'].filter(Boolean).join(' ');
     const describe = [about ? `about ${about}` : '', sender ? `from ${sender}` : ''].filter(Boolean).join(' ');
+    if (!about && sender) {
+      const refs = await this.deps.mail.search(query, 8);
+      if (stale()) return { say: '', quiet: true };
+      if (!refs.length) return { say: `I couldn't find any email ${describe}.` };
+      if (refs.length === 1) {
+        return this.openMessage(refs[0], this.list.findIndex((r) => r.threadId === refs[0].threadId), false, stale);
+      }
+      const summaries = await this.deps.mail.summaries(refs);
+      if (stale()) return { say: '', quiet: true };
+      for (const s of summaries) this.summaries.set(s.id, s);
+      const people = summaries.filter((m, i) => summaries.findIndex((o) => !differentSenders(o, m, sender)) === i);
+      if (people.length > 1) {
+        const opts = people.slice(0, 4);
+        this.mentioned = opts.map((m) => m.id);
+        this.choice = {
+          options: opts,
+          act: (chosen) => this.openMessage(chosen, this.list.findIndex((r) => r.threadId === chosen.threadId)),
+          asked: 0,
+        };
+        const names = opts.map((m) => spokenName(m.from));
+        const question = names.length === 2
+          ? `${names[0]} or ${names[1]}?`
+          : `${names.slice(0, -1).join(', ')}, or ${names[names.length - 1]}?`;
+        return { say: question };
+      }
+      return this.openMessage(refs[0], this.list.findIndex((r) => r.threadId === refs[0].threadId), false, stale);
+    }
     if (!about) {
       const [ref] = await this.deps.mail.search(query, 1);
+      if (stale()) return { say: '', quiet: true };
       if (!ref) return { say: `I couldn't find any email ${describe}.` };
-      return this.openMessage(ref, this.list.findIndex((r) => r.threadId === ref.threadId));
+      return this.openMessage(ref, this.list.findIndex((r) => r.threadId === ref.threadId), false, stale);
     }
     const refs = await this.deps.mail.search(query, 20);
+    if (stale()) return { say: '', quiet: true };
     if (!refs.length) return { say: `I couldn't find any email ${describe}.` };
-    if (refs.length === 1) return this.openMessage(refs[0], -1);
+    if (refs.length === 1) return this.openMessage(refs[0], -1, false, stale);
     this.setList('search', refs, refs.length >= 20);
     const count = this.listHasMore ? 'at least 20' : String(refs.length);
     return this.listPage(`I found ${count} emails ${describe}, newest first.`);

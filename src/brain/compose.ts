@@ -71,7 +71,9 @@ const BLOCKED_SEND_PHRASE = /\b(?:don't|do not|dont|never|not)\s+send\b|^(?:(?:w
 // Starts another email; it must not be mistaken for an answer about this one.
 const NEW_EMAIL = /^(?:please )?send (?:an?|another|a new) (?:e-?mail|message|note) to /;
 const CHANGE_PART = /^(?:the )?(?:subject(?: line)?|message|body|whole message|text|e-?mail)$/;
-const CANCEL = new Set(['cancel', 'cancel it', 'cancel that', 'cancel the email', 'never mind', 'nevermind', 'forget it', 'forget about it', 'discard', 'discard it', 'delete the draft', 'throw it away', 'scrap it', 'delete it', 'delete that', 'stop']);
+const CANCEL = new Set(['cancel', 'cancel it', 'cancel that', 'cancel the email', 'forget it', 'forget about it', 'discard', 'discard it', 'delete the draft', 'throw it away', 'scrap it', 'delete it', 'delete that']);
+const CANCEL_PENDING_SEND = new Set(['never mind', 'nevermind', "don't send", "don't send it", 'do not send', 'do not send it']);
+const PAUSE_DRAFT = new Set(['stop', 'stop talking', 'stop reading', 'wait', 'hold on']);
 const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read that back', 'read me the draft', 'read the draft', 'read back', 'repeat', 'repeat it', 'say it again', 'what does it say', 'how does it sound', 'again', 'what did you write', 'read it to me']);
 const CHECK_SENT = new Set(['check sent', 'check my sent', 'check sent folder', 'check my sent folder', 'check sent mail', 'check sent email', 'check sent emails', 'did it send', 'did that send', 'did it go through', 'did that go through', 'was it sent']);
 const VERIFY_ADDRESS = new Set([
@@ -82,7 +84,7 @@ const VERIFY_ADDRESS = new Set([
 ]);
 const SPELL_SUBJECT = new Set(['spell subject', 'spell the subject', 'spell subject line', 'spell the subject line']);
 const USE_ORIGINAL = new Set(['original', 'use original', 'use my original words', 'keep my original words', 'revert', 'undo edit']);
-const CHANGE = new Set(['change', 'change it', 'edit', 'edit it', 'make a change', 'fix it', 'fix', 'revise', 'revise it', 'change something', 'i want to change it', 'tweak it', 'no', 'wait', 'hold on']);
+const CHANGE = new Set(['change', 'change it', 'edit', 'edit it', 'make a change', 'fix it', 'fix', 'revise', 'revise it', 'change something', 'i want to change it', 'tweak it', 'no']);
 const CHANGE_RECIPIENT = new Set(['change recipient', 'change the recipient', 'different recipient', 'change who it goes to', 'change the person']);
 const START_OVER = new Set(['start over', 'redo', 'redo it', 'rewrite it', 'try again', 'say it again from scratch', 'let me say it again', 'let me try again', 'start again']);
 // Ends a message that was cut short, using just what was already said.
@@ -96,7 +98,7 @@ const UNDO_CHANGE = /^(?:undo|undo (?:that|it|the change|the last change)|(?:put
 const FIRST_VERSION = /^(?:go back to |use |i (?:liked|prefer|preferred) )?(?:the |my )?(?:original|first)(?: (?:version|one|wording|draft))?(?: better| please)?$/;
 // Plainly an edit, so one request to the AI (make it) is enough; no need to
 // ask first what they meant. Nothing here can lead to sending.
-const EDIT = /^(?:make (?:it|that|this|the)|say\b|add\b|also (?:say|mention|add|tell|ask)|mention|include|put in|change\b.+ (?:to|into|for)\b|change the|replace|swap|remove|take out|leave out|drop the|cut|delete the (?:part|bit|line|sentence|last|first|word)|don't (?:say|mention|include)|shorten|trim|tone (?:it|that) down|soften|(?:a (?:bit|little) )?(?:more|less) \w+|(?:a (?:bit|little) )?(?:shorter|longer|warmer|friendlier|softer|firmer|nicer|simpler|politer)|it should (?:say|be)|instead of|tell (?:him|her|them) (?:also|too|that))/;
+const EDIT = /^(?:make (?:it|that|this|the)|say\b|add\b|also (?:say|mention|add|tell|ask)|mention|include|put in|change\b.+ (?:to|into|for)\b|change the|replace|swap|remove|take out|leave out|drop the|cut|delete the (?:part|bit|line|sentence|last|first|word)|don't (?:say|mention|include)|shorten|trim|tone (?:it|that) down|soften|(?:a (?:bit|little) )?(?:more|less) \w+|(?:a (?:bit|little) )?(?:shorter|longer|warmer|friendlier|softer|firmer|nicer|simpler|politer)|it should (?:say|be)|instead of|i said\b.+\bnot\b|tell (?:him|her|them) (?:also|too|that))/;
 const ASKING = /^(?:(?:ok|okay|yes|yeah|no|actually|wait|um|uh|and|but|hmm|maybe|please|can you|could you|would you|can we|could we|i want to|i'd like to|i want you to|let's|just) )+/;
 const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|dump|get rid|never ?mind|(?:don't|do not) (?:want|send|bother)|changed my mind)\b/;
 
@@ -265,7 +267,7 @@ export class Composer {
     // Answers to "what should I change?" and "what should I put?".
     if (this.unfinished || (this.step === 'change' && CHANGE_PART.test(said))) return true;
     if (NEW_EMAIL.test(said)) return false;
-    return [SEND, RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
+    return [SEND, RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, CANCEL_PENDING_SEND, PAUSE_DRAFT, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
       || UNDO_CHANGE.test(said) || FIRST_VERSION.test(said) || BLOCKED_SEND_PHRASE.test(said);
   }
 
@@ -553,6 +555,9 @@ export class Composer {
   }
 
   async handle(text: string, meta?: InputMeta): Promise<ComposeOutcome> {
+    if (meta?.signal?.aborted) {
+      return { turn: { say: '', quiet: true } };
+    }
     if (this.step === 'sending') {
       return { turn: { say: "I'm still sending your email. Please wait a moment." } };
     }
@@ -571,13 +576,25 @@ export class Composer {
     const priorTurnSeq = this.turnSeq;
     const currentTurnSeq = ++this.turnSeq;
     const said = normalize(text);
+    // Bare "stop"/"wait"/"hold on" outside dictation pauses quietly and keeps
+    // the draft intact (and invalidates any pending send approval).
+    if (PAUSE_DRAFT.has(said) && this.step !== 'message' && this.step !== 'body') {
+      this.invalidateReview();
+      return { turn: { say: '', then: 'pause', quiet: true } };
+    }
     // They'd rather not make the change after all. The draft stays.
     if (this.step === 'change' && /^(?:never ?mind|forget it|skip it|skip that|leave it|leave it out|i don't know|i don't have it|no)$/.test(said)) {
       this.unfinished = '';
       this.step = 'confirm';
       return { turn: this.makeReadbackTurn("Okay, I've left the draft as it was. ") };
     }
-    if (CANCEL.has(said)) {
+    // During send review, "never mind" / "don't send" cancels pending send
+    // approval and keeps the draft intact instead of discarding it.
+    if (this.step === 'confirm' && CANCEL_PENDING_SEND.has(said) && this.draft.body) {
+      this.invalidateReview();
+      return { turn: { say: "Okay, I didn't send it. Your draft is still here." } };
+    }
+    if (CANCEL.has(said) || (CANCEL_PENDING_SEND.has(said) && this.step !== 'confirm')) {
       return { turn: this.throwAway() };
     }
     if (HELP.has(said)) {
@@ -900,6 +917,7 @@ export class Composer {
     this.lastReadbackOutcome = 'pending';
     return {
       say: `${prefix}${this.readback()}`,
+      allowVoiceBargeIn: false,
       onSpoken: (outcome: SpeakOutcome) => {
         this.recordReadbackOutcome(token, version, snapshot, issuedTurnSeq, outcome);
       },

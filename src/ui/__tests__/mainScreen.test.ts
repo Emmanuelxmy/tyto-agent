@@ -34,6 +34,8 @@ jest.mock('../../session', () => {
       pause: (o?: { quiet?: boolean }) => { calls.push(o?.quiet ? 'pause:quiet' : 'pause'); return true; },
       togglePause: () => calls.push('togglePause'),
       tap: () => calls.push('tap'),
+      done: () => { calls.push('done'); return true; },
+      help: () => { calls.push('help'); return true; },
       start: () => calls.push('start'),
       end: () => calls.push('end'),
       perform: (c: string) => { calls.push(`perform:${c}`); return true; },
@@ -65,13 +67,17 @@ beforeEach(() => {
 afterEach(async () => { await new Promise((r) => setTimeout(r, 120)); });
 
 describe('MainScreen without graphics', () => {
-  it('renders the words, one stable control, and no visual-only state', () => {
+  it('renders the words, stable primary control, and standard accessible controls per state', () => {
     let r!: ReactTestRenderer;
     act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
     expect(texts(r.root)).toEqual(expect.arrayContaining(['Ready', 'Tap to start']));
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Help']);
     setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'speaking' });
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Stop', 'Help']);
+    setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'listening', micReady: true });
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Done', 'Pause', 'Help']);
+    setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'idle', paused: true });
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Resume', 'Help']);
     act(() => r.unmount());
   });
 
@@ -178,7 +184,7 @@ describe('recovery', () => {
     expect(labelled(r.root)).not.toContain('Options');
     setTask(unknownWithDraft);
     expect(texts(r.root)).toContain('Send unconfirmed');
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Options']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Help', 'Options']);
     act(() => r.unmount());
   });
 

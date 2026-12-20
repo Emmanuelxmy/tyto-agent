@@ -1,37 +1,60 @@
 import { createStore } from '../lib/store';
-import type { ListenMode, ListenResult } from '../voice/listener';
-import type { SpeakOutcome } from '../voice/speaker';
+import { diagnostics } from '../voice/diagnostics';
+import type { BargeInOptions, EndpointReason, ListenMode, ListenResult } from '../voice/listener';
+import type { SpeakOptions, SpeakOutcome } from '../voice/speaker';
 import type { InputMeta, Turn } from './types';
 import { NO_TASK, type TaskView } from './view';
 
 export type Phase = 'idle' | 'speaking' | 'listening' | 'thinking';
+export type ConversationStatus = 'ready' | 'speaking' | 'listening' | 'processing' | 'paused';
 
 export interface ConversationState {
   phase: Phase;
+  status: ConversationStatus;
   heard: string; // what the user last said (shown on screen)
   said: string;  // what Tyto last said
   // 'listening' starts before the recognizer does. This turns true only when
   // it reports that it is actually hearing.
   micReady: boolean;
+  listenMode?: ListenMode;
   // What the user is working on, from the brain's own state.
   task: TaskView;
   // Stopped with the place kept. Nothing is speaking and the mic is off.
   paused: boolean;
+  // Whether hands-free voice barge-in is available on the current audio setup
+  // (false when VoiceOver is active or hardware barge-in is unsupported).
+  voiceBargeInAvailable: boolean;
 }
 
-// Commands the screen may run on the user's behalf. Neither can send.
-export type ScreenCommand = 'check sent' | 'read it back';
-const SCREEN_COMMANDS: ReadonlySet<string> = new Set<ScreenCommand>(['check sent', 'read it back']);
+// Commands the screen may run on the user's behalf. None can send.
+export type ScreenCommand = 'check sent' | 'read it back' | 'help';
+const SCREEN_COMMANDS: ReadonlySet<string> = new Set<ScreenCommand>(['check sent', 'read it back', 'help']);
 
 export interface ConversationDeps {
-  speaker: { speak(text: string): Promise<SpeakOutcome>; stop(): void; cancel?(): void; wordsSpoken?(): number };
+  speaker: {
+    speak(text: string, opts?: SpeakOptions): Promise<SpeakOutcome>;
+    stop(detectedAt?: number): void;
+    cancel?(): void;
+    wordsSpoken?(): number;
+  };
   listener: {
     listen(mode: ListenMode, hints: string[], onReady?: () => void): Promise<ListenResult>;
-    finish(): void;
+    finish(reason?: EndpointReason): void;
     cancel(): void;
     partial?(): string;
+    startBargeIn?(opts: BargeInOptions): boolean;
+    promoteBargeInToListen?(mode: ListenMode, hints: string[], onReady?: () => void): Promise<ListenResult> | null;
+    stopBargeIn?(): void;
   };
-  cues: { listening(): Promise<void>; thinking(): void; ended(): Promise<void>; tap(): void; beforeListen?(): Promise<void> };
+  cues: {
+    listening(): Promise<void>;
+    interruptListen?(): void;
+    thinking(): void;
+    ended(): Promise<void>;
+    tap(): void;
+    beforeSpeak?(): Promise<void>;
+    beforeListen?(): Promise<void>;
+  };
   brain: {
     // `resumed`: the user is coming back from a pause.
     opener(resumed?: boolean): Turn;
@@ -39,7 +62,7 @@ export interface ConversationDeps {
     // `wanted` turns false if they tap while it is loading; then nothing has
     // changed and the answer is null.
     advance?(wanted: () => boolean): Promise<Turn | null>;
-    // Dictation cut short by a pause or a call. To keep, never to act on.
+    // Dictation cut short by a pause, silence expiry, or a call. To keep, never to act on.
     onPartial?(text: string): void;
     handle(text: string, meta?: InputMeta): Promise<Turn>;
     onSilence(count: number): Turn;
@@ -52,12 +75,25 @@ export interface ConversationDeps {
   keepAwake: { on(): void; off(): void };
   // Give the audio session back once Tyto has gone quiet.
   releaseAudio?(): void;
+  // Restore normal audio after a system interruption on intentional resume.
+  restoreAudio?(): Promise<void>;
+  // Returns whether echo-guarded hands-free voice barge-in is safe to run right
+  // now (false when VoiceOver is on or unsupported).
+  bargeInEnabled?(): boolean | Promise<boolean>;
+  // Reports whether VoiceOver is active, for InputMeta and audio coordination.
+  isVoiceOverRunning?(): boolean | Promise<boolean>;
 }
 
 // Gmail or the AI can take several seconds; silence that long sounds broken.
 const STILL_WORKING_MS = 5000;
 // Between emails in non-stop reading: room to tap before the next one.
 const BETWEEN_EMAILS_MS = 1500;
+
+function statusFor(phase: Phase, paused: boolean): ConversationStatus {
+  if (phase === 'idle') return paused ? 'paused' : 'ready';
+  if (phase === 'thinking') return 'processing';
+  return phase;
+}
 
 function errorTurn(reason: Extract<ListenResult, { kind: 'error' }>['reason']): Turn {
   switch (reason) {
@@ -74,24 +110,32 @@ function errorTurn(reason: Extract<ListenResult, { kind: 'error' }>['reason']): 
   }
 }
 
-// One conversation = a loop of speak → listen → think. It runs until the
-// user says goodbye, stays silent twice, or the app goes to the background.
-// The screen is a single button:
-//   idle      → tap starts a conversation
-//   speaking  → tap cuts Tyto off and goes straight to listening
-//   listening → tap means "I'm done talking"
-//   thinking  → tap is ignored
-// pause() works in every phase but idle, and the next tap resumes.
+// One conversation = a loop of speak → listen → processing.
+// Interruptions immediately cancel TTS (<300ms target) or superseded async
+// processing (except an in-flight Gmail send RPC, which keeps pending-send tracking).
 export class Conversation {
-  readonly state = createStore<ConversationState>({ phase: 'idle', heard: '', said: '', micReady: false, task: NO_TASK, paused: false });
+  readonly state = createStore<ConversationState>({
+    phase: 'idle',
+    status: 'ready',
+    heard: '',
+    said: '',
+    micReady: false,
+    task: NO_TASK,
+    paused: false,
+    voiceBargeInAvailable: false,
+  });
   private epoch = 0;
+  private turnSeq = 0;
   private listenSeq = 0;
   private running = false;
   private finishedByTap = false;
   private screenCommand: ScreenCommand | null = null;
   private cutOff = false;
+  private bargeInTriggered = false;
   private speakingTurn: Turn | null = null;
   private dictating = false;
+  private activeTurnAbort: AbortController | null = null;
+  private cancelThinking: (() => void) | null = null;
 
   constructor(private deps: ConversationDeps) {
     this.state.set((s) => ({ ...s, task: this.readTask() }));
@@ -101,19 +145,49 @@ export class Conversation {
     return this.running;
   }
 
+  private isSending(): boolean {
+    return this.readTask().draft?.stage === 'sending';
+  }
+
   tap(): void {
     const { phase } = this.state.get();
-    if (phase === 'thinking') return;
+    if (phase === 'thinking') {
+      // Never abort or disrupt an in-flight Gmail send RPC.
+      if (this.isSending()) return;
+      this.deps.cues.tap();
+      this.interruptProcessing();
+      return;
+    }
     this.deps.cues.tap();
     if (phase === 'idle') this.start();
     else if (phase === 'speaking') {
+      const detectedAt = Date.now();
       this.cutOff = true;
-      this.deps.speaker.stop();
-    }
-    else if (phase === 'listening' && !this.finishedByTap) {
+      this.deps.listener.stopBargeIn?.();
+      this.deps.speaker.stop(detectedAt);
+    } else if (phase === 'listening' && !this.finishedByTap) {
       this.finishedByTap = true;
-      this.deps.listener.finish();
+      this.deps.listener.finish('button');
     }
+  }
+
+  // Accessible Done control: finalize active listening/dictation immediately
+  // without ever authorizing send.
+  done(): boolean {
+    const { phase } = this.state.get();
+    if (phase !== 'listening' || this.finishedByTap) return false;
+    this.deps.cues.tap();
+    this.finishedByTap = true;
+    this.deps.listener.finish('button');
+    return true;
+  }
+
+  // Accessible Help control: always available on request (never unsolicited).
+  help(): boolean {
+    if (this.isSending()) return false;
+    this.deps.cues.tap();
+    if (this.running) this.halt(true);
+    return this.perform('help');
   }
 
   start(): void {
@@ -121,14 +195,13 @@ export class Conversation {
     this.running = true;
     const epoch = ++this.epoch;
     const resumed = this.state.get().paused;
-    this.state.set((s) => ({ ...s, paused: false }));
+    this.state.set((s) => ({ ...s, paused: false, status: statusFor(s.phase, false) }));
     this.deps.keepAwake.on();
     this.loop(epoch, resumed).catch((e) => console.warn('[conversation]', e));
   }
 
-  // Run a recovery command chosen on screen, through the same route as the
-  // spoken one. Only from rest: the options view pauses listening first, so
-  // there is never a live microphone to race. Returns false if refused.
+  // Run an explicit non-sending command chosen on screen, through the same route
+  // as a spoken one. Returns false if refused.
   perform(command: ScreenCommand): boolean {
     if (!SCREEN_COMMANDS.has(command)) return false;
     if (this.running) return false;
@@ -150,16 +223,17 @@ export class Conversation {
     }
   }
 
-  // Stop talking and listening now, and keep the place. Quiet when iOS forced it
-  // (a call, the app left the screen). Returns false if nothing was running.
-  pause(opts: { quiet?: boolean } = {}): boolean {
+  // Stop talking and listening now, and keep the place. Unified behavior across
+  // spoken "stop"/"wait"/"pause", Pause/Stop button, Magic Tap, and calls.
+  // Returns false if nothing was running.
+  pause(opts: { quiet?: boolean; detectedAt?: number } = {}): boolean {
     if (!this.running) return false;
-    this.halt(true);
+    this.halt(true, opts.detectedAt);
     if (!opts.quiet) this.deps.cues.ended().catch(() => {});
     return true;
   }
 
-  // For the one gesture that does both.
+  // For the one gesture or button that toggles Pause and Resume.
   togglePause(): void {
     if (!this.pause()) this.start();
   }
@@ -167,26 +241,62 @@ export class Conversation {
   // Stop immediately and silently, with nothing to come back to (signed out).
   end(): void {
     if (!this.running) {
-      this.state.set((s) => (s.paused ? { ...s, paused: false } : s));
+      this.state.set((s) => (s.paused ? { ...s, paused: false, status: 'ready' } : s));
       return;
     }
     this.halt(false);
   }
 
-  private halt(paused: boolean): void {
+  // Abort superseded non-sending processing and open listening cleanly for the
+  // user's new request so delayed callbacks can never speak or mutate state.
+  private interruptProcessing(): void {
+    this.abortActiveTurn();
+    this.deps.speaker.stop(Date.now());
+    const cancel = this.cancelThinking;
+    this.cancelThinking = null;
+    cancel?.();
+  }
+
+  private abortActiveTurn(): void {
+    this.turnSeq += 1;
+    const ctrl = this.activeTurnAbort;
+    this.activeTurnAbort = null;
+    if (ctrl && !ctrl.signal.aborted) {
+      ctrl.abort();
+      diagnostics.record({ kind: 'stale_result_discarded', epoch: this.epoch, turnId: this.turnSeq });
+    }
+  }
+
+  private halt(paused: boolean, detectedAt?: number): void {
     const partial = this.dictating ? this.deps.listener.partial?.() : '';
+    const prevStatus = this.state.get().status;
     this.epoch++;
     this.running = false;
     this.dictating = false;
+    this.cutOff = false;
+    this.bargeInTriggered = false;
+    // Never abort an in-flight Gmail send RPC, but always cancel non-sending work.
+    if (!this.isSending()) this.abortActiveTurn();
+    const cancelThink = this.cancelThinking;
+    this.cancelThinking = null;
+    cancelThink?.();
     // Before the voice is cut, while its position is still known.
     this.reportSpoken('cancelled');
     if (partial) this.deps.brain.onPartial?.(partial);
-    if (this.deps.speaker.cancel) this.deps.speaker.cancel();
+    this.deps.listener.stopBargeIn?.();
+    if (detectedAt !== undefined) this.deps.speaker.stop(detectedAt);
+    else if (this.deps.speaker.cancel) this.deps.speaker.cancel();
     else this.deps.speaker.stop();
     this.deps.listener.cancel();
     this.deps.brain.onSessionEnd?.();
     this.deps.keepAwake.off();
-    this.setPhase('idle', { paused });
+    this.setPhase('idle', { paused, listenMode: undefined });
+    diagnostics.record({
+      kind: 'state_transition',
+      epoch: this.epoch,
+      from: prevStatus,
+      to: paused ? 'paused' : 'ready',
+    });
     this.deps.releaseAudio?.();
   }
 
@@ -197,19 +307,32 @@ export class Conversation {
     turn?.onSpoken?.(outcome, this.deps.speaker.wordsSpoken?.());
   }
 
-  // Wait for the brain, saying so once if it takes long.
-  private async think<T>(work: Promise<T>, epoch: number): Promise<T> {
+  // Wait for the brain, saying so once if it takes long, and allowing immediate
+  // interruption when not sending.
+  private async think<T>(work: Promise<T>, epoch: number): Promise<{ cancelled: true } | { cancelled: false; value: T }> {
     let spoke = false;
     const timer = setTimeout(() => {
       if (!this.alive(epoch)) return;
       spoke = true;
-      const sending = this.readTask().draft?.stage === 'sending';
+      const sending = this.isSending();
       this.deps.speaker.speak(sending ? 'Still sending.' : 'Still working on it.').catch(() => {});
     }, STILL_WORKING_MS);
+
+    let resolveCancel!: () => void;
+    const cancelledPromise = new Promise<{ cancelled: true }>((resolve) => {
+      resolveCancel = () => resolve({ cancelled: true });
+    });
+    this.cancelThinking = resolveCancel;
+
     try {
-      return await work;
+      const result = await Promise.race([
+        work.then((value): { cancelled: false; value: T } => ({ cancelled: false, value })),
+        cancelledPromise,
+      ]);
+      return result;
     } finally {
       clearTimeout(timer);
+      if (this.cancelThinking === resolveCancel) this.cancelThinking = null;
       if (spoke && this.alive(epoch)) this.deps.speaker.stop();
     }
   }
@@ -220,24 +343,78 @@ export class Conversation {
 
   private setPhase(phase: Phase, patch: Partial<ConversationState> = {}) {
     const task = this.readTask();
-    this.state.set((s) => ({ ...s, micReady: false, ...patch, phase, task }));
+    this.state.set((s) => {
+      const paused = patch.paused ?? s.paused;
+      const status = statusFor(phase, paused);
+      if (s.status !== status) {
+        diagnostics.record({ kind: 'state_transition', epoch: this.epoch, from: s.status, to: status });
+      }
+      return { ...s, micReady: false, ...patch, phase, status, paused, task };
+    });
+  }
+
+  private async canUseBargeIn(turn: Turn): Promise<boolean> {
+    if (turn.allowVoiceBargeIn === false) return false;
+    if (!this.deps.listener.startBargeIn || !this.deps.listener.promoteBargeInToListen) return false;
+    if (!this.deps.bargeInEnabled) return false;
+    try {
+      return Boolean(await this.deps.bargeInEnabled());
+    } catch {
+      return false;
+    }
+  }
+
+  private async isVoiceOverOn(): Promise<boolean> {
+    if (!this.deps.isVoiceOverRunning) return false;
+    try {
+      return Boolean(await this.deps.isVoiceOverRunning());
+    } catch {
+      return false;
+    }
   }
 
   private async loop(epoch: number, resumed: boolean): Promise<void> {
+    if (resumed && this.deps.restoreAudio) {
+      await this.deps.restoreAudio().catch(() => {});
+      if (!this.alive(epoch)) return;
+    }
+
     const chosen = this.screenCommand;
     this.screenCommand = null;
     let turn: Turn;
     if (chosen) {
       this.setPhase('thinking', { heard: '' });
       this.deps.brain.onCommand?.();
-      // No listenId: those come from the recognizer's own counter, and a made-up
-      // one could make later spoken commands look stale.
       const at = Date.now();
-      turn = await this.think(this.deps.brain.handle(chosen, { startedAt: at, heardAt: at }), epoch);
+      const turnId = ++this.turnSeq;
+      const controller = new AbortController();
+      this.activeTurnAbort = controller;
+      const voiceOverRunning = await this.isVoiceOverOn();
+      const thought = await this.think(
+        this.deps.brain.handle(chosen, {
+          startedAt: at,
+          heardAt: at,
+          turnId,
+          epoch,
+          signal: controller.signal,
+          source: 'control',
+          mode: 'command',
+          endpointReason: 'button',
+          voiceOverRunning,
+        }),
+        epoch,
+      );
+      if (this.activeTurnAbort === controller) this.activeTurnAbort = null;
       if (!this.alive(epoch)) return;
+      if (thought.cancelled) {
+        turn = { say: '', listen: 'command' };
+      } else {
+        turn = thought.value;
+      }
     } else {
       turn = this.deps.brain.opener(resumed);
     }
+
     let silences = 0;
     let endedNaturally = false;
     let paused = false;
@@ -245,18 +422,52 @@ export class Conversation {
     let micRetried = false;
     try {
       while (this.alive(epoch)) {
-        if (turn.say) {
+        if (turn.say && !turn.quiet) {
+          if (this.deps.cues.beforeSpeak) {
+            await this.deps.cues.beforeSpeak();
+            if (!this.alive(epoch)) return;
+          }
           this.cutOff = false;
+          this.bargeInTriggered = false;
           this.speakingTurn = turn;
-          this.setPhase('speaking', { said: turn.say });
+          const bargeInAllowed = await this.canUseBargeIn(turn);
+          if (!this.alive(epoch)) return;
+          this.setPhase('speaking', {
+            said: turn.say,
+            listenMode: undefined,
+            voiceBargeInAvailable: bargeInAllowed,
+          });
+
+          let bargeInStarted = false;
+          if (bargeInAllowed && this.deps.listener.startBargeIn) {
+            bargeInStarted = this.deps.listener.startBargeIn({
+              hints: this.deps.brain.hints(),
+              onUserSpeech: ({ detectedAt }) => {
+                if (!this.alive(epoch) || this.bargeInTriggered) return;
+                this.cutOff = true;
+                this.bargeInTriggered = true;
+                this.deps.speaker.stop(detectedAt);
+              },
+            });
+          }
+
           let outcome: SpeakOutcome = 'failed';
           try {
-            outcome = await this.deps.speaker.speak(turn.say);
+            outcome = await this.deps.speaker.speak(
+              turn.say,
+              bargeInStarted ? { useBargeInSession: true } : undefined,
+            );
           } catch (e) {
             console.warn('[conversation] speak', e);
             outcome = 'failed';
           }
-          if (!this.alive(epoch)) return; // halt() has already reported it
+          if (!this.alive(epoch)) {
+            this.deps.listener.stopBargeIn?.();
+            return;
+          }
+          if (!this.bargeInTriggered) {
+            this.deps.listener.stopBargeIn?.();
+          }
           this.reportSpoken(outcome);
           // A call or Siri has the audio. Opening the mic now would listen in.
           if (outcome === 'interrupted') {
@@ -276,60 +487,122 @@ export class Conversation {
           paused = turn.then === 'pause';
           break;
         }
+        if (turn.followUp === 'none' && !this.cutOff) {
+          endedNaturally = true;
+          paused = true;
+          break;
+        }
         if (turn.then === 'advance' && !this.cutOff && this.deps.brain.advance) {
           await new Promise((r) => setTimeout(r, BETWEEN_EMAILS_MS));
           if (!this.alive(epoch)) return;
           // Checked before the next email is opened: "reply" after a tap must
           // mean the one that was just read.
           if (!this.cutOff) {
-            // Still 'speaking', so a tap while the next email loads counts too.
-            const following = await this.think(this.deps.brain.advance(() => this.alive(epoch) && !this.cutOff), epoch);
+            const thought = await this.think(
+              this.deps.brain.advance(() => this.alive(epoch) && !this.cutOff),
+              epoch,
+            );
             if (!this.alive(epoch)) return;
-            if (following) {
-              turn = following;
+            if (!thought.cancelled && thought.value) {
+              turn = thought.value;
               continue;
             }
           }
         }
 
-        if (this.deps.cues.beforeListen) {
-          await this.deps.cues.beforeListen();
+        const nextMode: ListenMode = turn.listen ?? 'command';
+        const fromBargeIn = this.bargeInTriggered;
+        const fromTapCutOff = this.cutOff && !fromBargeIn;
+        this.bargeInTriggered = false;
+
+        if (!fromBargeIn) {
+          if (this.deps.cues.beforeListen) {
+            await this.deps.cues.beforeListen();
+            if (!this.alive(epoch)) return;
+          }
+        }
+
+        this.setPhase('listening', { heard: '', listenMode: nextMode });
+        if (fromBargeIn) {
+          // Mic is already live and carrying the user's first words: skip chime!
+        } else if (fromTapCutOff && this.deps.cues.interruptListen) {
+          // User tapped to cut Tyto off: haptic-only with zero chime delay.
+          this.deps.cues.interruptListen();
+        } else {
+          await this.deps.cues.listening();
           if (!this.alive(epoch)) return;
         }
-        this.setPhase('listening', { heard: '' });
-        await this.deps.cues.listening();
-        if (!this.alive(epoch)) return;
+
         this.finishedByTap = false;
         const listenId = ++this.listenSeq;
         const listenStartedAt = Date.now();
-        this.dictating = turn.listen === 'dictation';
-        const result = await this.deps.listener.listen(turn.listen ?? 'command', this.deps.brain.hints(), () => {
+        this.dictating = nextMode === 'dictation';
+
+        const onReady = () => {
           if (this.alive(epoch) && listenId === this.listenSeq && this.state.get().phase === 'listening') {
             this.state.set((s) => ({ ...s, micReady: true }));
           }
-        });
+        };
+
+        const promoted = fromBargeIn && this.deps.listener.promoteBargeInToListen
+          ? this.deps.listener.promoteBargeInToListen(nextMode, this.deps.brain.hints(), onReady)
+          : null;
+        const result = await (promoted ?? this.deps.listener.listen(nextMode, this.deps.brain.hints(), onReady));
         if (!this.alive(epoch) || listenId !== this.listenSeq) return;
         this.dictating = false;
+        this.cutOff = false;
 
         if (result.kind === 'heard') {
           silences = 0;
           micRetried = false;
-          this.setPhase('thinking', { heard: result.text });
+          this.setPhase('thinking', { heard: result.text, listenMode: undefined });
           this.deps.brain.onCommand?.();
           this.deps.cues.thinking();
+          const turnId = ++this.turnSeq;
+          const controller = new AbortController();
+          this.activeTurnAbort = controller;
+          const voiceOverRunning = await this.isVoiceOverOn();
           const meta: InputMeta = {
             listenId: result.sessionId ?? listenId,
             startedAt: result.startedAt ?? listenStartedAt,
             heardAt: result.heardAt ?? Date.now(),
+            turnId,
+            epoch,
+            signal: controller.signal,
+            source: 'voice',
+            mode: nextMode,
+            endpointReason: result.endpointReason ?? 'silence',
+            voiceOverRunning,
             ...(result.stale ? { stale: true } : {}),
+            ...(result.echoFiltered ? { echoFiltered: true } : {}),
+            ...(result.interruptedSpeech || fromBargeIn || fromTapCutOff
+              ? { interruptedSpeech: true, bargeInMs: result.bargeInMs }
+              : {}),
           };
-          turn = await this.think(this.deps.brain.handle(result.text, meta), epoch);
+          const thought = await this.think(this.deps.brain.handle(result.text, meta), epoch);
+          if (this.activeTurnAbort === controller) this.activeTurnAbort = null;
           if (!this.alive(epoch)) return;
+          if (thought.cancelled) {
+            // User interrupted processing to speak a new request: open listening cleanly.
+            this.cutOff = true;
+            turn = { say: '', listen: nextMode };
+            continue;
+          }
+          turn = thought.value;
           continue;
         }
         if (result.kind === 'silence') {
           // Tapping without saying anything means "not now".
           if (this.finishedByTap) {
+            endedNaturally = true;
+            paused = true;
+            break;
+          }
+          // During dictation, silence expiration preserves any partial draft and
+          // goes quiet with one end cue — never discards, sends, or nags.
+          if (nextMode === 'dictation') {
+            const partial = this.deps.listener.partial?.() ?? '';
+            if (partial) this.deps.brain.onPartial?.(partial);
             endedNaturally = true;
             paused = true;
             break;
@@ -342,7 +615,7 @@ export class Conversation {
           endedNaturally = true;
           paused = true;
           finished = !result.interrupted;
-          if (turn.listen === 'dictation' && result.text) this.deps.brain.onPartial?.(result.text);
+          if (nextMode === 'dictation' && result.text) this.deps.brain.onPartial?.(result.text);
           break;
         }
         // The mic sometimes fails to open right after playback; one quiet
@@ -357,10 +630,13 @@ export class Conversation {
     } finally {
       if (this.epoch === epoch) {
         this.running = false;
+        this.activeTurnAbort = null;
+        this.cancelThinking = null;
+        this.deps.listener.stopBargeIn?.();
         this.deps.brain.onSessionEnd?.();
         this.deps.keepAwake.off();
         this.dictating = false;
-        this.setPhase('idle', { paused });
+        this.setPhase('idle', { paused, listenMode: undefined });
         if (endedNaturally && finished) this.deps.cues.ended().catch(() => {});
         else this.deps.releaseAudio?.();
       }

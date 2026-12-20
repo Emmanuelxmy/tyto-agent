@@ -22,8 +22,13 @@ const MAIN_HINT = 'Double-tap to start talking, interrupt Tyto, or finish speaki
 const INK_MS = 420;
 // How long a press counts as holding. Long enough for a slow or unsteady tap.
 const HOLD_MS = 800;
-// Also in VoiceOver's Actions rotor, for anyone who finds the gesture hard.
-const PAUSE_ACTIONS = [{ name: 'activate' }, { name: 'pause', label: 'Pause or resume' }];
+// Also in VoiceOver's Actions rotor alongside standard visible buttons.
+const MAIN_ACTIONS = [
+  { name: 'activate' },
+  { name: 'pause', label: 'Pause or resume' },
+  { name: 'done', label: 'Done speaking' },
+  { name: 'help', label: 'Help' },
+];
 // Two activations closer than this are one gesture.
 const SAME_GESTURE_MS = 350;
 
@@ -119,7 +124,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
       // double-tap; it should never open while VoiceOver is still talking.
       isVoiceOverEnabled().then((on) => {
         if (on || left) return;
-        letVoiceOverFinish({ spokenLabel: `${MAIN_LABEL}. ${MAIN_HINT}` }).then(() => {
+        letVoiceOverFinish({ spokenLabel: `${MAIN_LABEL}. ${MAIN_HINT}`, waitForAnnouncement: true }).then(() => {
           if (!left && AppState.currentState === 'active') conversation.start();
         });
       });
@@ -162,7 +167,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     conversation.tap();
   };
 
-  // Two-finger double-tap (VoiceOver), the Actions rotor, or a hold.
+  // Two-finger double-tap (VoiceOver), the Actions rotor, a hold, or the Stop/Pause/Resume button.
   const pauseOrResume = () => {
     const t = Date.now();
     if (t - lastActivation.current < SAME_GESTURE_MS) return;
@@ -170,7 +175,23 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     const pausing = conversation.active;
     conversation.togglePause();
     // Safe to speak: Tyto has just gone silent and the mic is off.
-    if (pausing) announceForVoiceOver('Paused').catch(() => {});
+    if (pausing) announceForVoiceOver('Paused', 'state-paused').catch(() => {});
+  };
+
+  // Standard accessible Done button while listening/dictating (never sends).
+  const finishListening = () => {
+    const t = Date.now();
+    if (t - lastActivation.current < SAME_GESTURE_MS) return;
+    lastActivation.current = t;
+    conversation.done?.();
+  };
+
+  // Standard accessible Help button (contextual, on request only).
+  const askHelp = () => {
+    const t = Date.now();
+    if (t - lastActivation.current < SAME_GESTURE_MS) return;
+    lastActivation.current = t;
+    conversation.help?.();
   };
 
   const openOptions = useCallback(() => {
@@ -238,8 +259,14 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
         onLongPress={() => (conversation.active ? pauseOrResume() : activate())}
         delayLongPress={HOLD_MS}
         onMagicTap={pauseOrResume}
-        accessibilityActions={PAUSE_ACTIONS}
-        onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'pause' ? pauseOrResume() : activate())}
+        accessibilityActions={MAIN_ACTIONS}
+        onAccessibilityAction={(e) => {
+          const action = e.nativeEvent.actionName;
+          if (action === 'pause') pauseOrResume();
+          else if (action === 'done') finishListening();
+          else if (action === 'help') askHelp();
+          else activate();
+        }}
         accessible
         accessibilityRole={STARTS_AUDIO}
         accessibilityLabel={MAIN_LABEL}
@@ -271,7 +298,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
           </View>
         </ScrollView>
         <View
-          style={[styles.lower, { paddingBottom: insets.bottom + space.edge }]}
+          style={[styles.lower, { paddingBottom: insets.bottom + 76 }]}
           onLayout={onAction}
           accessible={false}
           importantForAccessibility="no-hide-descendants"
@@ -283,6 +310,49 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
           </View>
         </View>
       </Pressable>
+      {!private_ && model.outcome !== 'pending' && (
+        <View style={[styles.controls, { paddingBottom: insets.bottom + 12 }]}>
+          {conv.phase === 'listening' && (
+            <Pressable
+              onPress={finishListening}
+              style={({ pressed }) => [styles.controlButton, pressed && styles.controlButtonPressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Done"
+              accessibilityHint="Finishes speaking and reviews your input without sending."
+            >
+              {({ pressed }) => <Text style={[type.state, pressed ? styles.onInk : styles.ink, styles.center]}>Done</Text>}
+            </Pressable>
+          )}
+          {(conv.phase === 'speaking' || conv.phase === 'listening' || conv.phase === 'thinking' || conv.paused) && (
+            <Pressable
+              onPress={pauseOrResume}
+              style={({ pressed }) => [styles.controlButton, pressed && styles.controlButtonPressed]}
+              accessibilityRole="button"
+              accessibilityLabel={conv.phase === 'speaking' ? 'Stop' : conv.paused ? 'Resume' : 'Pause'}
+              accessibilityHint={
+                conv.paused
+                  ? 'Resumes Tyto where you left off.'
+                  : 'Stops Tyto and turns off the microphone.'
+              }
+            >
+              {({ pressed }) => (
+                <Text style={[type.state, pressed ? styles.onInk : styles.ink, styles.center]}>
+                  {conv.phase === 'speaking' ? 'Stop' : conv.paused ? 'Resume' : 'Pause'}
+                </Text>
+              )}
+            </Pressable>
+          )}
+          <Pressable
+            onPress={askHelp}
+            style={({ pressed }) => [styles.controlButton, pressed && styles.controlButtonPressed]}
+            accessibilityRole="button"
+            accessibilityLabel="Help"
+            accessibilityHint="Explains what you can say right now."
+          >
+            {({ pressed }) => <Text style={[type.state, pressed ? styles.onInk : styles.ink, styles.center]}>Help</Text>}
+          </Pressable>
+        </View>
+      )}
       {optionsShown && !private_ && (
         <Pressable
           onLayout={onOptions}
@@ -330,4 +400,25 @@ const styles = StyleSheet.create({
     backgroundColor: colors.paper,
   },
   optionsPressed: { backgroundColor: colors.ink },
+  controls: {
+    position: 'absolute',
+    left: space.edge,
+    right: space.edge,
+    bottom: 0,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  controlButton: {
+    flex: 1,
+    minHeight: 48,
+    justifyContent: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderWidth: 1.5,
+    borderColor: colors.rule,
+    borderRadius: 24,
+    backgroundColor: colors.paper,
+  },
+  controlButtonPressed: { backgroundColor: colors.ink },
 });

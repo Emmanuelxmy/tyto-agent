@@ -67,8 +67,8 @@ export const SCENARIOS: Scenario[] = [
     steps: [{ say: 'the email from ken' }, { say: "what's new" }, { say: 'reply', hears: ['Do you mean'], not: ['Ken'] }] },
 
   // ── Pacing ──
-  { id: 'waits-after-each', area: 'pacing', why: 'Tyto never moves on by itself', emails: INBOX,
-    steps: [{ say: 'list my email' }, { say: 'number four' }, { silence: 1, hears: ['Take your time.'], ends: false }, { silence: 2, hears: ['keep your place'], ends: true }, { reopen: true, hears: ["You're on the email from Mom"] }] },
+  { id: 'waits-after-each', area: 'pacing', why: 'Tyto never moves on or nags on silence', emails: INBOX,
+    steps: [{ say: 'list my email' }, { say: 'number four' }, { silence: 1, not: ['Take your time', 'still here'], ends: true }, { reopen: true, hears: ["You're on the email from Mom"] }] },
   { id: 'a-minute-to-think', area: 'pacing', why: 'Stop, think, come back to the same email', emails: INBOX,
     steps: [{ say: 'the email from ken' }, { say: 'give me a minute', ends: true }, { reopen: true, hears: ["You're on the email from Ken Wu, Chess club."] }, { say: 'reply', hears: ['Replying to Ken Wu'] }] },
   { id: 'straight-through', area: 'pacing', why: 'Continuous reading when asked for, with no questions in between', emails: INBOX,
@@ -77,8 +77,8 @@ export const SCENARIOS: Scenario[] = [
     steps: [{ say: "what's new" }, { say: 'read them all' }, { cutAt: 'Lunch is provided' }, { say: 'when is it due', hears: ['due Friday'] }, { say: 'keep going', hears: [/^Lunch is provided/] }, { play: 1, hears: ['From David Kim'] }] },
   { id: 'choosing-ends-straight-through', area: 'pacing', why: 'Opening one email does not restart the stream', emails: INBOX,
     steps: [{ say: "what's new" }, { say: 'read them all' }, { cutAt: 'Dear families' }, { say: 'number four', hears: ['From Mom'], waits: true }, { say: 'one at a time', hears: ["I'll stop after each one."] }] },
-  { id: 'hints-fade', area: 'pacing', why: 'The same instructions are not repeated after every email', emails: [mom, ken, { ...mom, id: 'mom2', subject: 'More photos' }],
-    steps: [{ say: 'list my email' }, { say: 'yes', hears: ["whenever you're ready"] }, { say: 'next' }, { say: 'next', not: ["whenever you're ready"] }] },
+  { id: 'hints-fade', area: 'pacing', why: 'No unsolicited menus after reading emails', emails: [mom, ken, { ...mom, id: 'mom2', subject: 'More photos' }],
+    steps: [{ say: 'list my email' }, { say: 'yes', not: ["whenever you're ready"] }, { say: 'next', not: ["whenever you're ready"] }, { say: 'next', not: ["whenever you're ready"] }] },
 
   // ── Interruption and topic changes ──
   { id: 'tap-then-keep-going', area: 'interruption', why: 'Resume at the sentence that was cut off', emails: INBOX,

@@ -127,7 +127,7 @@ function cleanName(raw: string): string | undefined {
 // Understood at any point, even while dictating an email, so "pause" can never
 // end up as the message.
 export function isPauseRequest(text: string): boolean {
-  return /^(?:(?:please|tyto|ok|okay|hey) )*pause(?: (?:please|tyto|listening|reading|it|that|for (?:a|one) (?:moment|minute|second|bit)))*$/.test(normalize(text));
+  return /^(?:(?:please|tyto|ok|okay|hey) )*(?:pause(?: (?:please|tyto|listening|reading|it|that|for (?:a|one) (?:moment|minute|second|bit)))*|stop listening)$/.test(normalize(text));
 }
 
 type Rule = [RegExp, (m: RegExpMatchArray) => Command | null];
@@ -176,7 +176,7 @@ const rules: Rule[] = [
     return n ? { kind: 'open', index: n - 1 } : null;
   }],
   [new RegExp(`^(?:open|read|play|hear)(?:\\s+(?:me\\s+)?${PRONOUN})?(?:\\s+to me)?$|^what does it say$|^read (?:it|that|this) to me$`), () => ({ kind: 'open_current' })],
-  [/^(?:read (?:it|that|this|the email|the message) again|read (?:it|that|this) from the (?:top|beginning|start)|from the (?:top|beginning|start)|read (?:it|that|this|the whole thing) in full|read the whole (?:thing|e-?mail|message)|read (?:the )?(?:whole|full|entire) (?:thing|e-?mail|message)|start (?:it )?from the (?:top|beginning))$/, () => ({ kind: 'reread' })],
+  [/^(?:read (?:it|that|this|the email|the message) again|read (?:it|that|this) from the (?:top|beginning|start)|from the (?:top|beginning|start)|read (?:it|that|this|the whole thing) in full|read the whole (?:thing|e-?mail|message)|read (?:the )?(?:whole|full|entire) (?:thing|e-?mail|message)|read (?:the )?exact words|exact words|read (?:it|that|this) verbatim|start (?:it )?from the (?:top|beginning))$/, () => ({ kind: 'reread' })],
 
   // ── list navigation ──
   [/^(?:the )?one before (?:that|this|it)$|^(?:go )?back to the (?:last|previous) (?:one|e-?mail|message)$|^(?:read |open )?the previous (?:one|e-?mail|message)(?: again)?$/, () => ({ kind: 'previous' })],
@@ -207,6 +207,8 @@ const rules: Rule[] = [
     if (!to) return null;
     return m[2] ? { kind: 'reply', to, body: m[2] } : { kind: 'reply', to };
   }],
+  // Direct inline reply without "saying": "Reply, four works ... actually make that four fifteen"
+  [/^(?:reply|respond|write back)\s+(?!to\b|back\b|all\b)(.+)$/, (m) => ({ kind: 'reply', body: m[1] })],
 
   // ── composing ──
   [new RegExp(`^(?:send|write|compose|draft|create|start|new|make)\\s+(?:a\\s+|an\\s+)?(?:new\\s+|quick\\s+)?(?:e-?mail|message|mail|note)(?:\\s+to\\s+(.+?))?(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => composeFrom(m[1], m[2])],
