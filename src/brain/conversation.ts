@@ -1,7 +1,10 @@
 import { createStore } from '../lib/store';
 import { diagnostics } from '../voice/diagnostics';
-import type { BargeInOptions, EndpointReason, ListenMode, ListenResult } from '../voice/listener';
+import type { BargeInOptions, EndpointReason, ListenMode, ListenOptions, ListenResult } from '../voice/listener';
 import type { SpeakOptions, SpeakOutcome } from '../voice/speaker';
+import { speechDiagnostics } from '../voice/speechDiagnostics';
+import type { ListenContext } from '../voice/vocabulary';
+import { matchCommand } from './commands';
 import type { InputMeta, Turn } from './types';
 import { NO_TASK, type TaskView } from './view';
 
@@ -38,12 +41,12 @@ export interface ConversationDeps {
     wordsSpoken?(): number;
   };
   listener: {
-    listen(mode: ListenMode, hints: string[], onReady?: () => void): Promise<ListenResult>;
+    listen(mode: ListenMode, hints: string[], onReady?: () => void, opts?: ListenOptions): Promise<ListenResult>;
     finish(reason?: EndpointReason): void;
     cancel(): void;
     partial?(): string;
     startBargeIn?(opts: BargeInOptions): boolean;
-    promoteBargeInToListen?(mode: ListenMode, hints: string[], onReady?: () => void): Promise<ListenResult> | null;
+    promoteBargeInToListen?(mode: ListenMode, hints: string[], onReady?: () => void, opts?: ListenOptions): Promise<ListenResult> | null;
     stopBargeIn?(): void;
   };
   cues: {
@@ -364,6 +367,18 @@ export class Conversation {
     }
   }
 
+  private listenContextFor(mode: ListenMode): ListenContext {
+    if (mode === 'dictation') return 'dictation';
+    const task = this.readTask();
+    if (task.kind === 'draft' && task.draft) {
+      if (task.draft.stage === 'recipient') return 'recipient';
+      if (task.draft.stage === 'dictating') return 'dictation';
+      return 'review';
+    }
+    if (task.kind === 'message') return 'reading';
+    return 'general';
+  }
+
   private async isVoiceOverOn(): Promise<boolean> {
     if (!this.deps.isVoiceOverRunning) return false;
     try {
@@ -544,10 +559,15 @@ export class Conversation {
           }
         };
 
+        const listenContext = this.listenContextFor(nextMode);
+        const voiceOverNow = await this.isVoiceOverOn();
+        if (!this.alive(epoch)) return;
+        const listenOpts: ListenOptions = { context: listenContext, voiceOverRunning: voiceOverNow };
+
         const promoted = fromBargeIn && this.deps.listener.promoteBargeInToListen
-          ? this.deps.listener.promoteBargeInToListen(nextMode, this.deps.brain.hints(), onReady)
+          ? this.deps.listener.promoteBargeInToListen(nextMode, this.deps.brain.hints(), onReady, listenOpts)
           : null;
-        const result = await (promoted ?? this.deps.listener.listen(nextMode, this.deps.brain.hints(), onReady));
+        const result = await (promoted ?? this.deps.listener.listen(nextMode, this.deps.brain.hints(), onReady, listenOpts));
         if (!this.alive(epoch) || listenId !== this.listenSeq) return;
         this.dictating = false;
         this.cutOff = false;
@@ -558,10 +578,14 @@ export class Conversation {
           this.setPhase('thinking', { heard: result.text, listenMode: undefined });
           this.deps.brain.onCommand?.();
           this.deps.cues.thinking();
+          if (result.diagnosticId !== undefined && speechDiagnostics.isEnabled()) {
+            const matched = matchCommand(result.text);
+            speechDiagnostics.annotateIntent(result.diagnosticId, matched ? matched.kind : `${listenContext}:freeform`);
+          }
           const turnId = ++this.turnSeq;
           const controller = new AbortController();
           this.activeTurnAbort = controller;
-          const voiceOverRunning = await this.isVoiceOverOn();
+          const voiceOverRunning = voiceOverNow;
           const meta: InputMeta = {
             listenId: result.sessionId ?? listenId,
             startedAt: result.startedAt ?? listenStartedAt,

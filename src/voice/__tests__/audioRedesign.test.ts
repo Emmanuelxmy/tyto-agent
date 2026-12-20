@@ -150,7 +150,7 @@ describe('Listener — pause handling, dictation restarts, echo rejection, and b
     expect(native.stop).not.toHaveBeenCalled();
 
     emit('result', { isFinal: true, results: [{ transcript: 'actually make that four fifteen' }] });
-    await jest.advanceTimersByTimeAsync(4000);
+    await jest.advanceTimersByTimeAsync(4500);
     expect(native.stop).toHaveBeenCalledTimes(1);
     emit('end');
 

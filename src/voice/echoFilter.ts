@@ -240,9 +240,11 @@ export function mergeTranscript(committed: string, incoming: string): string {
     return left;
   }
 
-  // Case 3: Boundary overlap (e.g. restart repeated the last 1–6 words).
+  // Case 3: Boundary overlap across recognizer restarts (require >= 2 words so
+  // natural sentence boundaries like "...to four. Four fifteen works." never
+  // drop a real repeated word!).
   const maxOverlap = Math.min(6, leftTokens.length, rightTokens.length);
-  for (let k = maxOverlap; k >= 1; k--) {
+  for (let k = maxOverlap; k >= 2; k--) {
     let match = true;
     for (let i = 0; i < k; i++) {
       if (leftTokens[leftTokens.length - k + i] !== rightTokens[i]) {

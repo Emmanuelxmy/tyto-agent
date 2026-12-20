@@ -6,9 +6,24 @@ import {
   EchoTracker,
   echoTracker as sharedEchoTracker,
   mergeTranscript,
-  needsContinuationGrace,
 } from './echoFilter';
-import { deviceLocale } from './settings';
+import {
+  adaptivePauseThreshold,
+  COMPLETE_COMMAND_PAUSE_MS,
+  DICTATION_HESITATION_PAUSE_MS,
+  DICTATION_PAUSE_MS,
+  type EndpointProfile,
+  HESITATION_COMMAND_PAUSE_MS,
+  STANDARD_COMMAND_PAUSE_MS,
+} from './endpointing';
+import {
+  extractAlternatives,
+  selectBestHypothesis,
+  type SpeechAlternative,
+} from './hypotheses';
+import { recognitionLocale, refreshSupportedRecognitionLocales } from './settings';
+import { speechDiagnostics } from './speechDiagnostics';
+import { buildContextualStrings, type ListenContext, taskHintFor } from './vocabulary';
 
 // Native module; absent in Expo Go and in Jest. Required lazily so the
 // bundle still loads there.
@@ -18,20 +33,30 @@ try {
 } catch {}
 
 // 'decision' is a command given after hearing an email or a list: extra room
-// before the first word, plus pause tolerance for natural mid-sentence thinking.
+// before the first word, plus adaptive pause tolerance for natural thinking.
 export type ListenMode = 'command' | 'decision' | 'dictation';
 
 export type EndpointReason = 'silence' | 'explicitDone' | 'button' | 'restartFlush' | 'interrupt';
+
+export interface ListenOptions {
+  context?: ListenContext;
+  voiceOverRunning?: boolean;
+}
 
 export type ListenResult =
   | {
       kind: 'heard';
       text: string;
+      rawTop?: string;
+      confidence?: number;
+      alternativesCount?: number;
+      diagnosticId?: number;
       sessionId?: number;
       startedAt?: number;
       heardAt?: number;
       stale?: boolean;
       endpointReason?: EndpointReason;
+      endpointProfile?: EndpointProfile;
       echoFiltered?: boolean;
       interruptedSpeech?: boolean;
       bargeInMs?: number;
@@ -48,39 +73,49 @@ export interface BargeInOptions {
   onUserSpeech: (info: { detectedAt: number; preview: string }) => void;
 }
 
-// Tuned silence/end-of-speech thresholds:
-// - Short commands tolerate natural breaths (1.6s) and extend to 3.8s when the
-//   utterance starts dictation ("reply, ...") or trails off on a hesitation or
-//   conjunction ("actually", "and", "but", "um"), so a 3s thinking pause +
-//   mid-sentence correction stays in one turn.
-// - Dictation tolerates a 4.5s thinking pause (5.5s on trailing continuations)
-//   and supports explicit hands-free completion ("done", "that's all") or the
-//   accessible Done control.
-export const PAUSE_MS: Record<ListenMode, number> = { command: 1600, decision: 1600, dictation: 4500 };
-export const CONTINUATION_PAUSE_MS: Record<ListenMode, number> = { command: 3800, decision: 3800, dictation: 5500 };
-export const NO_SPEECH_MS: Record<ListenMode, number> = { command: 7000, decision: 20000, dictation: 12000 };
-export const MAX_MS: Record<ListenMode, number> = { command: 25000, decision: 45000, dictation: 180000 };
+// Exported timing constants for tests and tuning inspection.
+export const PAUSE_MS: Record<ListenMode, number> = {
+  command: STANDARD_COMMAND_PAUSE_MS,
+  decision: STANDARD_COMMAND_PAUSE_MS,
+  dictation: DICTATION_PAUSE_MS,
+};
+export const CONTINUATION_PAUSE_MS: Record<ListenMode, number> = {
+  command: HESITATION_COMMAND_PAUSE_MS,
+  decision: HESITATION_COMMAND_PAUSE_MS,
+  dictation: DICTATION_HESITATION_PAUSE_MS,
+};
+export const QUICK_COMMAND_PAUSE_MS = COMPLETE_COMMAND_PAUSE_MS;
+export const NO_SPEECH_MS: Record<ListenMode, number> = { command: 7000, decision: 20000, dictation: 14000 };
+export const MAX_MS: Record<ListenMode, number> = { command: 30000, decision: 50000, dictation: 180000 };
 
 // Active voice energy (from iOS volumechange dB scale -2..10) delays silence
-// endpointing so ASR latency never chops the user off mid-word.
+// endpointing so ASR latency or slow speech never chops the user off mid-word.
 const SPEECH_ENERGY_DB = 2.2;
-const SPEECH_ENERGY_HOLD_MS = 900;
-const MAX_DICTATION_RESTARTS = 6;
-const STOP_FALLBACK_MS = 1500;
+const SPEECH_ENERGY_HOLD_MS = 1000;
+const MAX_DICTATION_RESTARTS = 8;
+// Allow Apple's SFSpeechRecognitionTask time to emit the final syllable after stop().
+const STOP_FALLBACK_MS = 1800;
+const MAX_ALTERNATIVES = 5;
 
 interface Session {
   id: number;
   mode: ListenMode;
+  context: ListenContext;
+  voiceOverRunning: boolean;
+  locale: string;
   hints: string[];
   resolve: (r: ListenResult) => void;
   committed: string;  // finalized segments banked across pauses/restarts
   current: string;    // latest interim transcript of the segment in progress
+  currentAlternatives: SpeechAlternative[]; // N-best for the segment in progress
+  lastAlternatives: SpeechAlternative[];    // N-best from the most recent non-empty result
   startedAt: number;
   lastChangeAt: number;
   lastFinalAt: number;
   lastSpeechEnergyAt: number;
   intent: 'listening' | 'finishing' | 'cancelling';
   endpointReason: EndpointReason;
+  endpointProfile?: EndpointProfile;
   // True once native 'start' has fired for the current recognizer task.
   nativeStarted: boolean;
   // True while native recognition is live (cleared on 'end' so we never emit a
@@ -99,8 +134,10 @@ interface Session {
 interface BargeInSession {
   id: number;
   hints: string[];
+  locale: string;
   committed: string;
   current: string;
+  lastAlternatives: SpeechAlternative[];
   startedAt: number;
   lastChangeAt: number;
   lastFinalAt: number;
@@ -118,10 +155,15 @@ export const micLevelStore = createStore(0);
 // Live partial text during active dictation (never logged to diagnostics).
 export const partialTextStore = createStore('');
 
+function defaultContextFor(mode: ListenMode): ListenContext {
+  return mode === 'dictation' ? 'dictation' : 'general';
+}
+
 export class Listener {
   private session: Session | null = null;
   private bargeIn: BargeInSession | null = null;
   private nextSessionId = 0;
+  private localesWarmed = false;
 
   constructor(
     private readonly nativeMod: any = native,
@@ -160,6 +202,12 @@ export class Listener {
     }
   }
 
+  private warmLocalesOnce(): void {
+    if (this.localesWarmed || !this.nativeMod?.getSupportedLocales) return;
+    this.localesWarmed = true;
+    refreshSupportedRecognitionLocales(this.nativeMod).catch(() => {});
+  }
+
   // Start echo-guarded voice monitoring while Tyto is speaking. Pure TTS echo
   // is rejected; real user speech invokes `onUserSpeech` immediately so the
   // conversation loop can stop TTS (<300ms) and promote this exact live
@@ -167,12 +215,16 @@ export class Listener {
   startBargeIn(opts: BargeInOptions): boolean {
     this.stopBargeIn();
     if (this.session || !this.nativeMod?.start) return false;
+    this.warmLocalesOnce();
     const now = Date.now();
+    const locale = recognitionLocale();
     const b: BargeInSession = {
       id: ++this.nextSessionId,
       hints: opts.hints ?? [],
+      locale,
       committed: '',
       current: '',
+      lastAlternatives: [],
       startedAt: now,
       lastChangeAt: now,
       lastFinalAt: 0,
@@ -187,12 +239,13 @@ export class Listener {
     noteAudioUse();
     try {
       this.nativeMod.start({
-        lang: deviceLocale(),
+        lang: locale,
         interimResults: true,
         continuous: true,
+        maxAlternatives: MAX_ALTERNATIVES,
         addsPunctuation: false,
         iosTaskHint: 'unspecified',
-        contextualStrings: ['Tyto', 'wait', 'stop', 'pause', 'reply', ...(opts.hints ?? [])].slice(0, 100),
+        contextualStrings: buildContextualStrings('command', 'general', ['wait', 'stop', 'pause', ...(opts.hints ?? [])]),
         iosCategory: BARGE_IN_SESSION,
         iosVoiceProcessingEnabled: true,
         volumeChangeEventOptions: { enabled: true, intervalMillis: 100 },
@@ -206,19 +259,30 @@ export class Listener {
 
   // Promote an active barge-in monitor straight into a listening turn without
   // restarting the microphone or dropping any buffered first words.
-  promoteBargeInToListen(mode: ListenMode, hints: string[] = [], onReady?: () => void): Promise<ListenResult> | null {
+  promoteBargeInToListen(
+    mode: ListenMode,
+    hints: string[] = [],
+    onReady?: () => void,
+    opts: ListenOptions = {},
+  ): Promise<ListenResult> | null {
     const b = this.bargeIn;
     if (!b || !b.nativeActive) return null;
     this.bargeIn = null;
     return new Promise((resolve) => {
       const now = Date.now();
+      const context = opts.context ?? defaultContextFor(mode);
       const session: Session = {
         id: b.id,
         mode,
+        context,
+        voiceOverRunning: !!opts.voiceOverRunning,
+        locale: b.locale,
         hints,
         resolve,
         committed: b.committed,
         current: b.current,
+        currentAlternatives: b.lastAlternatives,
+        lastAlternatives: b.lastAlternatives,
         startedAt: b.triggeredAt ?? b.startedAt,
         lastChangeAt: b.lastChangeAt || now,
         lastFinalAt: b.lastFinalAt,
@@ -255,19 +319,32 @@ export class Listener {
     micLevelStore.set(0);
   }
 
-  listen(mode: ListenMode, hints: string[] = [], onReady?: () => void): Promise<ListenResult> {
+  listen(
+    mode: ListenMode,
+    hints: string[] = [],
+    onReady?: () => void,
+    opts: ListenOptions = {},
+  ): Promise<ListenResult> {
     this.stopBargeIn();
     this.cancel();
     if (!this.nativeMod) return Promise.resolve({ kind: 'error', reason: 'unavailable' });
+    this.warmLocalesOnce();
     return new Promise((resolve) => {
       const now = Date.now();
+      const context = opts.context ?? defaultContextFor(mode);
+      const locale = recognitionLocale();
       const session: Session = {
         id: ++this.nextSessionId,
         mode,
+        context,
+        voiceOverRunning: !!opts.voiceOverRunning,
+        locale,
         hints,
         resolve,
         committed: '',
         current: '',
+        currentAlternatives: [],
+        lastAlternatives: [],
         startedAt: now,
         lastChangeAt: now,
         lastFinalAt: 0,
@@ -297,15 +374,19 @@ export class Listener {
       s.nativeActive = true;
       s.nativeStarted = false;
       this.nativeMod.start({
-        lang: deviceLocale(),
+        lang: s.locale,
         interimResults: true,
-        // Continuous mode keeps recognition alive across short pauses; our
-        // voice-activity + continuation-aware endpointing decides when done.
+        // Continuous mode keeps recognition alive across pauses; our adaptive
+        // voice-activity + continuation endpointing decides when done.
         continuous: true,
+        maxAlternatives: MAX_ALTERNATIVES,
         addsPunctuation: s.mode === 'dictation',
-        iosTaskHint: s.mode === 'dictation' ? 'dictation' : 'unspecified',
-        contextualStrings: ['Tyto', 'inbox', 'unread', 'archive', 'reply', ...s.hints].slice(0, 100),
+        iosTaskHint: taskHintFor(s.mode),
+        contextualStrings: buildContextualStrings(s.mode, s.context, s.hints),
         iosCategory: RECOGNITION_SESSION,
+        // Hardware noise suppression + AGC + AEC when VoiceOver is off; kept
+        // off under VoiceOver to avoid ducking or distorting screen-reader audio.
+        iosVoiceProcessingEnabled: !s.voiceOverRunning,
         volumeChangeEventOptions: { enabled: true, intervalMillis: 100 },
       });
     } catch {
@@ -395,6 +476,18 @@ export class Listener {
     }
   }
 
+  private filterEchoAlternatives(alts: SpeechAlternative[], now: number): { cleaned: SpeechAlternative[]; isPureEcho: boolean; stripped: boolean } {
+    const cleaned: SpeechAlternative[] = [];
+    let stripped = false;
+    for (const alt of alts) {
+      const check = this.echo.evaluate(alt.transcript, now);
+      if (check.isEcho || !check.cleaned) continue;
+      if (check.strippedWords > 0) stripped = true;
+      cleaned.push({ ...alt, transcript: check.cleaned });
+    }
+    return { cleaned, isPureEcho: alts.length > 0 && cleaned.length === 0, stripped };
+  }
+
   private onResult(e: any) {
     if (this.bargeIn) {
       this.onBargeInResult(this.bargeIn, e);
@@ -404,22 +497,19 @@ export class Listener {
     // Ignore late recognition results from a previous session before the new
     // native session has actually started, or once cancelled.
     if (!s || !s.nativeStarted || s.intent === 'cancelling') return;
-    const raw = String(e?.results?.[0]?.transcript ?? '').trim();
-    if (!raw) return;
+    const rawAlts = extractAlternatives(e);
+    if (!rawAlts.length) return;
 
     const now = Date.now();
-    // Filter TTS self-echo / post-playback acoustic tail so Tyto never treats
-    // its own synthesized speech as a user instruction.
-    const echoCheck = this.echo.evaluate(raw, now);
-    if (echoCheck.isEcho) {
+    const { cleaned: alts, isPureEcho, stripped } = this.filterEchoAlternatives(rawAlts, now);
+    if (isPureEcho || !alts.length) {
       s.echoFiltered = true;
       diagnostics.record({ kind: 'barge_in_echo_rejected', mode: s.mode });
       return;
     }
-    const text = echoCheck.cleaned;
-    if (echoCheck.strippedWords > 0) s.echoFiltered = true;
-    if (!text) return;
+    if (stripped) s.echoFiltered = true;
 
+    const topText = alts[0].transcript;
     const pauseBeforeSegmentMs = s.current === '' && s.lastFinalAt > 0
       ? Math.max(0, now - s.lastFinalAt)
       : Math.max(0, now - s.lastChangeAt);
@@ -428,10 +518,11 @@ export class Listener {
     // so a standalone post-pause "done" / "that's all" is recognized and stripped
     // cleanly without ever being mistaken for quoted draft text.
     if (s.mode === 'dictation' && s.intent === 'listening') {
-      const check = detectDictationCompletion(s.committed, text, pauseBeforeSegmentMs);
+      const check = detectDictationCompletion(s.committed, topText, pauseBeforeSegmentMs);
       if (check.completed) {
         s.committed = check.body;
         s.current = '';
+        s.currentAlternatives = [];
         s.lastChangeAt = now;
         s.endpointReason = 'explicitDone';
         partialTextStore.set(check.body);
@@ -440,13 +531,24 @@ export class Listener {
       }
     }
 
+    // Keep N-best alternatives for final context-aware selection without
+    // prematurely locking onto an unstable partial transcript.
+    s.lastAlternatives = alts;
+
     if (e?.isFinal) {
-      s.committed = mergeTranscript(s.committed, text);
+      // Only apply N-best context disambiguation when banking a finalized
+      // standalone command segment (never during dictation).
+      const chosen = s.mode === 'dictation'
+        ? topText
+        : (!s.committed ? selectBestHypothesis(alts, s.mode, s.context).text : topText);
+      s.committed = mergeTranscript(s.committed, chosen);
       s.current = '';
+      s.currentAlternatives = [];
       s.lastFinalAt = now;
     } else {
-      if (text === s.current) return;
-      s.current = text;
+      if (topText === s.current && alts.length === s.currentAlternatives.length) return;
+      s.current = topText;
+      s.currentAlternatives = alts;
     }
     s.lastChangeAt = now;
 
@@ -456,8 +558,9 @@ export class Listener {
 
   private onBargeInResult(b: BargeInSession, e: any) {
     if (!b.nativeStarted) return;
-    const raw = String(e?.results?.[0]?.transcript ?? '').trim();
-    if (!raw) return;
+    const rawAlts = extractAlternatives(e);
+    if (!rawAlts.length) return;
+    const raw = rawAlts[0].transcript;
     const now = Date.now();
     const check = this.echo.isRealBargeInSpeech(raw, now);
     if (!check.triggered) {
@@ -466,6 +569,7 @@ export class Listener {
     }
     const cleaned = check.cleaned;
     if (cleaned.length < raw.length) b.echoFiltered = true;
+    b.lastAlternatives = [{ ...rawAlts[0], transcript: cleaned }, ...rawAlts.slice(1)];
     if (e?.isFinal) {
       b.committed = mergeTranscript(b.committed, cleaned);
       b.current = '';
@@ -571,22 +675,19 @@ export class Listener {
     if (now - s.startedAt >= MAX_MS.dictation) return false;
     const said = this.text(s).trim();
     if (!said) return now - s.startedAt < NO_SPEECH_MS.dictation;
-    return now - Math.max(s.lastChangeAt, s.lastSpeechEnergyAt) < this.effectivePauseMs(s, said);
+    const { pauseMs } = adaptivePauseThreshold(s.mode, said);
+    return now - Math.max(s.lastChangeAt, s.lastSpeechEnergyAt) < pauseMs;
   }
 
   private restartDictation(s: Session): void {
     s.committed = this.text(s).trim();
     s.current = '';
+    s.currentAlternatives = [];
     s.restarting = true;
     s.restartCount += 1;
     s.lastFinalAt = Date.now();
     diagnostics.record({ kind: 'listen_restart', mode: s.mode, restartCount: s.restartCount });
     this.startNativeTask(s);
-  }
-
-  private effectivePauseMs(s: Session, said: string): number {
-    if (needsContinuationGrace(said)) return CONTINUATION_PAUSE_MS[s.mode];
-    return PAUSE_MS[s.mode];
   }
 
   private tick() {
@@ -599,9 +700,13 @@ export class Listener {
     const recentlySpoke = s.lastSpeechEnergyAt > 0 && now - s.lastSpeechEnergyAt < SPEECH_ENERGY_HOLD_MS;
     const lastActivityAt = Math.max(s.lastChangeAt, s.lastSpeechEnergyAt);
 
-    if (said && !recentlySpoke && now - lastActivityAt > this.effectivePauseMs(s, said)) {
-      s.endpointReason = 'silence';
-      return this.stopNative(s, 'finishing');
+    if (said && !recentlySpoke) {
+      const { pauseMs, profile } = adaptivePauseThreshold(s.mode, said);
+      if (now - lastActivityAt > pauseMs) {
+        s.endpointReason = 'silence';
+        s.endpointProfile = profile;
+        return this.stopNative(s, 'finishing');
+      }
     }
     if (!said && !recentlySpoke && now - s.startedAt > NO_SPEECH_MS[s.mode]) {
       s.endpointReason = 'silence';
@@ -621,26 +726,89 @@ export class Listener {
     s.fallback = setTimeout(() => this.settleWithText(s), STOP_FALLBACK_MS);
   }
 
+  private resolveFinalHypothesis(s: Session): {
+    text: string;
+    rawTop: string;
+    confidence: number;
+    selectedIndex: number;
+    selectionReason: ReturnType<typeof selectBestHypothesis>['reason'];
+    alternatives: SpeechAlternative[];
+  } {
+    const combined = this.text(s).trim();
+    if (!combined) {
+      return { text: '', rawTop: '', confidence: 0, selectedIndex: 0, selectionReason: 'top_default', alternatives: [] };
+    }
+    // Only run N-best on a single-segment utterance (or merge current segment
+    // alternatives onto accumulated `s.committed`). Never overwrite multi-segment
+    // `s.committed` with just the final segment's `s.lastAlternatives`!
+    const singleSegmentFinal =
+      s.current === ''
+      && s.lastAlternatives.length > 0
+      && s.lastAlternatives[0].transcript.trim() === combined;
+
+    const candidateAlts = s.currentAlternatives.length
+      ? s.currentAlternatives.map((alt) => ({ ...alt, transcript: mergeTranscript(s.committed, alt.transcript) }))
+      : singleSegmentFinal
+        ? s.lastAlternatives
+        : [{ transcript: combined, confidence: s.lastAlternatives[0]?.confidence ?? 0 }];
+
+    const picked = selectBestHypothesis(candidateAlts, s.mode, s.context);
+    return {
+      text: picked.text || combined,
+      rawTop: picked.rawTop || combined,
+      confidence: picked.confidence,
+      selectedIndex: picked.selectedIndex,
+      selectionReason: picked.reason,
+      alternatives: picked.alternatives,
+    };
+  }
+
   private settleWithText(s: Session) {
     if (this.session !== s) return;
-    const said = this.text(s).trim();
+    const resolved = this.resolveFinalHypothesis(s);
+    const said = resolved.text.trim();
     const now = Date.now();
+    const durationMs = now - s.startedAt;
     diagnostics.record({
       kind: 'listen_end',
       mode: s.mode,
-      durationMs: now - s.startedAt,
+      durationMs,
       reason: said ? s.endpointReason : 'silence',
       restartCount: s.restartCount,
     });
+    const diagEntry = said
+      ? speechDiagnostics.recordTurn({
+          mode: s.mode,
+          context: s.context,
+          locale: s.locale,
+          rawTop: resolved.rawTop,
+          alternatives: resolved.alternatives,
+          finalText: said,
+          selectedIndex: resolved.selectedIndex,
+          selectionReason: resolved.selectionReason,
+          confidence: resolved.confidence,
+          endpointReason: s.endpointReason,
+          endpointProfile: s.endpointProfile,
+          durationMs,
+          restartCount: s.restartCount,
+          echoFiltered: s.echoFiltered,
+        })
+      : null;
+
     this.settle(
       said
         ? {
             kind: 'heard',
             text: said,
+            rawTop: resolved.rawTop,
+            confidence: resolved.confidence,
+            alternativesCount: resolved.alternatives.length,
+            ...(diagEntry ? { diagnosticId: diagEntry.id } : {}),
             sessionId: s.id,
             startedAt: s.startedAt,
             heardAt: now,
             endpointReason: s.endpointReason,
+            ...(s.endpointProfile ? { endpointProfile: s.endpointProfile } : {}),
             ...(s.echoFiltered ? { echoFiltered: true } : {}),
             ...(s.interruptedSpeech ? { interruptedSpeech: true, bargeInMs: s.bargeInMs } : {}),
             ...(s.restartCount ? { restartCount: s.restartCount } : {}),
