@@ -88,6 +88,9 @@ beforeEach(() => {
     speakOutcome: 'done',
   });
   go('active');
+  // Each tap in these tests is a separate, deliberate gesture.
+  let clock = 1_000_000;
+  jest.spyOn(Date, 'now').mockImplementation(() => (clock += 1000));
   jest.spyOn(AppState, 'addEventListener').mockImplementation(((_: string, f: any) => {
     change = f;
     return { remove() {} };
@@ -263,4 +266,103 @@ it('speaks the step after a call if it could not be heard, and does not repeat o
   expect(mockSaid).toHaveLength(1);
   await act(async () => { await change('active'); });
   expect(mockSaid).toHaveLength(1);
+});
+
+const label = () => pressable().props.accessibilityLabel as string;
+const rootGesture = (name: string) => r.root.findAll((n) => typeof n.type === 'string' && !!n.props[name])[0];
+
+it('after an unticked Gmail box, label, screen and voice all say to tick it', async () => {
+  mockState.signIn = 'no_permission';
+  await mount(true);
+  await tap();
+  expect(label()).toBe('Gmail access is off. On Google’s page, tick the Gmail box. Try again.');
+  expect(words()).toContain('On Google’s page, tick the Gmail box.');
+  expect(mockSaid[mockSaid.length - 1]).toBe(
+    "You signed in, but Gmail access wasn't granted. Tap to try again, then tick the Gmail box on Google's page.",
+  );
+});
+
+it('the refused-microphone label says what to turn on, not only "Open Settings"', async () => {
+  mockState.grant = false;
+  await mount();
+  await tap();
+  await tap();
+  expect(label()).toBe('Microphone is off. Turn on Microphone and Speech Recognition for Tyto in Settings. Open Settings.');
+});
+
+it('tells a returning user by label that they are signed out', async () => {
+  await mount(true);
+  expect(label()).toBe("Connect your Gmail. You're signed out of Gmail. Connect Gmail.");
+});
+
+it('a failed sign-in mentions the internet, the usual reason', async () => {
+  mockState.signIn = 'failed';
+  await mount(true);
+  await tap();
+  expect(words()).toContain('Check your internet connection.');
+  expect(mockSaid[mockSaid.length - 1]).toContain("Check that you're online.");
+});
+
+it('speaks again on coming back from Settings with the microphone still off', async () => {
+  mockState.grant = false;
+  await mount();
+  await tap();
+  await tap();
+  await tap();
+  const before = mockSaid.length;
+  go('background');
+  await act(async () => { await change('background'); });
+  go('active');
+  await act(async () => { await change('active'); });
+  expect(mockSaid.slice(before)).toEqual([expect.stringContaining('Microphone or speech recognition is off.')]);
+  await act(async () => { await change('active'); });
+  expect(mockSaid).toHaveLength(before + 1);
+});
+
+it.each(['uncertain', 'timeout', 'failed'])('does not strand the user on "ready" when speech ends as %s', async (outcome) => {
+  await mount(true);
+  mockState.speakOutcome = outcome;
+  await tap();
+  expect(done).toHaveBeenCalledTimes(1);
+});
+
+it('waits on "ready" when a call or Siri cut the voice off', async () => {
+  await mount(true);
+  mockState.speakOutcome = 'interrupted';
+  await tap();
+  expect(done).not.toHaveBeenCalled();
+});
+
+it('a second tap in the same gesture does not skip the next step', async () => {
+  jest.spyOn(Date, 'now').mockImplementation(() => 5_000_000);
+  await mount();
+  await tap();
+  await tap();
+  expect(words()).toContain("Let's hear you.");
+});
+
+it.each(['onAccessibilityEscape', 'onMagicTap'])('%s stops Tyto talking and moves nowhere', async (gesture) => {
+  await mount();
+  mockStop.mockClear();
+  await act(async () => { rootGesture(gesture).props[gesture](); });
+  expect(mockStop).toHaveBeenCalled();
+  expect(words()).toContain("Hi, I'm Tyto.");
+  expect(done).not.toHaveBeenCalled();
+});
+
+it('an escape while VoiceOver is still reading keeps Tyto from starting to talk', async () => {
+  mockState.reader = true;
+  let release = () => {};
+  mockLetVoFinish.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+  await mount();
+  await act(async () => { rootGesture('onAccessibilityEscape').props.onAccessibilityEscape(); });
+  await act(async () => { release(); });
+  expect(mockSaid).toHaveLength(0);
+});
+
+it('keeps the action in view at the largest text sizes, scrolling if it must', async () => {
+  await mount();
+  const scrollers = r.root.findAll((n) => (n.type as any) === 'RCTScrollView');
+  const holdsAction = scrollers.filter((s) => s.findAll((n) => (n.type as any) === 'Text' && n.props.children === 'Get started').length);
+  expect(holdsAction).toHaveLength(1);
 });
