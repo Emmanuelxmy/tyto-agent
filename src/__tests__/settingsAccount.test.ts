@@ -7,6 +7,7 @@ jest.mock('../brain/assistant', () => ({
   made: { deps: [] as any[], all: [] as any[] },
   Assistant: class {
     inFull: boolean | null = null;
+    forgetReadingChoice() { this.inFull = null; }
     constructor(deps: unknown) { const m = jest.requireMock('../brain/assistant').made; m.deps.push(deps); m.all.push(this); }
     async loadPendingSend() {} onSessionEnd() {} view() { return { kind: 'none', unresolvedSend: false }; }
   },
@@ -38,6 +39,13 @@ it.each([['sign out', signOutOfGmail], ['delete my data', deleteMyData]])('%s st
   await expect(old.drafts.set('one', draft)).rejects.toThrow();
 });
 
+it('delete my data starts setup over before signing out brings that screen up', async () => {
+  onboardedStore.set(true);
+  const erasing = deleteMyData();
+  expect(onboardedStore.get()).toBe(false);
+  await erasing;
+});
+
 it('delete my data erases the stored draft and settings, and routes to setup', async () => {
   mockKeychain.set(KEYS.draft, 'x');
   await setReadInFull(true);
@@ -56,11 +64,12 @@ it('the choice on screen beats one said earlier, and voice sees it', async () =>
   expect(mockKeychain.get(KEYS.readInFull)).toBe('yes');
 });
 
-// setReadInFull reaches into this field; fail here if it is ever renamed.
-it('the real assistant still remembers a spoken choice in `inFull`', async () => {
+it('the real assistant forgets a spoken choice when one is made on screen', async () => {
   const { Assistant } = jest.requireActual('../brain/assistant');
   const { makeDeps } = jest.requireActual('../brain/__tests__/fakes');
   const real = new Assistant(makeDeps().deps);
   await real.handle('always read them in full');
   expect(real.inFull).toBe(true);
+  real.forgetReadingChoice();
+  expect(real.inFull).toBeNull();
 });

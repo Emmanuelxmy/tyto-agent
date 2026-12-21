@@ -30,13 +30,15 @@ function rig(answers: { interpret?: Record<string, Partial<Parameters<typeof toC
   const screen = { open: false };
   const made = makeDeps({ emails, ai });
   let voice = 'v1';
+  let before: string | undefined;
   const a = new Assistant({
     ...made.deps,
     settings: { open: () => { screen.open = true; }, close: () => { screen.open = false; }, isOpen: () => screen.open },
     voice: {
       ...made.deps.voice,
       installed: () => [{ id: 'v1', name: 'Ava', quality: 'enhanced', accent: 'American' }, { id: 'v2', name: 'Nathan', quality: 'enhanced', accent: 'American' }] as never,
-      current: () => voice, preview: () => {}, choose: async (id: string) => { voice = id; },
+      current: () => voice, previous: () => before, preview: () => {},
+      choose: async (id: string) => { if (id !== voice) before = voice; voice = id; },
     },
   });
   const say = async (line: string, outcome: 'done' | 'stopped' = 'done') => {
@@ -149,6 +151,13 @@ describe('settings by voice', () => {
     await r.say('close settings');
     expect(r.screen.open).toBe(false);
     expect(r.a.composer.view()!.body).toBe(before);
+  });
+
+  it('stops listening when VoiceOver is about to read the screen', async () => {
+    const r = rig();
+    const t = await r.a.handle('open settings', { voiceOverRunning: true } as never);
+    expect(t.then).toBe('pause');
+    expect(r.screen.open).toBe(true);
   });
 
   it('explains signing out instead of doing it', async () => {

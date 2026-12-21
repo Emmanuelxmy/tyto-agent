@@ -188,7 +188,7 @@ export class Speaker {
           voice,
           volume: 1,
           useApplicationAudioSession: true,
-          onStart: () => { started = true; },
+          onStart: () => { if (!started) diagnostics.stage('speech_started'); started = true; },
           onBoundary: (e?: { charIndex?: number }) => {
             if (gen !== this.generation || settled) return;
             lastWordAt = Date.now();

@@ -35,8 +35,7 @@ export interface AssistantDeps {
   // The settings screen. Absent in tests and tools that have no screen.
   settings?: { open(): void; close(): void; isOpen(): boolean };
   voice: {
-    louder?(): Promise<number | null>;
-    quieter?(): Promise<number | null>;
+    previous?(): string | undefined; // the voice kept before this one
     faster(): Promise<number | null>;
     slower(): Promise<number | null>;
     nextVoice(): Promise<string | null>;
@@ -349,8 +348,8 @@ export class Assistant {
   private voiceTour: VoiceTour | null = null;
   private replyingTo: MailMessage | null = null;
   private recent: string[] = [];     // their own last few requests, never email text
+  private voiceOver = false;         // as of what they last said
   private journal: string[] = [];    // what has happened, in general terms, for the AI
-  private voiceBefore: string | undefined;
 
   private inFull: boolean | null = null;
 
@@ -808,6 +807,7 @@ export class Assistant {
     }
     // Words from before the current question can't answer it or act on mail.
     if (meta?.stale && !this.composer.active) return { say: '' };
+    this.voiceOver = !!meta?.voiceOverRunning;
     this.turnCount += 1;
     this.justMissed = false;
     const news = this.lateNews;
@@ -1560,15 +1560,9 @@ export class Assistant {
         return this.composer.active ? this.composer.resumePrompt() ?? { say: 'Okay.' } : { say: 'Okay.' };
       case 'how_sign_out': return { say: 'Just say "sign me out". It\'s in Settings too.' };
       case 'previous_voice': return this.previousVoice();
-      case 'louder': case 'volume': {
-        const volume = await this.deps.voice.louder?.();
-        if (volume) return { say: 'Okay, is this better?' };
-        return { say: "That's as loud as I go. Your iPhone's volume buttons work while I'm talking." };
-      }
-      case 'quieter': {
-        if (!this.deps.voice.quieter) return { say: "Your iPhone's volume buttons work while I'm talking." };
-        return { say: (await this.deps.voice.quieter()) === null ? "That's as quiet as I go." : 'Okay, is this better?' };
-      }
+      // iOS gives an app no say in how loud its speech is.
+      case 'louder': case 'quieter': case 'volume':
+        return { say: "Your iPhone's volume buttons do that, while I'm talking." };
       case 'resume_draft': return this.composer.unpark() ?? this.composer.recover() ?? { say: "You don't have a draft open." };
       case 'check_sent': return this.checkSent();
       case 'dismiss_pending_send': return this.dismissPendingSend();
@@ -1725,7 +1719,7 @@ export class Assistant {
     };
     if (KEEP_VOICE.test(said)) {
       this.voiceTour = null;
-      await this.keepVoice(here.id, tour.from);
+      await this.keepVoice(here.id);
       return { say: `Okay, I'll use ${here.name} from now on.` };
     }
     if (NEXT_VOICE.test(said)) return step(1);
@@ -2487,19 +2481,24 @@ export class Assistant {
     if (!this.deps.settings) return { say: 'Settings is the button above Home. Or just tell me what to change.' };
     this.composer.invalidateReview();
     this.deps.settings.open();
-    return { say: 'Settings are open. You can also just tell me what to change.' };
+    // With VoiceOver on they'll be listening to it, and so would the microphone.
+    if (this.voiceOver) return { say: 'Settings are open.', then: 'pause' };
+    return { say: 'Settings are open. Or just tell me what to change.' };
+  }
+
+  // The reading choice was made on screen, so what they last said about it is old.
+  forgetReadingChoice(): void {
+    this.inFull = null;
   }
 
   private async previousVoice(): Promise<Turn> {
-    const before = this.voices().find((v) => v.id === this.voiceBefore);
+    const before = this.voices().find((v) => v.id === this.deps.voice.previous?.());
     if (!before || !this.deps.voice.choose) return { say: "I haven't changed voice yet. Want to hear the others?" };
     await this.keepVoice(before.id);
     return { say: `Okay, back to ${before.name}.` };
   }
 
-  // Remembers the one they had, for "go back to the previous voice".
-  private async keepVoice(id: string, from = this.deps.voice.current?.()): Promise<void> {
-    if (from !== id) this.voiceBefore = from;
+  private async keepVoice(id: string): Promise<void> {
     this.deps.voice.preview?.(id);
     await this.deps.voice.choose?.(id);
   }

@@ -550,6 +550,8 @@ export class Conversation {
       turn = this.deps.brain.opener(resumed);
     }
 
+    // The listen this turn answers, so a delay can be traced to its stage.
+    let answering: number | undefined;
     let silences = 0;
     let endedNaturally = false;
     let paused = false;
@@ -596,6 +598,8 @@ export class Conversation {
           }
 
           let outcome: SpeakOutcome = 'failed';
+          if (answering !== undefined) diagnostics.stage('speech_requested', answering, this.turnSeq);
+          answering = undefined;
           try {
             outcome = await this.deps.speaker.speak(
               turn.say,
@@ -755,7 +759,10 @@ export class Conversation {
               ? { interruptedSpeech: true, bargeInMs: result.bargeInMs }
               : {}),
           };
+          answering = meta.listenId;
+          diagnostics.stage('brain_start', answering, turnId);
           const thought = await this.think(this.ask(result.text, meta), epoch);
+          diagnostics.stage('brain_end', answering, turnId);
           if (this.activeTurnAbort === controller) this.activeTurnAbort = null;
           if (!this.alive(epoch)) return;
           if (thought.cancelled) {

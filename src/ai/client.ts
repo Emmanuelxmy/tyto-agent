@@ -1,3 +1,4 @@
+import { diagnostics } from '../voice/diagnostics';
 import { getIdentityToken } from '../auth/google';
 import { SERVER_URL } from '../config';
 import type { Command } from '../brain/commands';
@@ -39,6 +40,7 @@ async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
+    diagnostics.stage('network_start');
     const res = await fetch(`${SERVER_URL}/api/ai`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -46,6 +48,7 @@ async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
       signal: controller.signal,
     });
     const data = await res.json().catch(() => null);
+    diagnostics.stage('network_end');
     if (!res.ok || !data?.ok) {
       if (res.status === 400 && payload.task === 'interpret' && payload.v === protocol && protocol > 2) protocol = (protocol - 1) as 2 | 3 | 4;
       if (res.status === 400 && (payload.task === 'review' || (payload.task === 'draft' && payload.v === 2))) writer = 'old';

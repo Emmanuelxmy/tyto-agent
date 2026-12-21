@@ -11,14 +11,15 @@ import { memorySpellings, type SpellingMemory } from './brain/spelling';
 import { memoryStyle, type StyleMemory } from './brain/compose';
 import { gmail } from './gmail/api';
 import { cachedContact, findContacts, knownNames, rememberContact, selfNameHints } from './gmail/contacts';
-import { resetOnboarded } from './lib/onboarding';
+import { onboardedStore, resetOnboarded } from './lib/onboarding';
 import { deleteKey, KEYS, readKey, wipeAll, writeKey } from './lib/secure';
 import { createStore } from './lib/store';
 import { spokenVersion } from './lib/version';
+import { closeSettings, openSettings, settingsStore } from './settingsScreen';
 import { releaseAudioSessionSoon, restoreAudioSessionAfterInterruption } from './voice/audioSession';
 import { cues } from './voice/cues';
 import { listener } from './voice/listener';
-import { chooseVoice, currentVoiceId, faster, installedVoices, loadVoiceSettings, nextVoice, previewVoice, slower } from './voice/settings';
+import { chooseVoice, currentVoiceId, previousVoiceId, faster, installedVoices, loadVoiceSettings, nextVoice, previewVoice, slower } from './voice/settings';
 import { speaker } from './voice/speaker';
 import { isVoiceOverEnabled, waitForVoiceOverSilence } from './voice/voiceover';
 
@@ -36,7 +37,7 @@ function saveReadInFull(full: boolean): Promise<void> {
 // The choice made on screen. The assistant remembers what it was last told out
 // loud and would prefer that to the stored value, so make it forget.
 export function setReadInFull(full: boolean): Promise<void> {
-  (assistant as unknown as { inFull: boolean | null }).inFull = null;
+  assistant.forgetReadingChoice();
   return saveReadInFull(full);
 }
 
@@ -116,6 +117,9 @@ async function signOutScope(mine: Scope): Promise<void> {
 
 async function eraseScope(mine: Scope): Promise<void> {
   mine.live = false;
+  // Before signing out, which is what brings up the setup screen: it decides on
+  // sight whether this is someone coming back or someone starting over.
+  onboardedStore.set(false);
   await signOut();
   await wipeAll();
   readInFullStore.set(false);
@@ -144,7 +148,8 @@ function makeAssistant(): Assistant {
       cached: cachedContact,
       remember: rememberContact,
     },
-    voice: { faster, slower, nextVoice, installed: installedVoices, current: currentVoiceId, preview: previewVoice, choose: chooseVoice },
+    voice: { faster, slower, nextVoice, installed: installedVoices, current: currentVoiceId, previous: previousVoiceId, preview: previewVoice, choose: chooseVoice },
+    settings: { open: () => openSettings('voice'), close: closeSettings, isOpen: () => settingsStore.get().open },
     reading: {
       inFull: () => readInFullStore.get(),
       setInFull: saveReadInFull,

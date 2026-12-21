@@ -125,7 +125,19 @@ export async function loadVoiceSettings(): Promise<void> {
     speed: (SPEEDS as readonly number[]).includes(speed) ? speed : 1,
     voiceId: saved ?? best,
   });
+  kept = saved ?? best;
+  previous = undefined;
 }
+
+// The voice kept before this one, for "go back to the previous voice". It can
+// have been chosen out loud or on screen; samples in between don't count.
+let kept: string | undefined;
+let previous: string | undefined;
+function keep(id: string | undefined): void {
+  if (id !== kept) previous = kept;
+  kept = id;
+}
+export const previousVoiceId = () => (previous && installedIds.has(previous) ? previous : undefined);
 
 export function voiceIsInstalled(id: string | undefined): boolean {
   return !id || installedIds.size === 0 || installedIds.has(id);
@@ -169,6 +181,7 @@ export function previewVoice(id: string | undefined): void {
 // is ignored on the next launch (see loadVoiceSettings), and speech that
 // fails in a chosen voice is retried in the default one (speaker.ts).
 export async function chooseVoice(id: string | undefined): Promise<void> {
+  keep(id);
   voiceStore.set((s) => ({ ...s, voiceId: id }));
   if (id) await writeKey(KEYS.voiceId, id);
 }
@@ -178,6 +191,7 @@ export async function nextVoice(): Promise<string | null> {
   if (voices.length < 2) return null;
   const current = voices.findIndex((v) => v.identifier === voiceStore.get().voiceId);
   const next = voices[(current + 1) % voices.length];
+  keep(next.identifier);
   voiceStore.set((s) => ({ ...s, voiceId: next.identifier }));
   await writeKey(KEYS.voiceId, next.identifier);
   return next.name;
