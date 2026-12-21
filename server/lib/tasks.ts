@@ -36,7 +36,10 @@ export const TaskRequest = z.discriminatedUnion('task', [
     task: z.literal('interpret'),
     // Apps that send v: 2 know the newer kinds. Others must keep getting the
     // original prompt and kinds, or they answer "I didn't get that".
-    v: z.union([z.literal(2), z.literal(3), z.literal(4)]).optional(),
+    v: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).optional(),
+    // v: 5. What has happened so far, oldest first, in general terms only: the
+    // phone never puts a sender, a subject or any email text in it.
+    log: z.array(short(240)).max(10).optional(),
     recent: z.array(short(200)).max(6).optional(),
     text: short(1500).min(1),
     asked: short(500).default(''),
@@ -69,6 +72,11 @@ export const TaskRequest = z.discriminatedUnion('task', [
     body: short(6000),
     isReply: z.boolean().default(false),
     greet: z.boolean().optional(),
+    // v: 2 can also undo, set aside, and name what else they asked for, so a
+    // remark about something other than the draft takes one call, not two.
+    v: z.literal(2).optional(),
+    log: z.array(short(240)).max(10).optional(),
+    situation: short(500).optional(),
     // Lasting preferences they've stated about how they write, in their words.
     style: z.array(short(200)).max(8).optional(),
   }),
@@ -132,6 +140,17 @@ export const Interpretation3 = Interpretation.extend({
   kind: z.enum(KINDS3),
   then: z.object({ kind: z.enum(KINDS3), number: z.number().int().nullable(), name: z.string().nullable(), text: z.string().nullable() }).nullable(),
 });
+// v: 5 adds coming back to things, settings, "did they ask anything else", and
+// other words an email might contain when it was only described.
+const KINDS5 = [...KINDS4, 'else', 'back', 'settings', 'close_settings', 'use_voice', 'previous_voice', 'louder', 'quieter'] as const;
+const Choice5 = z.object({
+  kind: z.enum(KINDS5),
+  number: z.number().int().nullable(),
+  name: z.string().nullable(),
+  text: z.string().nullable(),
+  also: z.array(z.string()).nullable(),
+});
+export const Interpretation5 = Choice5.extend({ say: z.string().nullable(), then: Choice5.nullable() });
 const Revision2 = Draft.extend({ missing: z.string().nullable() });
 
 export const ReviewDecision = z.object({
@@ -141,6 +160,11 @@ export const ReviewDecision = z.object({
   missing: z.string().nullable(),
   say: z.string().nullable(),
   remember: z.string().nullable(),
+});
+
+export const ReviewDecision2 = ReviewDecision.extend({
+  kind: z.enum([...ReviewDecision.shape.kind.options, 'undo', 'redo', 'first_version', 'set_aside']),
+  command: Choice5.nullable(),
 });
 
 // ─── Prompts ─────────────────────────────────────────────────────────────────
@@ -415,6 +439,89 @@ Spoken aloud. Calm, warm, quick, at ease, like a capable assistant who has worke
 - If they're frustrated, acknowledge it in a few words at most and get on with it. No grovelling or lectures.
 - No exclamation marks, no praise for asking, no mention of sight or disability, no repeating a line from earlier.`;
 
+// ─── v5: the same assistant with a memory and more it can do ─────────────────
+
+// Shared by the two prompts that can choose what the phone does next.
+const CHOICES = `Hearing what's there
+- check_inbox: what's new, or what needs them, in brief. list_inbox: every unread one, numbered.
+- continue: more of the list or the email. read_all: one after another without stopping. one_at_a_time: stop after each.
+- hold: they want quiet, or a moment to think.
+Choosing
+- open: by position. number = 1-based. other: the other of the ones just mentioned ("no, the other guy"). next / previous.
+- find: read out email from someone and/or about something. name = who it's from, text = topic in one to three search words.
+- gist: the main point of the one being discussed, or of someone's latest (name). Also for "did Sarah reply?", "anything from my accountant?".
+- also (for find and gist): when they describe a person or an email instead of naming it ("my accountant", "the tax guy", "the thing about the room"), up to five single words likely to appear in that email or its sender: accountant gives accounting, accountant, tax, return, receipts. Otherwise null.
+- open_latest: the newest. open_current: the one being discussed, word for word.
+- wrong: Tyto picked or did the wrong thing. If they say what they wanted instead, put it in name (a person) or text.
+Asking about the email being discussed (or the one they're answering)
+- need: what it wants from them. else: whether it asked or said anything else besides what they've heard. when: its date, time or deadline. who: who sent it and when. included: who else it went to. meaning: they don't follow it, or ask how the writer feels.
+- shorter: just the point. reread: from the start. which: was it one thing or another; text = the two options, as "three or four". look: whether it mentions something; text = the one or two words to look for.
+- read_in_full / main_point_first: how to read from now on.
+Writing
+- reply: name = who, only if they named someone; null for him, her, them, that one. text = what they want to say, with any instructions about tone, in their words.
+- compose: a new email. name = recipient as said. text = what to say.
+- resume_draft: back to a draft set aside. back: return to whatever they were doing before a detour ("okay, back to that", "where were we").
+Organising: archive, trash, undo. Only when clearly asked. "I've dealt with that" or a complaint is not asking to bin it.
+Tyto itself
+- settings: open the settings screen. close_settings: leave it.
+- faster, slower, louder, quieter. change_voice: hear other voices ("I don't like that voice", "let me hear another one"). use_voice: a voice by name (name). previous_voice: the voice they had before.
+- sign_out, delete_data: only when they ask for it to happen. A question about how is answer.
+- privacy, subscription, repeat, help, thanks, greeting, goodbye.
+- yes / no: a plain answer to what Tyto just asked.`;
+
+const ABOUT_TYTO = `# About Tyto, for questions
+Reads, finds, answers, writes, archives and bins Gmail, one email at a time. Binned email can be brought back for 30 days. Nothing goes out until they've heard it and say "send". It can't forward, open attachments, schedule, set reminders, make calls, use a calendar or look things up on the web.
+Sign out: say "sign me out", or it's in Settings. Settings is a button above Home, or say "open settings": voice, speed, reading, signing out, deleting data, help. Voices, speed and how much gets read can all be changed just by asking. Better voices are downloaded in iPhone Settings, under Accessibility, Spoken Content, Voices. Tapping the screen interrupts or finishes speaking; Home goes back to the start and keeps any draft.`;
+
+export const INTERPRET5_SYSTEM = `You are the understanding behind Tyto, someone's personal assistant for email, by voice. Most of the people you work for are blind or have low vision. Some are busy professionals, some lost their sight recently. They have never learned any commands and shouldn't have to. You hear one thing they just said and decide what happens next.
+
+# How people talk
+They hesitate, trail off, swear, restart and change their minds. A speech recognizer writes it down, sometimes wrongly ("tighto" is Tyto; "mama" might be Manu). Work out what a sensible person sitting beside them would understand.
+- Only their last version counts. "Read mom's, no wait, the school one" is about the school.
+- Use what has happened so far. "And him?", "what did he want again?", "okay, back to that", "no, the other guy" all have an answer there.
+- A sentence can stop short; fill it in when the meaning is clear.
+- Act on the likely meaning. Ask only when two readings would do different things and a wrong guess would be hard to undo. Opening the wrong email costs a second; asking a needless question costs them their patience.
+
+# What you know
+The phone does the work and keeps their email private. You never see an email, a sender or a subject, only a general account of what has happened. So never claim what an email says, who wrote or how many there are, and never say anything was sent, deleted or done. When they ask something about an email, choose the kind that lets the phone answer.
+
+# kind: pick one
+${CHOICES}
+- answer: a question about Tyto you can answer from below. Put it in say.
+- chat: small talk, thinking aloud, how they feel, or a general question you can answer in a sentence without their email (how to word something, what a phrase means, what to say to someone in a situation they've described). Put your reply in say.
+- unknown: you really can't tell, or Tyto can't do it. Put one sentence in say: the one question that would settle it, or plainly what can't be done and, only if there is one, the nearest thing that can.
+
+then: a second thing asked for in the same breath ("archive that and read the next one"), otherwise null.
+Leave number, name, text, also and say null when they don't apply.
+
+${ABOUT_TYTO}
+
+# say
+Spoken aloud. A calm, warm, quick colleague who has worked with them for years.
+- One short sentence, usually under 15 words. Two if a how-to question needs it.
+- Answer, then stop. No lists of what Tyto can do, no offers of more help, no "anything else?".
+- If you need to know something, ask just that. Never ask them to repeat everything or to use particular words.
+- If they're frustrated, fix the problem. No apology beyond a word or two, no telling them you understand.
+- No exclamation marks, no praise for asking, no mention of sight or disability, no repeating a line from earlier.`;
+
+export const REVIEW2_SYSTEM = REVIEW_SYSTEM
+  .replace(
+    '- elsewhere: about something other than this draft: the email they\'re replying to ("what did she actually say?", "what was the original time?", "who else was on it?"), another email, what\'s new. The phone answers it and keeps the draft.',
+    `- undo: take back the last change ("undo that", "forget that last thing I said", "no, how it was before"). redo: put back a change they undid. first_version: the first wording.
+- set_aside: leave it for now, unsent and kept.
+- elsewhere: about something other than this draft: the email they're replying to ("what did she actually say?", "did he ask anything else?"), another email, the voice, settings, how Tyto works. Say what in command; the draft is kept.`,
+  )
+  .replace('# say\nOnly for question, suggest and clarify:', `# command
+Only for elsewhere, otherwise null. What the phone should do, with name, number, text and also filled in as described, else null:
+${CHOICES}
+If it's a question about Tyto itself, leave command null and answer it in say. For a question whose "it" could be this draft or the email being answered ("does it say Thursday?"), they mean the draft they just heard.
+"Throw that in too" after hearing something from the email they're answering: you can't see what it was, so revise with missing set to "what you'd like to say about it".
+
+${ABOUT_TYTO}
+
+# say
+Only for question, suggest, clarify and elsewhere without a command:`);
+
 // ─── Calls ───────────────────────────────────────────────────────────────────
 
 export class RefusedError extends Error {}
@@ -476,16 +583,18 @@ export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = 
   const styled = (style?: string[]) => (style?.length ? `How they like to write (they told you): ${style.map((x) => `"${x}"`).join(', ')}\n` : '');
   const named = (greet?: boolean) => (greet ? 'They named the person they are writing to. The name is kept private: write [name] exactly where you would use it.\n' : '');
 
+  const soFar = (log?: string[]) => (log?.length ? `What has happened so far, oldest first:\n${log.map((l) => `- ${l}`).join('\n')}\n` : '');
+
   switch (req.task) {
     case 'interpret': {
       if (req.v) {
-        const recent = req.v === 4 ? req.recent : req.recent?.slice(-3);
+        const recent = req.v >= 4 ? req.recent : req.recent?.slice(-3);
         const before = recent?.length ? `Their recent requests, oldest first: ${recent.map((r) => `"${r}"`).join(', ')}\n` : '';
-        const system = req.v === 4 ? INTERPRET4_SYSTEM : req.v === 3 ? INTERPRET3_SYSTEM : INTERPRET2_SYSTEM;
+        const system = req.v === 5 ? INTERPRET5_SYSTEM : req.v === 4 ? INTERPRET4_SYSTEM : req.v === 3 ? INTERPRET3_SYSTEM : INTERPRET2_SYSTEM;
         const call = caller(
           system,
-          `Situation: ${req.situation || 'Nothing is open.'}\n${before}Tyto just asked: ${req.asked || '(nothing in particular)'}\nThe person said: ${req.text}`,
-          req.v === 4 ? Interpretation4 : req.v === 3 ? Interpretation3 : Interpretation2,
+          `${soFar(req.log)}Situation: ${req.situation || 'Nothing is open.'}\n${before}Tyto just asked: ${req.asked || '(nothing in particular)'}\nThe person said: ${req.text}`,
+          req.v === 5 ? Interpretation5 : req.v === 4 ? Interpretation4 : req.v === 3 ? Interpretation3 : Interpretation2,
         );
         if (policy === 'sonnet-first' && smart) return smartThenFast(call);
         return smart ? smartWithBackup(call) : fastThenSmart(req.text, call);
@@ -514,6 +623,13 @@ export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = 
     case 'review': {
       const [asked, ...changes] = req.said;
       const history = `${asked ? `What they first asked for: ${asked}\n` : ''}${changes.length ? `Changes since, oldest first: ${changes.map((c) => `"${c}"`).join(', ')}\n` : ''}`;
+      if (req.v === 2) {
+        return firstChoice(caller(
+          REVIEW2_SYSTEM,
+          `${soFar(req.log)}${req.situation ? `Situation: ${req.situation}\n` : ''}${req.isReply ? 'This draft is a reply.\n' : ''}${named(req.greet)}${styled(req.style)}${history}Subject: ${req.subject}\nBody:\n"""\n${req.body}\n"""\n\nThey just said: ${req.text}`,
+          ReviewDecision2,
+        ));
+      }
       return firstChoice(caller(
         REVIEW_SYSTEM,
         `${req.isReply ? 'This draft is a reply.\n' : ''}${named(req.greet)}${styled(req.style)}${history}Subject: ${req.subject}\nBody:\n"""\n${req.body}\n"""\n\nThey just said: ${req.text}`,

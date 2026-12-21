@@ -289,7 +289,7 @@ describe('Home button across every conversational state', () => {
     await r3.say('reply');
     await r3.say('save me if you can');
     const h3 = await r3.convo.goHome();
-    expect(h3).toEqual({ draftSaved: false, sendingInFlight: false, say: 'Home.' });
+    expect(h3).toEqual({ draftSaved: false, sendingInFlight: false, say: expect.stringMatching(/^Home\. I couldn't save your draft/) });
   });
 
   it('recovers cleanly from an error state without getting stuck', async () => {

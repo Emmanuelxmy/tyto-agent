@@ -8,9 +8,9 @@ import type { Tab } from '../gmail/api';
 export type Command =
   | { kind: 'check_inbox' }                // a short briefing
   | { kind: 'list_inbox' }                 // every unread email, numbered
-  | { kind: 'gist'; sender?: string; newest?: boolean } // "what did David say": the main point, then the offer of the rest. `newest`: "did Alex get back to me" answers with the latest rather than asking which Alex
+  | { kind: 'gist'; sender?: string; newest?: boolean; also?: string[] } // "what did David say": the main point, then the offer of the rest. `newest`: "did Alex get back to me" answers with the latest rather than asking which Alex
   | { kind: 'meaning' }                    // "what did they mean": the key line in its context
-  | { kind: 'ask'; aspect: 'when' | 'need' | 'who' } // "when is it due", "what do they need from me"
+  | { kind: 'ask'; aspect: 'when' | 'need' | 'who' | 'else' } // "when is it due", "what do they need from me"
   | { kind: 'which'; a: string; b: string } // "was it three or four": answered from the conversation
   | { kind: 'look'; text: string }         // "does he mention parking"
   | { kind: 'wrong'; instead?: string }    // "not that one", "I meant the school"
@@ -20,12 +20,20 @@ export type Command =
   | { kind: 'one_at_a_time' }
   | { kind: 'prefer'; full: boolean }      // always read in full / main point first
   | { kind: 'resume_draft' }
+  | { kind: 'back' }                      // "okay, back to what we were doing"
+  | { kind: 'settings' }
+  | { kind: 'close_settings' }
+  | { kind: 'how_sign_out' }
+  | { kind: 'previous_voice' }
+  | { kind: 'louder' }
+  | { kind: 'quieter' }
   | { kind: 'check_sent' }
   | { kind: 'dismiss_pending_send' }
   | { kind: 'check_tabs'; tab?: Tab }     // "other tabs" / "check my promotions"
   | { kind: 'continue' }                  // "more" / "keep going": next page of the list, or the rest of a long email
   | { kind: 'open'; index: number }       // 0-based position in the list just read out
-  | { kind: 'find'; sender?: string; about?: string } // "the email from Sarah", "emails about the lease"
+  // `also`: other words likely in an email that was only described ("my accountant").
+  | { kind: 'find'; sender?: string; about?: string; also?: string[] } // "the email from Sarah", "emails about the lease"
   | { kind: 'open_latest' }
   | { kind: 'open_current' }              // "open it" / "read it"
   | { kind: 'next' }
@@ -265,9 +273,15 @@ const rules: Rule[] = [
   [new RegExp(`^(?:delete|trash|bin|throw away|throw out|get rid of|remove)(?:\\s+${PRONOUN})?$|^(?:move|put|throw) (?:it|this|that) (?:in|to|into) (?:the )?(?:trash|bin)$`), () => ({ kind: 'trash' })],
   [/^(?:undo|undo that|undo it|take that back|bring it back|put it back|restore it|oops|wait undo)$/, () => ({ kind: 'undo' })],
 
+  // ── Tyto's own settings ──
+  [/^(?:(?:open|show|show me|go to|take me to|bring up|get to) )?(?:the |your |my |tyto'?s? )?(?:settings|preferences)(?: (?:screen|page|menu|button))?$|^where(?:'s| is| are) (?:the |your |my |tyto'?s )?(?:settings|preferences)(?: (?:screen|page|menu|button))?$/, () => ({ kind: 'settings' })],
+  [/^(?:close|leave|exit|get out of|quit|done with|i'?m done with|finished with) (?:the |your |my )?(?:settings|preferences)$/, () => ({ kind: 'close_settings' })],
+  [/^(?:how|where) (?:do|can|would) i (?:sign|log) out$/, () => ({ kind: 'how_sign_out' })],
+  [/^(?:go back to|use|switch back to|put back|give me|bring back|can i have|i want|i prefer(?:red)?|i liked) (?:the |your |my )?(?:previous|last|old|other|earlier|first) voice(?: (?:back|better|again))?$|^(?:the )?(?:previous|old) voice$/, () => ({ kind: 'previous_voice' })],
+  [/^(?:be |speak |talk |go |read )?(?:a (?:bit|little|lot) )?(?:quieter|softer|more quietly|less loud)$|^(?:too loud|you'?re too loud|you are too loud|volume down|turn (?:it|the volume|yourself) down)$/, () => ({ kind: 'quieter' })],
   // ── voice ──
-  [/^(?:faster|speed up|speed it up|go faster|talk faster|speak faster|read faster|(?:a )?bit faster|a little faster|quicker|too slow|you'?re too slow|you'?re slow)$/, () => ({ kind: 'faster' })],
-  [/^(?:slower|slow down|slow it down|go slower|talk slower|speak slower|read slower|(?:a )?bit slower|a little slower|too fast|you'?re too fast|you'?re fast)$/, () => ({ kind: 'slower' })],
+  [/^(?:(?:speak|talk|read|go) )?(?:a (?:bit|little|lot)|much|even) (?:faster|quicker)$|^you (?:talk|speak|read) (?:way |much |a bit |far )?too (?:slow|slowly)$|^(?:faster|speed up|speed it up|go faster|talk faster|speak faster|read faster|(?:a )?bit faster|a little faster|quicker|too slow|you'?re too slow|you'?re slow)$/, () => ({ kind: 'faster' })],
+  [/^(?:(?:speak|talk|read|go) )?(?:a (?:bit|little|lot)|much|even) slower$|^(?:speak|talk|read|go) more slowly$|^you (?:talk|speak|read) (?:way |much |a bit |far )?too (?:fast|quick|quickly)$|^(?:slower|slow down|slow it down|go slower|talk slower|speak slower|read slower|(?:a )?bit slower|a little slower|too fast|you'?re too fast|you'?re fast)$/, () => ({ kind: 'slower' })],
   [/^(?:change|switch|different|another|new|next|try another|try a different|use a different|use another|pick a different)(?: the| your)? voices?$|^(?:change|switch) (?:your|the) voice$|^(?:choose|pick|select) (?:a |your |the |my )?voice$|^voice (?:settings|options)$|^(?:open )?(?:the )?voice (?:settings|picker|menu)$|^(?:can i|let me|i want to|i'?d like to) (?:change|choose|pick|hear) (?:the |your |a different |another |other )?voices?$/, () => ({ kind: 'change_voice' })],
   [/^(?:what|which) voices (?:are there|do (?:i|you) have|can (?:i|you) (?:use|do)|are (?:available|installed))$|^(?:list|name) (?:the |your |my |all )?voices$|^what voices$/, () => ({ kind: 'list_voices' })],
   [/^(?:what|which)(?:'s| is) (?:this|that|your|the current|the) voice(?: called)?$|^what voice is (?:this|that)$|^what(?:'s| is) your voice called$|^who am i listening to$/, () => ({ kind: 'which_voice' })],
@@ -276,7 +290,7 @@ const rules: Rule[] = [
     return ['it', 'that', 'this', 'archive', 'trash', 'gmail', 'english', 'him', 'her', 'them'].includes(name) ? null : { kind: 'use_voice', name };
   }],
 
-  [/^(?:louder|speak up|talk louder|speak louder|too quiet|you'?re too quiet|i can'?t hear you|volume|volume up|turn (?:it|the volume) up)$/, () => ({ kind: 'volume' })],
+  [/^(?:(?:speak|talk|be|go) )?(?:a (?:bit|little|lot)|much) louder$|^(?:louder|speak up|talk louder|speak louder|too quiet|you'?re too quiet|i can'?t hear you|volume|volume up|turn (?:it|the volume) up)$/, () => ({ kind: 'volume' })],
   [/^(?:what|which) (?:version|build)(?: (?:is this|are you|am i (?:on|using)|of tyto(?: is this)?))?$|^(?:version|build)(?: number)?$/, () => ({ kind: 'version' })],
 
   // ── conversation ──
@@ -284,7 +298,7 @@ const rules: Rule[] = [
   [/^how many (?:new |unread )?(?:e-?mails?|messages?|mails?)(?: (?:do i have|have i got|are there|is there))?(?: left| now| today)?$/, () => ({ kind: 'check_inbox' })],
   [/^(?:who else (?:was|is|got|gets|has been)?\s*(?:on|in|included|copied|cc'?d|in on)?\s*(?:it|this|that|the (?:email|thread|message))?(?: on it)?(?: as well| too)?|(?:was|is) (?:anyone|anybody|someone) (?:else )?(?:copied|cc'?d|included|on it|on this)|who (?:did|was) (?:it|this|that) (?:go|sent|addressed) to|who(?:'s| is| was) (?:it|this|that) (?:to|addressed to))$/, () => ({ kind: 'included' })],
   [/^(?:who are you|what are you|what is this|what is tyto|what's tyto|who is this|who am i talking to)$/, () => ({ kind: 'identity' })],
-  [/^(?:help|help me|what can (?:you do|i say|i ask)|what do i say|what should i say|how does this work|how do i use this|how do i use you|what are my options|options|commands|i'?m lost|i'?m stuck|i'?m confused|i don'?t know|i don'?t know what to say)$/, () => ({ kind: 'help' })],
+  [/^(?:help|help me|what can (?:you do|i say|i ask)|what do i say|how does this work|how do i use this|how do i use you|what are my options|options|commands|i'?m lost|i'?m stuck|i'?m confused|what else can you do)$/, () => ({ kind: 'help' })],
   [/^(?:repeat|repeat that|repeat it|say (?:that|it) again|again|what did you say|pardon|pardon me|sorry|come again|what|huh|one more time|can you repeat(?: that)?|i didn'?t catch that|say again)$/, () => ({ kind: 'repeat' })],
   [/^(?:yes|yeah|yep|yup|ya|yah|sure|ok|okay|please|yes please|go ahead|do it|please do|sounds good|alright|all right|of course|definitely|correct|right|confirm|that'?s right|yes do it|absolutely)$/, () => ({ kind: 'yes' })],
   [/^(?:no|nope|nah|no thanks|no thank you|not now|not right now|not yet|none|nothing|none of them|i'?m good|i'?m fine|i'?m ok|i'?m okay|don'?t|cancel|never ?mind|forget it|no that'?s okay|no it'?s fine)$/, () => ({ kind: 'no' })],
@@ -310,6 +324,9 @@ function findCommand(rawSender: string | undefined, rawTopic: string | undefined
   if (rawSender && (!sender || NOT_A_SENDER.test(rawSender))) return null;
   const about = cleanTopic(rawTopic);
   if (!sender && !about) return null;
+  // "that email where somebody asked about a room" describes an email. Its words
+  // aren't a search; leave it to someone who can work out which would be.
+  if (about && (about.split(' ').length > 5 || /\b(?:where|who|whoever|somebody|someone|something|when|that|which|i|he|she|they)\b/.test(about))) return null;
   return { kind: 'find', ...(sender ? { sender } : {}), ...(about ? { about } : {}) };
 }
 

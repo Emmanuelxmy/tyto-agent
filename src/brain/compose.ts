@@ -1,4 +1,4 @@
-import { AI_LIMITS, type AiClient, type Draft } from '../ai/client';
+import { AI_LIMITS, type AiClient, type Draft, type Interpreted } from '../ai/client';
 import type { Contact } from '../gmail/contacts';
 import { clearWinner, joinSpelledLetters, looksLikeEmail, spokenToEmail } from '../gmail/contacts';
 import type { MailMessage } from '../gmail/api';
@@ -54,7 +54,8 @@ export interface SavedDraft {
 export type ComposeOutcome =
   | { turn: Turn }
   // Didn't make sense as an answer about this draft.
-  | { turn: Turn; unclear: true }
+  // `wants`: what they asked for instead, when the AI could tell in the same call.
+  | { turn: Turn; unclear: true; wants?: Interpreted; asked?: boolean }
   | { send: ReadyDraft; identifiers: SendIdentifiers; duplicateConfirmed?: boolean }
   | { checkSent: { draft: ReadyDraft; identifiers: SendIdentifiers | null } };
 
@@ -125,6 +126,10 @@ const ASKING = /^(?:(?:ok|okay|yes|yeah|no|actually|wait|um|uh|and|but|hmm|maybe
 // "Who am I replying to again?", "who's this going to", "who is it for".
 const WHO_TO = /^(?:(?:wait|sorry|um|hang on|remind me)\s+)*who(?:'s| is| am i| are we| was i)?\s*(?:this|it|that|the (?:email|reply|draft|message))?\s*(?:going|sending|writing|replying|addressed|being sent)?\s*(?:to|for)(?: again| exactly)?$/;
 const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|dump|get rid|never ?mind|(?:don't|do not) (?:want|send|bother)|changed my mind)\b/;
+
+// "Forget that last thing I said" is about the last change, not the email.
+const PART_OF_IT = /\b(?:last|that) (?:thing|bit|part|change|line|sentence|word|edit)\b|\bwhat (?:i|you) just\b/;
+const givesUp = (said: string) => GIVE_UP.test(said) && !PART_OF_IT.test(said);
 
 const CONFIRM_PROMPT = 'Send it, or change it?';
 // Spoken with every bit of help inside a draft, so the way out is never a secret.
@@ -310,6 +315,9 @@ export class Composer {
   private asked: AskedQuestions | null = null;
   private nudged = false;
   private nudge = '';
+
+  // What has happened so far, in general terms, for the AI (Assistant.journal).
+  context: () => { log?: string[]; situation?: string } = () => ({});
 
   // Called when new words are waiting on the AI, so they can be stored first.
   onHeld?: () => void;
@@ -725,9 +733,13 @@ export class Composer {
     return this.draftVersion !== version || this.turnSeq !== turn || !!this.signal?.aborted;
   }
 
-  private verifyAddressTurn(nextHint: string, listen?: 'command' | 'dictation'): Turn {
+  // "Who is it going to?" wants a name. Letters are for when they ask to spell it.
+  private verifyAddressTurn(said: string, nextHint: string, listen?: 'command' | 'dictation'): Turn {
     const addr = this.draft.to;
     const spoken = fullSpokenAddress(addr);
+    if (!/\b(?:spell|verify|check)\b/.test(said)) {
+      return { say: `${this.draft.toName}, at ${spoken}. ${nextHint}`.trim(), ...(listen ? { listen } : {}) };
+    }
     const spelled = spellLiteral(addr);
     return {
       say: `Recipient: ${this.draft.toName}, ${spoken}. Spelled: ${spelled}. ${nextHint}`,
@@ -812,7 +824,7 @@ export class Composer {
         return { turn: await this.onPick(said, currentTurnSeq) };
       case 'message': {
         if (VERIFY_ADDRESS.has(said) && this.draft.to) {
-          return { turn: this.verifyAddressTurn('What should it say?', 'dictation') };
+          return { turn: this.verifyAddressTurn(said, 'What should it say?', 'dictation') };
         }
         const switched = await this.switchPerson(said, currentTurnSeq) ?? await this.someoneElse(said, currentTurnSeq);
         if (switched) return { turn: switched };
@@ -1178,7 +1190,7 @@ export class Composer {
 
   private goBack(toFirst: boolean): Turn {
     const version = toFirst ? this.versions[0] : this.versions[this.versions.length - 1];
-    if (!version) return this.makeReadbackTurn('This is the first version. ');
+    if (!version) return { say: "I haven't changed anything yet. This is how it first was." };
     this.versions = toFirst ? [] : this.versions.slice(0, -1);
     if (this.draft.body) this.undone.push(this.version());
     this.show(version);
@@ -1349,7 +1361,7 @@ export class Composer {
     }
     if (VERIFY_ADDRESS.has(said)) {
       return {
-        turn: this.verifyAddressTurn(''),
+        turn: this.verifyAddressTurn(said, ''),
       };
     }
     if (SPELL_SUBJECT.has(said)) {
@@ -1412,9 +1424,7 @@ export class Composer {
     if (UNDO_CHANGE.test(said)) return { turn: this.goBack(false) };
     if (CHANGE.has(said)) {
       this.step = 'change';
-      return { turn: { say: this.draft.reply
-        ? 'What should I change?'
-        : 'What should I change?' } };
+      return { turn: { say: 'What should I change?' } };
     }
     if (NON_AUTHORIZING_AFFIRMATIVES.has(said)) {
       // A second "yes" gets other words, not the same ones again.
@@ -1433,7 +1443,9 @@ export class Composer {
     const swapped = this.swapWords(said, text);
     if (swapped) return { turn: swapped };
     const edit = said.replace(ASKING, '');
-    if (EDIT.test(edit)) return { turn: await this.revise(asSpoken(text, edit), currentTurnSeq) };
+    // Plainly an edit. Only worth deciding here for a server that would otherwise
+    // need one call to understand it and another to do it.
+    if (EDIT.test(edit) && !this.ai.canReview?.()) return { turn: await this.revise(asSpoken(text, edit), currentTurnSeq) };
     // One call that both understands the remark and, for a change, makes it.
     const reviewed = await this.reviewRemark(text, review, currentTurnSeq);
     if (reviewed) return reviewed;
@@ -1457,8 +1469,8 @@ export class Composer {
         };
       case 'cancel':
         // Nor can it throw their words away on a guess.
-        if (GIVE_UP.test(said)) return { turn: this.throwAway() };
-        return { turn: { say: "Your draft is still here. What's bothering you about it?" } };
+        if (givesUp(said)) return { turn: this.throwAway() };
+        return { turn: { say: "I've kept your draft. What isn't right about it?" } };
       case 'read_back':
         return { turn: this.makeReadbackTurn() };
       case 'start_over':
@@ -1522,14 +1534,19 @@ export class Composer {
     const isReply = !!this.draft.reply;
     const raw = await this.ai.reviewDraft(
       this.mask(text), { subject: this.mask(isReply ? '' : this.draft.subject), body: this.mask(this.draft.body) }, isReply, this.said.map((w) => this.mask(w)), !!this.greetAs,
-      this.styleNotes(),
+      this.styleNotes(), this.context(),
     );
     const result = !raw ? null
       : raw.kind === 'revise' ? { ...raw, draft: this.unmaskDraft(raw.draft)! }
         : raw.kind === 'suggest' ? { ...raw, say: this.unmask(raw.say), draft: this.unmaskDraft(raw.draft)! }
           : raw.kind === 'question' || raw.kind === 'clarify' ? { ...raw, say: this.unmask(raw.say) }
             : raw.kind === 'missing' ? { ...raw, missing: this.unmask(raw.missing) } : raw;
-    if (!result) return null;
+    if (!result) {
+      if (!this.ai.canReview?.() || this.moved(startVersion, currentTurnSeq)) return null;
+      // The server knows how to do this and didn't answer. Asking it twice more
+      // in older ways would only keep them waiting for the same thing.
+      return { turn: this.keepReview(review, currentTurnSeq, { say: "I heard you, but I couldn't work on that just now. Your draft hasn't changed. Try again in a moment." }) };
+    }
     if (result.remember) this.style.add(this.unmask(result.remember));
     if (!this.active || this.step !== 'confirm' || this.moved(startVersion, currentTurnSeq)) {
       return { turn: { say: "Something changed while I was working, so I didn't send it." } };
@@ -1554,15 +1571,25 @@ export class Composer {
         // The AI never authorizes a send; only their own "send" does.
         return { turn: { say: this.duplicateRisk ? 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.' : 'Not sent yet. Just say send.' } };
       case 'cancel':
-        if (GIVE_UP.test(this.lastHeard(text))) return { turn: this.throwAway() };
-        return { turn: { say: "Your draft is still here. What's bothering you about it?" } };
+        if (givesUp(this.lastHeard(text))) return { turn: this.throwAway() };
+        return { turn: { say: "I've kept your draft. What isn't right about it?" } };
       case 'read_back':
         return { turn: this.makeReadbackTurn() };
       case 'start_over':
         return { turn: this.startOver() };
+      case 'undo':
+        return { turn: this.goBack(false) };
+      case 'redo':
+        return { turn: this.undone.length ? this.redo() : this.makeReadbackTurn("There's nothing to put back. ") };
+      case 'first_version':
+        return { turn: this.goBack(true) };
+      case 'set_aside':
+        this.park();
+        return { turn: { say: "Okay, not sent. I've kept it." } };
       case 'elsewhere':
+        return { turn: this.notFollowing(), unclear: true, ...(result.wants ? { wants: result.wants } : {}) };
       case 'unclear':
-        return { turn: this.notFollowing(), unclear: true };
+        return { turn: this.notFollowing(), unclear: true, asked: true };
     }
   }
 
@@ -1589,11 +1616,11 @@ export class Composer {
     const isReply = !!this.draft.reply;
     if (looksTruncated(this.draft.body, next.body, instruction)) {
       this.invalidateReview();
-      return { say: 'That edit dropped too much, so I kept the previous version.' };
+      return { say: 'That lost too much of your email, so I kept it as it was.' };
     }
     if (next.body === this.draft.body && (isReply || next.subject === this.draft.subject)) {
       this.invalidateReview();
-      return { say: "That left the draft as it was. Tell me the words you want and I'll put them in." };
+      return { say: "That came out the same. What words would you like?" };
     }
     const lost = lostNegation(this.draft.body, next.body, instruction);
     this.keepVersion();
@@ -1608,7 +1635,7 @@ export class Composer {
 
   // It stays unsent, and the same question is never put twice running.
   private notFollowing(): Turn {
-    const lines = ['Not sent.', "I'm missing it. Tell me the words you want instead.", 'Still not sent. Shall I read it again?'];
+    const lines = ["I didn't follow that. The draft hasn't changed.", 'What would you like it to say?', 'Still not with you, sorry. Nothing has been sent. Shall I read it again?'];
     this.unclearCount = (this.unclearCount + 1) % lines.length;
     return { say: lines[this.unclearCount] };
   }
@@ -1645,7 +1672,7 @@ export class Composer {
       return this.makeReadbackTurn();
     }
     if (VERIFY_ADDRESS.has(said)) {
-      return this.verifyAddressTurn('What should I change?');
+      return this.verifyAddressTurn(said, 'What should I change?');
     }
     const exact = exactWords(text);
     if (exact) {
@@ -1754,11 +1781,11 @@ export class Composer {
     }
     if (looksTruncated(this.draft.body, revised.body, instruction)) {
       this.invalidateReview();
-      return { say: "That edit dropped too much, so I kept the previous version." };
+      return { say: "That lost too much of your email, so I kept it as it was." };
     }
     if (revised.body === this.draft.body && (isReply || revised.subject === this.draft.subject)) {
       this.invalidateReview();
-      return { say: "That left the draft as it was. Tell me the words you want and I'll put them in." };
+      return { say: "That came out the same. What words would you like?" };
     }
     const lost = lostNegation(this.draft.body, revised.body, instruction);
     this.keepVersion();

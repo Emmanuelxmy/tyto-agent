@@ -49,7 +49,7 @@ describe('the newer protocol', () => {
   it('asks for the newer kinds and keeps context short', async () => {
     answer({ kind: 'gist', number: null, name: 'Priya', text: null, say: null });
     expect(await interpret('what is priya after', '', 'x', ['a', 'b', 'c', 'd'.repeat(500)])).toEqual({ command: { kind: 'gist', sender: 'Priya' } });
-    expect(sentBody()).toMatchObject({ v: 4, recent: ['a', 'b', 'c', 'd'.repeat(200)] });
+    expect(sentBody()).toMatchObject({ v: 5, recent: ['a', 'b', 'c', 'd'.repeat(200)] });
   });
 
   it('leaves the draft alone when a detail is missing', async () => {
@@ -97,6 +97,6 @@ describe('version 3', () => {
     }) as any;
     expect(await interpret('go on to the one after', '', '')).toEqual({ command: { kind: 'next' } });
     await interpret('and another', '', '');
-    expect(seen).toEqual([4, 3, 2, 2]);
+    expect(seen).toEqual([5, 4, 3, 2, 2]);
   });
 });

@@ -371,7 +371,7 @@ describe('Redesign One Journey — Alex Chen & Alex Rivera (synthetic inbox)', (
     await h.say('zorb quux');
     const second = h.lastSpoken();
     expect(second).not.toBe(first); // changes method on second failure!
-    expect(second).toMatch(/another way|Help|repeat|spell/i);
+    expect(second).toMatch(/connection/i); // says why, instead of making them repeat themselves
   });
 
   it('disables voice barge-in when VoiceOver is on and handles incoming call interruption cleanly', async () => {

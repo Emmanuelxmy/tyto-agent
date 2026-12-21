@@ -21,8 +21,14 @@ export function isFrom(m: MailSummary, name: string): boolean {
 // Two people, or one company writing from two addresses?
 export function differentSenders(a: MailSummary, b: MailSummary, asked: string): boolean {
   if (senderKey(a) === senderKey(b)) return false;
-  if (normalize(spokenName(a.from)) === normalize(spokenName(b.from))) return false;
+  const name = normalize(spokenName(a.from));
   const org = organisation(a.from?.email ?? '');
+  if (name === normalize(spokenName(b.from))) {
+    // A full name at two addresses is one person. Two addresses that both just
+    // say "Alex" may well be two people, and a reply must not go to the wrong one.
+    const company = !!org && org === organisation(b.from?.email ?? '') && name.replace(/\s/g, '').includes(org);
+    return !/\s/.test(name) && !company;
+  }
   return !(org === organisation(b.from?.email ?? '') && normalize(asked).replace(/\s/g, '').includes(org) && !!org);
 }
 

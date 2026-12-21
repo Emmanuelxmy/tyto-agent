@@ -27,11 +27,11 @@ export const AI_LIMITS = {
 
 // The newest request format the live server understands. An older server turns
 // the newer one down, so the app steps back once and remembers.
-let protocol: 2 | 3 | 4 = 4;
+let protocol: 2 | 3 | 4 | 5 = 5;
 // Whether the live server knows the newer writing tasks (draft v2, review).
 // An older server answers 400 once; the app then uses the older tasks.
 let writer: 'new' | 'old' = 'new';
-export const _resetProtocolForTest = () => { protocol = 4; writer = 'new'; };
+export const _resetProtocolForTest = () => { protocol = 5; writer = 'new'; };
 
 async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
   const token = await getIdentityToken();
@@ -47,7 +47,7 @@ async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.ok) {
-      if (res.status === 400 && payload.task === 'interpret' && payload.v === protocol && protocol > 2) protocol = (protocol - 1) as 2 | 3;
+      if (res.status === 400 && payload.task === 'interpret' && payload.v === protocol && protocol > 2) protocol = (protocol - 1) as 2 | 3 | 4;
       if (res.status === 400 && (payload.task === 'review' || (payload.task === 'draft' && payload.v === 2))) writer = 'old';
       console.warn('[ai]', payload.task, res.status, data?.error);
       return null;
@@ -85,6 +85,7 @@ interface RawInterpretation {
   text: string | null;
   say: string | null;
   then?: Omit<RawInterpretation, 'say' | 'then'> | null; // v: 3
+  also?: string[] | null; // v: 5
 }
 
 // Map the model's answer onto a Command, dropping anything malformed.
@@ -102,6 +103,8 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
   const name = pronoun ? undefined : named;
   const text = str(raw.text);
   const say = str(raw.say, 400);
+  const words = (Array.isArray(raw.also) ? raw.also : []).map((w) => str(w, 40)?.toLowerCase().replace(/[^\p{L}\p{N}' -]/gu, '').trim()).filter((w): w is string => !!w).slice(0, 5);
+  const also = words.length ? { also: words } : {};
   switch (raw.kind) {
     case 'open':
       return Number.isInteger(raw.number) && (raw.number as number) > 0
@@ -109,7 +112,7 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
         : { command: { kind: 'open_current' } };
     case 'find':
       return name || text
-        ? { command: { kind: 'find', ...(name ? { sender: name } : {}), ...(text ? { about: text } : {}) } }
+        ? { command: { kind: 'find', ...(name ? { sender: name } : {}), ...(text ? { about: text } : {}), ...also } }
         : null;
     case 'reply':
       return { command: { kind: 'reply', ...(name ? { to: name } : {}), ...(text ? { body: text } : {}) } };
@@ -121,7 +124,9 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
     case 'unknown':
       return { command: { kind: 'unknown' }, say };
     case 'gist':
-      return { command: { kind: 'gist', ...(name ? { sender: name } : {}) } };
+      return { command: { kind: 'gist', ...(name ? { sender: name, ...also } : {}) } };
+    case 'use_voice':
+      return { command: named ? { kind: 'use_voice', name: named } : { kind: 'change_voice' } };
     case 'hold':
       return { command: { kind: 'pause' } };
     case 'chat':
@@ -138,7 +143,7 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
       return { command: { kind: 'shorter' } };
     case 'included':
       return { command: { kind: 'included' } };
-    case 'when': case 'need': case 'who':
+    case 'when': case 'need': case 'who': case 'else':
       return { command: { kind: 'ask', aspect: raw.kind } };
     case 'read_in_full': case 'main_point_first':
       return { command: { kind: 'prefer', full: raw.kind === 'read_in_full' } };
@@ -147,12 +152,15 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
     case 'previous': case 'reread': case 'archive': case 'trash': case 'undo': case 'repeat':
     case 'help': case 'faster': case 'slower': case 'change_voice': case 'sign_out':
     case 'delete_data': case 'privacy': case 'subscription': case 'yes': case 'no': case 'thanks': case 'goodbye':
-    case 'greeting':
+    case 'greeting': case 'back': case 'settings': case 'close_settings': case 'previous_voice': case 'louder': case 'quieter':
       return { command: { kind: raw.kind } as Command };
     default:
       return null;
   }
 }
+
+// What has happened so far, in general terms (see Assistant.journal).
+const logOf = (log?: string[]) => (log?.length ? { log: log.slice(-10).map((l) => l.slice(0, 240)) } : {});
 
 // `asked`: what Tyto just asked, in generic words. `situation`: what's open,
 // also generic. `recent`: the person's own last few requests, so "no, the
@@ -160,16 +168,17 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
 //
 // `v: 2` tells the server this app knows the newer kinds and the `missing`
 // field. Older servers ignore it, and older apps keep getting the old answers.
-export async function interpret(text: string, asked: string, situation: string, recent: string[] = []): Promise<Interpreted | null> {
+export async function interpret(text: string, asked: string, situation: string, recent: string[] = [], log: string[] = []): Promise<Interpreted | null> {
   const clean = text.trim();
   if (!clean || clean.length > AI_LIMITS.interpretText) return null;
   const ask = () => call<RawInterpretation>({
     task: 'interpret', v: protocol, text: clean, asked: asked.slice(0, 500), situation: situation.slice(0, 500),
-    recent: recent.slice(protocol === 4 ? -6 : -3).map((s) => s.slice(0, 200)),
+    recent: recent.slice(protocol >= 4 ? -6 : -3).map((s) => s.slice(0, 200)),
+    ...(protocol === 5 ? logOf(log) : {}),
   });
   // An older server turns a newer version down; step back until one is taken.
   let raw: RawInterpretation | null = null;
-  for (let tries = 0; tries < 3; tries += 1) {
+  for (let tries = 0; tries < 4; tries += 1) {
     const tried = protocol;
     raw = await ask();
     if (raw || protocol === tried) break;
@@ -228,7 +237,9 @@ export async function draftEmail(opts: { dictation: string; isReply: boolean; gr
 }
 
 export type Review = (
-  | { kind: 'send' | 'cancel' | 'read_back' | 'start_over' | 'recipient' | 'elsewhere' | 'unclear' }
+  | { kind: 'send' | 'cancel' | 'read_back' | 'start_over' | 'recipient' | 'unclear' | 'undo' | 'redo' | 'first_version' | 'set_aside' }
+  // `wants`: what they asked for instead, when the server could tell.
+  | { kind: 'elsewhere'; wants?: Interpreted }
   | { kind: 'question' | 'clarify'; say: string }
   | { kind: 'suggest'; say: string; draft: Draft }
   | { kind: 'missing'; missing: string }
@@ -246,12 +257,12 @@ const history = (said: string[]) => [...said.slice(0, 1), ...said.slice(1).slice
 // change) carried out in one call. Null when the server is older or
 // unreachable; the caller then uses decideOnDraft and reviseEmail.
 // Only the user's own words and their own draft are sent.
-export async function reviewDraft(text: string, draft: Draft, isReply: boolean, said: string[] = [], greet?: boolean, style?: string[]): Promise<Review | null> {
+export async function reviewDraft(text: string, draft: Draft, isReply: boolean, said: string[] = [], greet?: boolean, style?: string[], context: { log?: string[]; situation?: string } = {}): Promise<Review | null> {
   const clean = text.trim();
   if (writer === 'old' || !clean || clean.length > AI_LIMITS.interpretText || draft.body.length > AI_LIMITS.body || draft.subject.length > AI_LIMITS.subject) return null;
-  const raw = await call<{ kind: string; subject: string | null; body: string | null; missing: string | null; say: string | null; remember?: string | null }>({
-    task: 'review', text: clean, subject: draft.subject, body: draft.body, isReply, said: history(said),
-    ...(greet ? { greet: true } : {}), ...styleOf(style),
+  const raw = await call<{ kind: string; subject: string | null; body: string | null; missing: string | null; say: string | null; remember?: string | null; command?: RawInterpretation | null }>({
+    task: 'review', v: 2, text: clean, subject: draft.subject, body: draft.body, isReply, said: history(said),
+    ...(greet ? { greet: true } : {}), ...styleOf(style), ...logOf(context.log), ...(context.situation ? { situation: context.situation.slice(0, 500) } : {}),
   });
   if (!raw || typeof raw.kind !== 'string') return null;
   const remember = str(raw.remember, 200);
@@ -259,7 +270,7 @@ export async function reviewDraft(text: string, draft: Draft, isReply: boolean, 
   return decided && remember ? { ...decided, remember } : decided;
 }
 
-function readReview(raw: { kind: string; subject: string | null; body: string | null; missing: string | null; say: string | null }, draft: Draft, isReply: boolean): Review | null {
+function readReview(raw: { kind: string; subject: string | null; body: string | null; missing: string | null; say: string | null; command?: RawInterpretation | null }, draft: Draft, isReply: boolean): Review | null {
   switch (raw.kind) {
     case 'revise': {
       const missing = str(raw.missing, 80)?.replace(/[.?!\s]+$/, '');
@@ -277,8 +288,14 @@ function readReview(raw: { kind: string; subject: string | null; body: string | 
       if (say && next) return { kind: 'suggest', say, draft: next };
       return say ? { kind: 'question', say } : { kind: 'unclear' };
     }
-    case 'send': case 'cancel': case 'read_back': case 'start_over': case 'recipient': case 'elsewhere': case 'unclear':
+    case 'send': case 'cancel': case 'read_back': case 'start_over': case 'recipient': case 'unclear':
+    case 'undo': case 'redo': case 'first_version': case 'set_aside':
       return { kind: raw.kind };
+    case 'elsewhere': {
+      const wants = raw.command ? readOne({ ...raw.command, say: null }) : null;
+      const say = str(raw.say, 400);
+      return wants && wants.command.kind !== 'unknown' ? { kind: 'elsewhere', wants } : say ? { kind: 'question', say } : { kind: 'elsewhere' };
+    }
     default:
       return null;
   }
@@ -313,6 +330,9 @@ export interface AiClient {
   reviseEmail: typeof reviseEmail;
   // Optional so older fakes and tests keep working; absent means "use the older tasks".
   reviewDraft?: typeof reviewDraft;
+  // Whether the server knows `review`. If it does and gave no answer, the older
+  // tasks would only fail as slowly.
+  canReview?: () => boolean;
 }
 
-export const ai: AiClient = { interpret, decideOnDraft, draftEmail, reviseEmail, reviewDraft };
+export const ai: AiClient = { interpret, decideOnDraft, draftEmail, reviseEmail, reviewDraft, canReview: () => writer === 'new' };

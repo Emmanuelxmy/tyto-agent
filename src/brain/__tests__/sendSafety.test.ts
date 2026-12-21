@@ -723,7 +723,7 @@ describe('send safety: long dictation & edit non-truncation', () => {
 
     // Attempt an AI edit that drops most of the draft without asking to shorten:
     const editRes = await a.handle('polish this');
-    expect(editRes.say).toMatch(/dropped too much.*kept the previous version/i);
+    expect(editRes.say).toMatch(/lost too much of your email.*kept it as it was/i);
     const rb2 = await a.handle('read it back');
     expect(rb2.say).toContain('END_MARKER_42');
     rb2.onSpoken?.('done');

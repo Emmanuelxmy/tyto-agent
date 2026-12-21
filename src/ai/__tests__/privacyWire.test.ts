@@ -68,15 +68,15 @@ async function talk() {
 }
 
 const ALLOWED: Record<string, string[]> = {
-  interpret: ['task', 'v', 'text', 'asked', 'situation', 'recent'],
+  interpret: ['task', 'v', 'text', 'asked', 'situation', 'recent', 'log'],
   draft: ['task', 'v', 'dictation', 'isReply', 'greet', 'style'],
-  review: ['task', 'text', 'subject', 'body', 'isReply', 'said', 'greet', 'style'],
+  review: ['task', 'v', 'log', 'situation', 'text', 'subject', 'body', 'isReply', 'said', 'greet', 'style'],
   revise: ['task', 'v', 'subject', 'body', 'instruction', 'isReply', 'said', 'greet', 'style'],
   confirm: ['task', 'text', 'subject', 'body'],
 };
 
 it.each([
-  ['the current server', current, ['interpret', 'draft', 'review', 'revise']],
+  ['the current server', current, ['interpret', 'draft', 'review']],
   ['an older server', older, ['interpret', 'draft', 'review', 'confirm', 'revise']],
 ])('sends %s only their words, their draft and generic context', async (_name, handler, tasks) => {
   server(handler);
@@ -86,6 +86,8 @@ it.each([
     expect(Object.keys(body).filter((k) => !ALLOWED[body.task as string].includes(k))).toEqual([]);
     expect(JSON.stringify(body)).not.toMatch(SENTINELS);
   }
+  // The account of what has happened did travel, so the check above covered it.
+  expect(sent.some((b) => Array.isArray(b.log) && b.log.length > 2)).toBe(true);
   expect(printed.join('\n')).not.toMatch(SENTINELS);
 });
 
