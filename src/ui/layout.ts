@@ -20,6 +20,26 @@ export function insetsFor(width: number, height: number): Insets {
   return tall ? { top: 59, bottom: 34 } : { top: 20, bottom: 0 };
 }
 
+// Persistent bottom Home bar: ~15% of usable height (between safe-area insets),
+// plus the bottom safe-area inset so the solid bar sits flush to the bottom edge
+// while keeping its label and icon comfortably above the iPhone Home indicator.
+export interface HomeBarMetrics {
+  contentHeight: number;
+  totalHeight: number;
+  bottomInset: number;
+}
+
+export function homeBarMetrics(width: number, height: number): HomeBarMetrics {
+  const insets = insetsFor(width, height);
+  const usable = Math.max(320, height - insets.top - insets.bottom);
+  const contentHeight = Math.round(Math.max(84, usable * 0.15));
+  return {
+    contentHeight,
+    totalHeight: contentHeight + insets.bottom,
+    bottomInset: insets.bottom,
+  };
+}
+
 export type DustMode = 'full' | 'quiet' | 'none';
 
 export interface HorizonPlan {

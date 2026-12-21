@@ -5,6 +5,7 @@ import type { SpeakOptions, SpeakOutcome } from '../voice/speaker';
 import { speechDiagnostics } from '../voice/speechDiagnostics';
 import type { ListenContext } from '../voice/vocabulary';
 import { matchCommand } from './commands';
+import type { HomeResult } from './assistant';
 import type { InputMeta, Turn } from './types';
 import { NO_TASK, type TaskView } from './view';
 
@@ -55,6 +56,7 @@ export interface ConversationDeps {
     thinking(): void;
     ended(): Promise<void>;
     tap(): void;
+    home?(): void;
     beforeSpeak?(): Promise<void>;
     beforeListen?(): Promise<void>;
   };
@@ -71,6 +73,7 @@ export interface ConversationDeps {
     onSilence(count: number): Turn;
     hints(): string[];
     onSessionEnd?(): void;
+    goHome?(partial?: string): Promise<HomeResult> | HomeResult;
     view?(): TaskView;
     // A new deliberate command arrived (spoken or chosen on screen).
     onCommand?(): void;
@@ -139,6 +142,7 @@ export class Conversation {
   private dictating = false;
   private activeTurnAbort: AbortController | null = null;
   private cancelThinking: (() => void) | null = null;
+  private activeHome: Promise<HomeResult> | null = null;
 
   constructor(private deps: ConversationDeps) {
     this.state.set((s) => ({ ...s, task: this.readTask() }));
@@ -248,6 +252,81 @@ export class Conversation {
       return;
     }
     this.halt(false);
+  }
+
+  // Persistent Home action: immediately interrupts speech, stops recognition,
+  // cancels pending non-sending operations, preserves any unfinished draft
+  // locally (including partially dictated words), invalidates send authorization,
+  // returns to a neutral Home state, announces the result once, and stays silent
+  // until the user initiates interaction.
+  async goHome(): Promise<HomeResult> {
+    if (this.activeHome) return this.activeHome;
+    const work = this.runGoHome();
+    this.activeHome = work;
+    try {
+      return await work;
+    } finally {
+      if (this.activeHome === work) this.activeHome = null;
+    }
+  }
+
+  private async runGoHome(): Promise<HomeResult> {
+    const detectedAt = Date.now();
+    const partial = this.deps.listener.partial?.() ?? '';
+    const prevStatus = this.state.get().status;
+    this.deps.cues.home?.();
+
+    const homeEpoch = ++this.epoch;
+    this.running = false;
+    this.dictating = false;
+    this.cutOff = false;
+    this.bargeInTriggered = false;
+
+    // Never abort an in-flight Gmail send RPC, but always cancel non-sending work.
+    if (!this.isSending()) this.abortActiveTurn();
+    const cancelThink = this.cancelThinking;
+    this.cancelThinking = null;
+    cancelThink?.();
+    this.reportSpoken('cancelled');
+
+    this.deps.listener.stopBargeIn?.();
+    this.deps.speaker.stop(detectedAt);
+    this.deps.listener.cancel();
+    this.deps.brain.onSessionEnd?.();
+    this.deps.keepAwake.off();
+
+    const result: HomeResult = this.deps.brain.goHome
+      ? await this.deps.brain.goHome(partial)
+      : { draftSaved: false, sendingInFlight: false, say: 'Home.' };
+
+    // If the user started a new interaction while draft persistence was running,
+    // do not clobber the new session or speak stale Home confirmation.
+    if (this.epoch !== homeEpoch) return result;
+
+    this.setPhase('idle', { paused: false, heard: '', said: result.say, listenMode: undefined });
+    diagnostics.record({
+      kind: 'state_transition',
+      epoch: homeEpoch,
+      from: prevStatus,
+      to: 'ready',
+    });
+
+    if (result.say) {
+      if (this.deps.cues.beforeSpeak) {
+        await this.deps.cues.beforeSpeak().catch(() => {});
+        if (this.epoch !== homeEpoch) return result;
+      }
+      try {
+        await this.deps.speaker.speak(result.say);
+      } catch (e) {
+        console.warn('[conversation] home speak', e);
+      }
+    }
+
+    if (this.epoch === homeEpoch) {
+      this.deps.releaseAudio?.();
+    }
+    return result;
   }
 
   // Abort superseded non-sending processing and open listening cleanly for the

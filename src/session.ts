@@ -155,6 +155,7 @@ export const conversation = new Conversation({
     onSilence: (n) => assistant.onSilence(n),
     hints: () => [...assistant.hints(), ...nameHints],
     onSessionEnd: () => assistant.onSessionEnd(),
+    goHome: (partial) => assistant.goHome(partial),
     view: () => assistant.view(),
     onCommand: () => sendSignal.acknowledge(),
   },

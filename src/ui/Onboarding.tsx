@@ -9,7 +9,8 @@ import { listener } from '../voice/listener';
 import { speaker } from '../voice/speaker';
 import { focusForVoiceOver, isVoiceOverEnabled, letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
 import Dust, { Tap } from './Dust';
-import { insetsFor, planHorizon } from './layout';
+import HomeBar from './HomeBar';
+import { homeBarMetrics, insetsFor, planHorizon } from './layout';
 import { colors, space, type } from './theme';
 import { useReduceMotion, useScreenReader } from './useAccessibility';
 
@@ -96,7 +97,7 @@ const SCRIPT: Record<Step, StepCopy> = {
     stepNumber: 4,
     title: "You're ready.",
     subtitle: 'Try saying “Check my email.”',
-    say: () => "You're all set. After the chime, try saying check my email.",
+    say: (g) => `You're all set. ${g} Home at the bottom anytime to save a draft and return here. After the chime, try saying check my email.`,
     action: '',
     hintAction: '',
   },
@@ -129,7 +130,9 @@ function accessibilityFor(step: Step, reconnect: boolean): { label: string; hint
   return { label: parts.join(' '), hint };
 }
 
-export default function Onboarding(props: { reconnect: boolean; onDone: () => void }) {
+const NO_STRETCH = { top: 0, bottom: 0, left: 0, right: 0 };
+
+export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: { autoStart?: boolean }) => void }) {
   const { onDone } = props;
   // Fixed at mount: signing in flips the onboarded flag mid-flow.
   const [reconnect] = useState(props.reconnect);
@@ -142,20 +145,22 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
   const reduceMotion = useReduceMotion();
   const { width, height } = useWindowDimensions();
   const insets = insetsFor(width, height);
+  const homeMetrics = homeBarMetrics(width, height);
   // Whether this step has been spoken. Coming back from a call, Settings or
   // Google's page speaks it again if not; otherwise there would be only silence.
   const narrated = useRef(false);
   const [replay, setReplay] = useState(0);
   const [tap, setTap] = useState<Tap>();
+  const [mainHeight, setMainHeight] = useState(Math.max(320, height - homeMetrics.totalHeight));
   const [textHeight, setTextHeight] = useState(0);
   const [room, setRoom] = useState(0);
   const [textBottom, setTextBottom] = useState(0);
-  const [actionTop, setActionTop] = useState(height);
+  const [actionTop, setActionTop] = useState(Math.max(320, height - homeMetrics.totalHeight));
 
-  const finish = useCallback(() => {
+  const finish = useCallback((opts?: { autoStart?: boolean }) => {
     if (finished.current) return;
     finished.current = true;
-    onDone();
+    onDone(opts);
   }, [onDone]);
 
   // Stop any onboarding speech if unmounted cleanly.
@@ -261,6 +266,26 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
     }
   }, [step, finish]);
 
+  // During incomplete setup, Home safely returns to the start of setup without
+  // bypassing required permissions or Gmail authentication. Once setup is
+  // complete (on 'done'), Home lands directly on the neutral silent Home screen.
+  const handleHome = useCallback(() => {
+    if (step === 'signing_in') return;
+    cues.home();
+    speaker.stop();
+    if (step === 'done') {
+      finish({ autoStart: false });
+      return;
+    }
+    const startStep: Step = reconnect ? 'google' : 'welcome';
+    if (step !== startStep) {
+      setStep(startStep);
+    } else {
+      narrated.current = false;
+      setReplay((n) => n + 1);
+    }
+  }, [step, reconnect, finish]);
+
   const copy = SCRIPT[step];
   const subtitle = step === 'google' && reconnect ? RECONNECT_SUBTITLE : copy.subtitle;
   const busyNow = step === 'signing_in';
@@ -268,79 +293,99 @@ export default function Onboarding(props: { reconnect: boolean; onDone: () => vo
   const gestureHint = !busyNow && showAction ? `${voiceOver ? 'Double-tap' : 'Tap'} anywhere` : '';
   const a11y = accessibilityFor(step, reconnect);
 
+  const onMainLayout = (e: LayoutChangeEvent) => {
+    const h = Math.round(e.nativeEvent.layout.height);
+    if (h > 0) setMainHeight(h);
+  };
   const onText = (e: LayoutChangeEvent) => {
     const { y, height: h } = e.nativeEvent.layout;
     setTextBottom(Math.round(y + h));
   };
   const onAction = (e: LayoutChangeEvent) => setActionTop(Math.round(e.nativeEvent.layout.y));
 
-  const effectiveActionTop = showAction ? actionTop : height - insets.bottom - space.edge;
-  const plan = planHorizon({ width, height, textBottom, actionTop: effectiveActionTop, gap: space.horizonGap });
+  const effectiveActionTop = showAction ? actionTop : mainHeight - space.edge;
+  const plan = planHorizon({ width, height: mainHeight, textBottom, actionTop: effectiveActionTop, gap: space.horizonGap });
 
   return (
-    <Pressable
-      ref={buttonRef}
-      style={styles.root}
-      onPressIn={onPressIn}
-      onPress={advance}
-      disabled={busyNow}
-      accessible
-      accessibilityRole={STARTS_AUDIO}
-      accessibilityLabel={a11y.label}
-      accessibilityHint={a11y.hint || undefined}
-      accessibilityState={{ disabled: busyNow, busy: busyNow }}
-    >
-      {plan.mode !== 'none' && (
-        <Dust
-          phase={busyNow ? 'thinking' : 'idle'}
-          horizon={plan.horizon}
-          tap={reduceMotion ? undefined : tap}
-          quiet={reduceMotion || plan.mode === 'quiet'}
-        />
-      )}
-      {/* Scrolls only at the largest Dynamic Type sizes, where the words don't fit. */}
-      <ScrollView
-        style={styles.upper}
-        contentContainerStyle={{ paddingTop: insets.top + space.edge, paddingHorizontal: space.edge }}
-        onLayout={(e: LayoutChangeEvent) => setRoom(e.nativeEvent.layout.height)}
-        onContentSizeChange={(_w, h) => setTextHeight(h)}
-        scrollEnabled={textHeight > room + 1}
-        showsVerticalScrollIndicator={false}
-        bounces={false}
-        accessible={false}
-        importantForAccessibility="no-hide-descendants"
-        accessibilityElementsHidden
-      >
-        <View onLayout={onText} style={styles.textBlock}>
-          <Text style={[type.title, styles.ink]}>{copy.title}</Text>
-          <Text style={[type.caption, styles.inkSoft, styles.detail]}>{subtitle}</Text>
-          {!!copy.disclosure && (
-            <Text style={[type.state, styles.inkSoft, styles.disclosure]}>{copy.disclosure}</Text>
-          )}
-        </View>
-      </ScrollView>
-      {showAction && (
-        <View
-          style={[styles.lower, { paddingBottom: insets.bottom + space.edge }]}
-          onLayout={onAction}
-          accessible={false}
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
+    <View style={styles.root}>
+      <View style={styles.main} onLayout={onMainLayout}>
+        <Pressable
+          ref={buttonRef}
+          style={styles.surface}
+          pressRetentionOffset={NO_STRETCH}
+          onPressIn={onPressIn}
+          onPress={advance}
+          disabled={busyNow}
+          accessible
+          accessibilityRole={STARTS_AUDIO}
+          accessibilityLabel={a11y.label}
+          accessibilityHint={a11y.hint || undefined}
+          accessibilityState={{ disabled: busyNow, busy: busyNow }}
         >
-          <View style={styles.actionPlate}>
-            <Text style={[type.action, styles.ink, styles.center]}>{copy.action}</Text>
-            {!!gestureHint && (
-              <Text style={[type.state, styles.inkSoft, styles.center]}>{gestureHint}</Text>
-            )}
-          </View>
-        </View>
-      )}
-    </Pressable>
+          {plan.mode !== 'none' && (
+            <Dust
+              phase={busyNow ? 'thinking' : 'idle'}
+              horizon={plan.horizon}
+              tap={reduceMotion ? undefined : tap}
+              quiet={reduceMotion || plan.mode === 'quiet'}
+            />
+          )}
+          {/* Scrolls only at the largest Dynamic Type sizes, where the words don't fit. */}
+          <ScrollView
+            style={styles.upper}
+            contentContainerStyle={{ paddingTop: insets.top + space.edge, paddingHorizontal: space.edge }}
+            onLayout={(e: LayoutChangeEvent) => setRoom(e.nativeEvent.layout.height)}
+            onContentSizeChange={(_w, h) => setTextHeight(h)}
+            scrollEnabled={textHeight > room + 1}
+            showsVerticalScrollIndicator={false}
+            bounces={false}
+            accessible={false}
+            importantForAccessibility="no-hide-descendants"
+            accessibilityElementsHidden
+          >
+            <View onLayout={onText} style={styles.textBlock}>
+              <Text style={[type.title, styles.ink]}>{copy.title}</Text>
+              <Text style={[type.caption, styles.inkSoft, styles.detail]}>{subtitle}</Text>
+              {!!copy.disclosure && (
+                <Text style={[type.state, styles.inkSoft, styles.disclosure]}>{copy.disclosure}</Text>
+              )}
+            </View>
+          </ScrollView>
+          {showAction && (
+            <View
+              style={[styles.lower, { paddingBottom: space.edge }]}
+              onLayout={onAction}
+              accessible={false}
+              importantForAccessibility="no-hide-descendants"
+              accessibilityElementsHidden
+            >
+              <View style={styles.actionPlate}>
+                <Text style={[type.action, styles.ink, styles.center]}>{copy.action}</Text>
+                {!!gestureHint && (
+                  <Text style={[type.state, styles.inkSoft, styles.center]}>{gestureHint}</Text>
+                )}
+              </View>
+            </View>
+          )}
+        </Pressable>
+      </View>
+      <HomeBar
+        onPress={handleHome}
+        disabled={busyNow}
+        accessibilityHint={
+          step === 'done'
+            ? 'Saves your draft and returns to the home screen.'
+            : 'Returns to the start of setup.'
+        }
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.paper, justifyContent: 'space-between' },
+  root: { flex: 1, backgroundColor: colors.paper },
+  main: { flex: 1, overflow: 'hidden' },
+  surface: { flex: 1, justifyContent: 'space-between' },
   upper: { flex: 1 },
   textBlock: { paddingBottom: 4 },
   detail: { marginTop: space.textGap },

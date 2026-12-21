@@ -1,5 +1,5 @@
 import { sendStep } from '../dust/sendStep';
-import { HORIZON, insetsFor, planHorizon, receiptRing, DUST_RADIUS } from '../layout';
+import { HORIZON, homeBarMetrics, insetsFor, planHorizon, receiptRing, DUST_RADIUS } from '../layout';
 import { colors, contrast } from '../theme';
 
 describe('contrast: every word-carrying colour on its real surface', () => {
@@ -39,6 +39,22 @@ describe('horizon', () => {
   it('insets follow the phone shape', () => {
     expect(insetsFor(390, 844)).toEqual({ top: 59, bottom: 34 });
     expect(insetsFor(375, 667)).toEqual({ top: 20, bottom: 0 });
+  });
+
+  it('home bar occupies ~15% of usable height plus safe area across iPhone sizes', () => {
+    const faceId = homeBarMetrics(390, 844);
+    expect(faceId.bottomInset).toBe(34);
+    expect(faceId.contentHeight).toBe(Math.round((844 - 59 - 34) * 0.15));
+    expect(faceId.totalHeight).toBe(faceId.contentHeight + 34);
+
+    const compactHome = homeBarMetrics(375, 667);
+    expect(compactHome.bottomInset).toBe(0);
+    expect(compactHome.contentHeight).toBe(Math.round((667 - 20) * 0.15));
+    expect(compactHome.totalHeight).toBe(compactHome.contentHeight);
+
+    // At large Dynamic Type sizes above the Home bar, horizon degrades cleanly.
+    const aboveBar = 844 - faceId.totalHeight;
+    expect(planHorizon({ width: 390, height: aboveBar, textBottom: 560, actionTop: aboveBar - 80, gap: 20 }).mode).toBe('none');
   });
 
   it('the receipt edge is the same curve as the dust', () => {

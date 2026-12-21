@@ -8,7 +8,8 @@ import { conversation, sendSignal } from '../session';
 import { spokenLineStore, wordBeatStore } from '../voice/speaker';
 import { announceForVoiceOver, focusForVoiceOver, letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
 import Dust, { DustSend, Tap } from './Dust';
-import { insetsFor, planHorizon, receiptRing } from './layout';
+import HomeBar from './HomeBar';
+import { homeBarMetrics, insetsFor, planHorizon, receiptRing } from './layout';
 import Recovery from './Recovery';
 import { currentSentence, screenModel, STILL_SENDING_MS } from './screenModel';
 import { colors, space, type } from './theme';
@@ -28,9 +29,12 @@ const MAIN_ACTIONS = [
   { name: 'pause', label: 'Pause or resume' },
   { name: 'done', label: 'Done speaking' },
   { name: 'help', label: 'Help' },
+  // The way out without speaking: same as the Home bar, keeps any draft.
+  { name: 'home', label: 'Home, keeps your draft' },
 ];
 // Two activations closer than this are one gesture.
 const SAME_GESTURE_MS = 350;
+const NO_STRETCH = { top: 0, bottom: 0, left: 0, right: 0 };
 
 // The whole screen is one control; Conversation decides what a tap does. The
 // words above the dust say what is happening or just happened; the words in
@@ -45,12 +49,14 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   const appActive = useAppActive();
   const { width, height } = useWindowDimensions();
   const insets = insetsFor(width, height);
+  const homeMetrics = homeBarMetrics(width, height);
 
   const [graphics, setGraphics] = useState(true);
   const [recovery, setRecovery] = useState(false);
   const [tap, setTap] = useState<Tap>();
+  const [mainHeight, setMainHeight] = useState(Math.max(320, height - homeMetrics.totalHeight));
   const [textBottom, setTextBottom] = useState(0);
-  const [actionTop, setActionTop] = useState(height);
+  const [actionTop, setActionTop] = useState(Math.max(320, height - homeMetrics.totalHeight));
   const [optionsHeight, setOptionsHeight] = useState(0);
   const [optionsShown, setOptionsShown] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -204,6 +210,16 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     else requestAnimationFrame(() => focusForVoiceOver(buttonRef));
   }, []);
 
+  const goHome = useCallback(() => {
+    setRecovery(false);
+    sendSignal.acknowledge();
+    conversation.goHome().catch((e) => console.warn('[home]', e));
+  }, []);
+
+  const onMainLayout = (e: LayoutChangeEvent) => {
+    const h = Math.round(e.nativeEvent.layout.height);
+    if (h > 0) setMainHeight(h);
+  };
   const onText = (e: LayoutChangeEvent) => {
     const { y, height: h } = e.nativeEvent.layout;
     setTextBottom(Math.round(y + h));
@@ -212,8 +228,8 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   const onOptions = (e: LayoutChangeEvent) => setOptionsHeight(Math.round(e.nativeEvent.layout.height));
 
   const optionsGap = optionsShown ? optionsHeight + 16 : 0;
-  const plan = planHorizon({ width, height, textBottom, actionTop: actionTop - optionsGap, gap: space.horizonGap });
-  const ring = receiptRing(width, height, plan.y);
+  const plan = planHorizon({ width, height: mainHeight, textBottom, actionTop: actionTop - optionsGap, gap: space.horizonGap });
+  const ring = receiptRing(width, mainHeight, plan.y);
   const onInk = receipt;
   const private_ = !appActive;
 
@@ -224,6 +240,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
         recipient={send?.recipient || conv.task.draft?.toName || ''}
         insets={insets}
         onChoose={closeOptions}
+        onHome={goHome}
       />
     );
   }
@@ -231,101 +248,108 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   return (
     <View style={styles.root}>
       <StatusBar style={onInk ? 'light' : 'dark'} />
-      {plan.mode !== 'none' && (
-        <Dust
-          phase={model.dust}
-          horizon={plan.horizon}
-          tap={tap}
-          send={dustSend}
-          quiet={plan.mode === 'quiet'}
-          onUnavailable={() => setGraphics(false)}
-        />
-      )}
-      {receipt && (
-        <View
-          pointerEvents="none"
-          style={[styles.ring, { left: ring.left, top: ring.top, width: ring.size, height: ring.size, borderRadius: ring.radius, borderWidth: ring.border }]}
-        />
-      )}
-      <Pressable
-        ref={buttonRef}
-        style={styles.fill}
-        onPressIn={onPressIn}
-        onPressOut={onPressOut}
-        onPress={activate}
-        // At rest a long press is just a slow tap, so it still starts Tyto.
-        onLongPress={() => (conversation.active ? pauseOrResume() : activate())}
-        delayLongPress={HOLD_MS}
-        onMagicTap={pauseOrResume}
-        accessibilityActions={MAIN_ACTIONS}
-        onAccessibilityAction={(e) => {
-          const action = e.nativeEvent.actionName;
-          if (action === 'pause') pauseOrResume();
-          else if (action === 'done') finishListening();
-          else if (action === 'help') askHelp();
-          else activate();
-        }}
-        accessible
-        accessibilityRole={STARTS_AUDIO}
-        accessibilityLabel={MAIN_LABEL}
-        accessibilityHint={MAIN_HINT}
-      >
-        <ScrollView
-          style={[styles.upper, { marginBottom: optionsGap }]}
-          contentContainerStyle={{ paddingTop: insets.top + space.edge, paddingHorizontal: space.edge }}
-          showsVerticalScrollIndicator={false}
-          // Only when the words don't fit; otherwise a drag would eat a tap.
-          scrollEnabled={textBottom > actionTop - optionsGap}
-          bounces={false}
-          accessible={false}
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-        >
-          <View onLayout={onText} style={[styles.textBlock, inking && styles.hidden]}>
-            {private_ ? (
-              <Text style={[type.title, onInk ? styles.onInk : styles.ink]}>Tyto</Text>
-            ) : (
-              <>
-                <Text style={[type.title, onInk ? styles.onInk : styles.ink]}>{model.heading}</Text>
-                {!!model.detail && (
-                  <Text style={[type.caption, onInk ? styles.onInkSoft : styles.inkSoft, styles.detail]}>{model.detail}</Text>
-                )}
-                {!!model.caption && <Text style={[type.caption, onInk ? styles.onInk : styles.ink, styles.caption]}>{model.caption}</Text>}
-              </>
-            )}
-          </View>
-        </ScrollView>
-        <View
-          style={[styles.lower, { paddingBottom: insets.bottom + space.edge }]}
-          onLayout={onAction}
-          accessible={false}
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-        >
-          <View style={styles.actionPlate}>
-            {!!model.state && <Text style={[type.state, styles.inkSoft, styles.center]}>{model.state}</Text>}
-            <Text style={[type.action, styles.ink, styles.center]}>{model.action}</Text>
-          </View>
-        </View>
-      </Pressable>
-      {optionsShown && !private_ && (
+      <View style={styles.main} onLayout={onMainLayout}>
+        {plan.mode !== 'none' && (
+          <Dust
+            phase={model.dust}
+            horizon={plan.horizon}
+            tap={tap}
+            send={dustSend}
+            quiet={plan.mode === 'quiet'}
+            onUnavailable={() => setGraphics(false)}
+          />
+        )}
+        {receipt && (
+          <View
+            pointerEvents="none"
+            style={[styles.ring, { left: ring.left, top: ring.top, width: ring.size, height: ring.size, borderRadius: ring.radius, borderWidth: ring.border }]}
+          />
+        )}
         <Pressable
-          onLayout={onOptions}
-          onPress={openOptions}
-          style={({ pressed }) => [styles.options, { bottom: height - actionTop + 12 }, pressed && styles.optionsPressed]}
-          accessibilityRole="button"
-          accessibilityLabel="Options"
-          accessibilityHint="Shows Check sent and Read draft. Listening pauses while they are open."
+          ref={buttonRef}
+          style={styles.fill}
+          pressRetentionOffset={NO_STRETCH}
+          onPressIn={onPressIn}
+          onPressOut={onPressOut}
+          onPress={activate}
+          // At rest a long press is just a slow tap, so it still starts Tyto.
+          onLongPress={() => (conversation.active ? pauseOrResume() : activate())}
+          delayLongPress={HOLD_MS}
+          onMagicTap={pauseOrResume}
+          accessibilityActions={MAIN_ACTIONS}
+          onAccessibilityAction={(e) => {
+            const action = e.nativeEvent.actionName;
+            if (action === 'pause') pauseOrResume();
+            else if (action === 'done') finishListening();
+            else if (action === 'help') askHelp();
+            else if (action === 'home') goHome();
+            else activate();
+          }}
+          accessible
+          accessibilityRole={STARTS_AUDIO}
+          accessibilityLabel={MAIN_LABEL}
+          accessibilityHint={MAIN_HINT}
         >
-          {({ pressed }) => <Text style={[type.action, pressed ? styles.onInk : styles.ink, styles.center]}>Options</Text>}
+          <ScrollView
+            style={[styles.upper, { marginBottom: optionsGap }]}
+            contentContainerStyle={{ paddingTop: insets.top + space.edge, paddingHorizontal: space.edge }}
+            showsVerticalScrollIndicator={false}
+            // Only when the words don't fit; otherwise a drag would eat a tap.
+            scrollEnabled={textBottom > actionTop - optionsGap}
+            bounces={false}
+            accessible={false}
+            importantForAccessibility="no-hide-descendants"
+            accessibilityElementsHidden
+          >
+            <View onLayout={onText} style={[styles.textBlock, inking && styles.hidden]}>
+              {private_ ? (
+                <Text style={[type.title, onInk ? styles.onInk : styles.ink]}>Tyto</Text>
+              ) : (
+                <>
+                  <Text style={[type.title, onInk ? styles.onInk : styles.ink]}>{model.heading}</Text>
+                  {!!model.detail && (
+                    <Text style={[type.caption, onInk ? styles.onInkSoft : styles.inkSoft, styles.detail]}>{model.detail}</Text>
+                  )}
+                  {!!model.caption && <Text style={[type.caption, onInk ? styles.onInk : styles.ink, styles.caption]}>{model.caption}</Text>}
+                </>
+              )}
+            </View>
+          </ScrollView>
+          <View
+            style={[styles.lower, { paddingBottom: space.edge }]}
+            onLayout={onAction}
+            accessible={false}
+            importantForAccessibility="no-hide-descendants"
+            accessibilityElementsHidden
+          >
+            <View style={styles.actionPlate}>
+              {!!model.state && <Text style={[type.state, styles.inkSoft, styles.center]}>{model.state}</Text>}
+              <Text style={[type.action, styles.ink, styles.center]}>{model.action}</Text>
+            </View>
+          </View>
         </Pressable>
-      )}
+        {optionsShown && !private_ && (
+          <Pressable
+            onLayout={onOptions}
+            onPress={openOptions}
+            pressRetentionOffset={NO_STRETCH}
+            style={({ pressed }) => [styles.options, { bottom: mainHeight - actionTop + 12 }, pressed && styles.optionsPressed]}
+            accessibilityRole="button"
+            accessibilityLabel="Options"
+            accessibilityHint="Shows Check sent and Read draft. Listening pauses while they are open."
+          >
+            {({ pressed }) => <Text style={[type.action, pressed ? styles.onInk : styles.ink, styles.center]}>Options</Text>}
+          </Pressable>
+        )}
+      </View>
+      <HomeBar onPress={goHome} onDark={onInk} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.paper },
+  main: { flex: 1, overflow: 'hidden' },
   fill: { ...StyleSheet.absoluteFillObject },
   ring: { position: 'absolute', borderColor: colors.ink, backgroundColor: 'transparent' },
   upper: { flex: 1 },

@@ -120,6 +120,8 @@ const WHO_TO = /^(?:(?:wait|sorry|um|hang on|remind me)\s+)*who(?:'s| is| am i| 
 const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|dump|get rid|never ?mind|(?:don't|do not) (?:want|send|bother)|changed my mind)\b/;
 
 const CONFIRM_PROMPT = 'Send it, or change it?';
+// Spoken with every bit of help inside a draft, so the way out is never a secret.
+export const LEAVE_HINT = 'To step away, say "leave the draft" or tap Home at the bottom of the screen. I\'ll keep it.';
 const DUPLICATE_CONFIRM_PROMPT = 'Say "check sent", "send anyway", "change it", or "cancel".';
 const DUPLICATE_WARNING = 'Warning: your last attempt may already have sent, so sending again could send a duplicate. ';
 
@@ -327,6 +329,23 @@ export class Composer {
 
   // ─── Setting a draft aside ─────────────────────────────────────────────────
 
+  // "Go back" means the previous wording while there is one.
+  get canGoBack(): boolean {
+    return (this.step === 'confirm' || this.step === 'change') && this.versions.length > 0;
+  }
+
+  // Who the open draft is to, for saying so. Empty if nobody yet.
+  get draftName(): string {
+    return this.step ? this.draft.toName : '';
+  }
+
+  // Erasing everything: the open draft, those set aside, and one thrown away.
+  forgetAll(): void {
+    this.cancel();
+    this.parked = [];
+    this.thrown = null;
+  }
+
   get parkedName(): string | null {
     return this.parked.length ? this.parked[this.parked.length - 1].draft.toName || 'someone' : null;
   }
@@ -438,6 +457,18 @@ export class Composer {
     const words = text.trim();
     if (!words || (this.step !== 'message' && this.step !== 'body')) return;
     this.held = this.held ? `${this.held} ${words}` : words;
+  }
+
+  // True when an active draft has a known recipient and actual written or
+  // partially dictated content worth preserving across Home and restarts.
+  hasUnsavedContent(): boolean {
+    if (!this.step || !this.draft.to) return false;
+    return !!(
+      this.draft.body.trim()
+      || this.held.trim()
+      || this.originalDictation.trim()
+      || this.pendingMessage.trim()
+    );
   }
 
   // Null when there is nothing worth keeping yet.
@@ -716,6 +747,11 @@ export class Composer {
   }
 
   private help(): Turn {
+    const turn = this.stepHelp();
+    return { ...turn, say: `${turn.say} ${LEAVE_HINT}` };
+  }
+
+  private stepHelp(): Turn {
     switch (this.step) {
       case 'to':
         return { say: "Give me a name, spell it, or tell me the email address." };
@@ -915,11 +951,15 @@ export class Composer {
       this.step = 'message';
       return { say: 'What should the email say?', listen: 'dictation' };
     }
+    // Hold raw dictation while AI polishes so pressing Home mid-request
+    // preserves every dictated word locally.
+    this.held = dictation.trim();
     const startVersion = this.draftVersion;
     const { draft: drafted, notice } = await this.polish(dictation);
     if (this.draftVersion !== startVersion || this.turnSeq !== expectedTurnSeq) {
       return { say: 'That draft is no longer current.' };
     }
+    this.held = '';
     this.originalDictation = dictation.trim();
     this.said = [dictation];
     this.draft.body = drafted.body;
@@ -1256,13 +1296,15 @@ export class Composer {
     }
     switch (decision?.kind) {
       case 'send':
-        // AI must never authorize a send.
+        // AI must never authorize a send. Their words didn't say anything we
+        // can act on, so it counts as not understood.
         return {
           turn: {
             say: this.duplicateRisk
               ? 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.'
               : 'Not sent yet. Just say send.',
           },
+          unclear: true,
         };
       case 'cancel':
         // Nor can it throw their words away on a guess.

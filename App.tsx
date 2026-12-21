@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import * as Updates from 'expo-updates';
 import { initAuth, useAuth } from './src/auth/google';
 import { initBilling, loadFreePeriod, needsPaywall, PAYWALL_ENABLED, startFreePeriod, useBilling } from './src/billing/subscription';
+import { launchFreshestCode } from './src/lib/freshCode';
 import { loadOnboarded, useOnboarded } from './src/lib/onboarding';
 import { ErrorBoundary } from './src/ui/ErrorScreen';
 import MainScreen from './src/ui/MainScreen';
@@ -25,6 +27,9 @@ function Root() {
 
   useEffect(() => {
     const tasks: Promise<unknown>[] = [initAuth(), loadOnboarded(), loadVoiceSettings()];
+    // A fresh install starts on the code inside the App Store build; switch to
+    // the newest published fixes before Tyto says a word. Time-limited.
+    if (!__DEV__) tasks.push(launchFreshestCode(Updates));
     if (PAYWALL_ENABLED) tasks.push(initBilling(), loadFreePeriod());
     Promise.allSettled(tasks).then(() => setReady(true));
   }, []);
@@ -48,12 +53,11 @@ function Root() {
     if (PAYWALL_ENABLED && ready && !needsSetup && billing.freeUntil === 0) startFreePeriod().catch(() => {});
   }, [ready, needsSetup, billing.freeUntil]);
 
-  const finishSetup = useCallback(() => {
+  const finishSetup = useCallback((opts?: { autoStart?: boolean }) => {
     if (PAYWALL_ENABLED) startFreePeriod().catch(() => {});
     adoptAccount().catch(() => {}).finally(() => setInSetup(false));
-    // Right after setup, open the mic straight away so the first command is
-    // one sentence away.
-    setAutoStart(true);
+    // Right after setup, open the mic straight away unless the user chose Home.
+    setAutoStart(opts?.autoStart !== false);
   }, []);
 
   if (!ready || auth.status === 'loading' || onboarded === undefined) {
