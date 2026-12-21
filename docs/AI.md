@@ -6,11 +6,13 @@ Default `AI_ROUTING=sonnet-first`:
 
 | Task | When | Model | Calls |
 |---|---|---|---|
-| `interpret` | anything the phone's own rules aren't sure of | Sonnet 5.5, low effort | 1 (Haiku only if Sonnet fails or misses its 8 s deadline) |
-| `draft` v2 | writing an email from what they said | Sonnet 5.5, medium effort | 1, same fallback |
-| `review` | anything said about a draft that was read back | Sonnet 5.5, medium effort | 1: decides *and* returns the changed draft, an opinion, a suggested version, or one clarifying question |
-| `revise` | plain edits the phone recognizes ("make it shorter") | Sonnet 5.5 | 1, same fallback |
-| `confirm` | yes/no reading of a draft remark, older apps only | Haiku 5.5 | 1 |
+| `interpret` | anything the phone's own rules aren't sure of | Sonnet 5.6, low effort | 1 (Haiku only if Sonnet fails or misses its 8 s deadline) |
+| `interpret` | plain commands only (`isPlainCommand` in route.ts: "what's new", "next", "archive this") | Haiku 5.5, low effort | 1; Sonnet takes a second look if Haiku is unsure |
+| `draft` v2 | writing an email from what they said | Sonnet 5.6, medium effort | 1, same fallback |
+| `review` | anything said about a draft that was read back | Sonnet 5.6, medium effort | 1: decides *and* returns the changed draft, an opinion, a suggested version, or one clarifying question |
+| `revise` | plain edits the phone recognizes ("make it shorter") | Sonnet 5.6 | 1, same fallback |
+| `confirm` | yes/no reading of a draft remark, older apps only | Sonnet 5.6, low effort | 1, same fallback |
+| `draft` (no version) | older apps' copy-editing prompt | Sonnet 5.6, medium effort | 1, same fallback |
 
 Stop, pause, repeat, interrupt, send and the other plain commands never reach
 the server: the phone matches them itself, instantly.
@@ -23,8 +25,8 @@ Haiku is never run alongside Sonnet on the same request (the legacy
 | Variable | Default | Meaning |
 |---|---|---|
 | `AI_ROUTING` | `sonnet-first` | `legacy` = old Haiku-first routing |
-| `AI_SMART_MODEL` | `claude-sonnet-5-5` | the primary model |
-| `AI_FAST_MODEL` | `claude-haiku-5-5` | fallback and `confirm` |
+| `AI_SMART_MODEL` | `claude-sonnet-5-6` | the primary model |
+| `AI_FAST_MODEL` | `claude-haiku-5-5` | plain commands and fallback |
 | `AI_SMART_EFFORT` | `low` (`medium` under legacy) | Sonnet's effort for understanding |
 | `AI_WRITE_EFFORT` | `medium` | Sonnet's effort for draft, review and revise |
 | `DAILY_REQUEST_LIMIT` | 400 | per person per day |

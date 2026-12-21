@@ -28,6 +28,7 @@ const ARCHES: Record<Arch, { policy: Policy; modern: boolean; allSmart: boolean 
 
 // USD per million tokens, from platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-20).
 export const PRICES: Record<string, { in: number; out: number; cacheRead: number; cacheWrite: number }> = {
+  'claude-sonnet-5-6': { in: 2, out: 10, cacheRead: 0.1, cacheWrite: 2.5 },
   'claude-sonnet-5-5': { in: 2, out: 10, cacheRead: 0.1, cacheWrite: 2.5 },
   'claude-haiku-5-5': { in: 0.1, out: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
 };

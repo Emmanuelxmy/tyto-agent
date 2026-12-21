@@ -9,7 +9,7 @@ completed).
 - **Server:** two tiny Vercel functions in `server/` that hold the Anthropic
   key and serve the privacy policy. Deployed as the `tyto-landing` Vercel
   project → https://tyto-landing.vercel.app
-- **AI:** Claude Sonnet 5.5 first, with Claude Haiku 5.5 as the fallback,
+- **AI:** Claude Sonnet 5.6 first, with Claude Haiku 5.5 as the fallback,
   through the server. See `docs/AI.md` for routing, privacy and rollback
   (`AI_ROUTING=legacy` restores the old Haiku-first setup).
 

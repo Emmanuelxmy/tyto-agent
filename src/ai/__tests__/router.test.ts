@@ -123,7 +123,7 @@ describe('sonnet first', () => {
   const sonnet = (req: Parameters<typeof chooseTier>[0]) => chooseTier(req, 'sonnet-first');
 
   it('sends every request that needs understanding or writing to the smart model, however short', () => {
-    for (const text of ['the other one', "that's a bit much", 'wait what did he mean', "what's new"]) {
+    for (const text of ['the other one', "that's a bit much", 'wait what did he mean', 'next to Sarah', 'archive that and read the next one', 'check my mail for the bank', 'no', 'send it']) {
       expect({ text, tier: sonnet({ task: 'interpret', text }) }).toEqual({ text, tier: 'smart' });
     }
     expect(sonnet({ task: 'draft' })).toBe('smart');
@@ -131,8 +131,20 @@ describe('sonnet first', () => {
     expect(sonnet({ task: 'revise', instruction: 'warmer', body: 'Hi.' })).toBe('smart');
   });
 
-  it('keeps the plain yes/no reading of a draft on the fast model', () => {
-    expect(sonnet({ task: 'confirm' })).toBe('fast');
+  it('gives the fast model only plain commands', () => {
+    for (const text of ["what's new", 'Okay, next one please.', 'um check my email', 'read me the latest one', 'archive this one', 'thanks']) {
+      expect({ text, tier: sonnet({ task: 'interpret', text }) }).toEqual({ text, tier: 'fast' });
+    }
+  });
+
+  it('reads the decision on a draft with the smart model too', () => {
+    expect(sonnet({ task: 'confirm' })).toBe('smart');
+  });
+
+  it('never pins a request to the fast model, whatever app version sent it', () => {
+    const tasks = readFileSync(join(__dirname, '../../../server/lib/tasks.ts'), 'utf8');
+    expect(tasks).not.toMatch(/\)\('fast'/); // caller(...)('fast') would skip Sonnet
+    expect(tasks).toContain("|| 'claude-sonnet-5-6'");
   });
 
   it('is switched back by one setting', () => {

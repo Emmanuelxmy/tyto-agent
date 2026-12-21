@@ -3,12 +3,12 @@ import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import { chooseTier, fastThenSmart, policyFrom, smartThenFast, smartWithBackup, type Call, type Tier } from './route';
 
-// Sonnet understands and writes; Haiku is the fallback and handles the one
-// plain classification left (see route.ts). AI_ROUTING=legacy restores the
-// old Haiku-first routing. Models and effort can all be changed in the
+// Sonnet is the main model. Haiku takes plain commands ("next", "what's new"),
+// and is the fallback if Sonnet fails or is too slow (see route.ts). AI_ROUTING=legacy restores the old Haiku-first
+// routing. Models and effort can all be changed in the
 // deployment's environment without touching the code.
 export const FAST_MODEL = process.env.AI_FAST_MODEL || 'claude-haiku-5-5';
-export const SMART_MODEL = process.env.AI_SMART_MODEL || 'claude-sonnet-5-5';
+export const SMART_MODEL = process.env.AI_SMART_MODEL || 'claude-sonnet-5-6';
 export const MODEL = FAST_MODEL;
 
 export const POLICY = policyFrom(process.env.AI_ROUTING);
@@ -444,7 +444,9 @@ async function ask<T extends z.ZodType>(system: string, user: string, schema: T,
   // Counts only. Never log what was said, dictated or drafted.
   console.log(JSON.stringify({ at: 'ai', tier, model, task, in: message.usage.input_tokens, out: message.usage.output_tokens, cached: message.usage.cache_read_input_tokens ?? 0 }));
   if (message.stop_reason === 'refusal') throw new RefusedError('refused');
-  if (message.parsed_output == null) throw new Error(`no parsed output (stop_reason=${message.stop_reason})`);
+  // Anything but a finished answer (cut off, or 'schema_enforcement_failed' on
+  // Sonnet 5.6) may be partial, so it must not reach the app.
+  if (message.stop_reason !== 'end_turn' || message.parsed_output == null) throw new Error(`no parsed output (stop_reason=${message.stop_reason})`);
   return message.parsed_output as z.infer<T>;
 }
 
@@ -473,7 +475,7 @@ export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = 
           `Situation: ${req.situation || 'Nothing is open.'}\n${before}Tyto just asked: ${req.asked || '(nothing in particular)'}\nThe person said: ${req.text}`,
           req.v === 4 ? Interpretation4 : req.v === 3 ? Interpretation3 : Interpretation2,
         );
-        if (policy === 'sonnet-first') return smartThenFast(call);
+        if (policy === 'sonnet-first' && smart) return smartThenFast(call);
         return smart ? smartWithBackup(call) : fastThenSmart(req.text, call);
       }
       const call = caller(
@@ -481,11 +483,11 @@ export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = 
         `Situation: ${req.situation || 'Nothing is open.'}\nTyto just asked: ${req.asked || '(nothing in particular)'}\nThe person said: ${req.text}`,
         Interpretation,
       );
-      if (policy === 'sonnet-first') return smartThenFast(call);
+      if (policy === 'sonnet-first' && smart) return smartThenFast(call);
       return smart ? smartWithBackup(call) : fastThenSmart(req.text, call);
     }
     case 'confirm':
-      return caller(CONFIRM_SYSTEM, `Draft subject: ${req.subject}\nDraft body: ${req.body}\n\nTheir reply: ${req.text}`, ConfirmDecision)('fast', {});
+      return firstChoice(caller(CONFIRM_SYSTEM, `Draft subject: ${req.subject}\nDraft body: ${req.body}\n\nTheir reply: ${req.text}`, ConfirmDecision));
     case 'draft': {
       if (req.v === 2) {
         return firstChoice(caller(
@@ -494,8 +496,8 @@ export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = 
           Draft,
         ));
       }
-      // Older apps keep the strict copy editor they were tested with.
-      return caller(DRAFT_SYSTEM, `${req.isReply ? 'This is a reply.\n' : ''}Dictated message:\n"""\n${req.dictation}\n"""`, Draft)('fast', {});
+      // Older apps keep the strict copy-editing prompt they were tested with.
+      return firstChoice(caller(DRAFT_SYSTEM, `${req.isReply ? 'This is a reply.\n' : ''}Dictated message:\n"""\n${req.dictation}\n"""`, Draft));
     }
     case 'review': {
       const [asked, ...changes] = req.said;

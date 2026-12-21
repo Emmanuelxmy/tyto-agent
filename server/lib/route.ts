@@ -10,8 +10,8 @@
 export type Tier = 'fast' | 'smart';
 
 // How requests are shared between the models. 'sonnet-first' (the default)
-// sends everything that needs understanding or writing to the smart model and
-// keeps the fast one as a fallback; 'legacy' is the old Haiku-first routing,
+// sends everything to the smart model except plain commands (isPlainCommand),
+// and keeps the fast one as a fallback; 'legacy' is the old Haiku-first routing,
 // kept so a deployment can switch back with one environment variable
 // (AI_ROUTING=legacy) and no new app build.
 export type Policy = 'sonnet-first' | 'legacy';
@@ -36,13 +36,24 @@ const NEXT_STEP = /\b(?:and then|then|also|after that|as well as|but|and (?:tell
 const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}'’]+/gu) ?? [];
 const steps = (text: string): number => text.match(NEXT_STEP)?.length ?? 0;
 
+// Commands that mean one thing whatever is open. The whole utterance has to
+// match, so a name, a pronoun with a choice behind it ("that one"), a
+// correction or a second request always goes to the smart model.
+const POLITE = /\b(?:um+|uh+|er+m*|please|okay|ok|hey|tyto|can you|could you)\b/g;
+const PLAIN = new RegExp(`^(?:${[
+  "what'?s new", "check (?:my )?(?:e?mails?|inbox)", 'next(?: one| email)?', 'previous(?: one| email)?',
+  'read (?:me )?(?:the |my )?(?:latest|newest)(?: one| email)?', 'archive (?:it|this|this one|this email)',
+  'undo(?: that)?', 'help', '(?:speak |talk |go )?(?:faster|slower)', 'thanks?(?: you)?', 'good ?bye', 'bye', 'hello', 'hi',
+].join('|')})$`);
+export function isPlainCommand(text: string): boolean {
+  const said = text.toLowerCase().replace(/’/g, "'").replace(/[^a-z' ]+/g, ' ').replace(POLITE, ' ').replace(/\s+/g, ' ').trim();
+  return PLAIN.test(said);
+}
+
 export function chooseTier(req: Routable, policy: Policy = 'legacy'): Tier {
-  if (policy === 'sonnet-first') {
-    // Short requests can need the most thought: "actually, the other one",
-    // "that's a bit much". Only the yes/no reading of a draft decision stays
-    // fast, and it can never authorize a send by itself.
-    return req.task === 'confirm' ? 'fast' : 'smart';
-  }
+  // Short requests can need the most thought: "actually, the other one",
+  // "that's a bit much", "yes but say Friday".
+  if (policy === 'sonnet-first') return req.task === 'interpret' && isPlainCommand(req.text) ? 'fast' : 'smart';
   switch (req.task) {
     case 'review':
       return 'smart';
