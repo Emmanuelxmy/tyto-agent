@@ -1,4 +1,4 @@
-import { expireSession, getAccessToken, RefreshError } from '../auth/google';
+import { expireSession, getAccessToken, RefreshError, renewAccessTokenNextTime } from '../auth/google';
 import { fetchWithTimeout } from '../lib/timeout';
 import { buildRawMessage, OutgoingMessage } from './mime';
 import { Address, cleanBody, extractAttachments, extractBody, GmailPart, parseAddress, parseAddressList } from './text';
@@ -42,8 +42,16 @@ export interface MailMessage extends MailSummary {
 export type GmailErrorCode = 'signed_out' | 'auth' | 'permission' | 'rate' | 'server' | 'not_found' | 'bad_request' | 'network' | 'in_flight' | 'unknown';
 
 export class GmailError extends Error {
-  constructor(readonly code: GmailErrorCode, readonly status: number, detail = '') {
+  // Certain that Gmail did not act on the request: it never left the phone, or
+  // was turned away at the door.
+  readonly notSent: boolean;
+  // Turned away for an old token; still signed in, and asking again renews it.
+  readonly renewable: boolean;
+
+  constructor(readonly code: GmailErrorCode, readonly status: number, detail = '', known: { notSent?: boolean; renewable?: boolean } = {}) {
     super(`Gmail ${code} (${status}) ${detail}`.trim());
+    this.notSent = !!known.notSent;
+    this.renewable = !!known.renewable;
   }
 
   get spoken(): string {
@@ -89,9 +97,9 @@ interface RequestOptions {
 async function request(path: string, init: RequestInit = {}, retried = false, opts: RequestOptions = {}): Promise<any> {
   const token = await getAccessToken({ forceRefresh: retried }).catch((e) => {
     const status = e instanceof RefreshError ? e.status : 0;
-    throw new GmailError(status ? 'server' : 'network', status, 'token refresh');
+    throw new GmailError(status ? 'server' : 'network', status, 'token refresh', { notSent: true });
   });
-  if (!token) throw new GmailError('signed_out', 0);
+  if (!token) throw new GmailError('signed_out', 0, '', { notSent: true });
   let res: Response;
   try {
     res = await fetchWithTimeout(`${BASE}${path}`, {
@@ -104,8 +112,11 @@ async function request(path: string, init: RequestInit = {}, retried = false, op
   if (res.status === 401 && !retried && opts.allowAuthRetry !== false) return request(path, init, true, opts);
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    if (res.status === 401) await expireSession();
-    throw new GmailError(codeFor(res.status, body), res.status, body.slice(0, 200));
+    // A send is never repeated, so a 401 there hasn't had a renewed token yet.
+    // That alone is no reason to sign them out: renew before the next request.
+    const renewable = res.status === 401 && !retried && (await renewAccessTokenNextTime());
+    if (res.status === 401 && !renewable) await expireSession();
+    throw new GmailError(codeFor(res.status, body), res.status, body.slice(0, 200), { notSent: res.status === 401, renewable });
   }
   if (res.status === 204) {
     if (opts.requireJson) throw new GmailError('network', 204, 'empty response');
@@ -188,6 +199,7 @@ async function listRefs(query: string, max: number): Promise<{ refs: MessageRef[
 }
 
 let myAddressCache: string | null = null;
+let accountEpoch = 0;
 let sendInFlight = false;
 
 export const gmail = {
@@ -212,7 +224,7 @@ export const gmail = {
     const fields = 'id,threadId,labelIds,internalDate,payload/headers';
     const found = await mapLimit(refs, 5, async (ref) => {
       try {
-        return toSummary(await request(`/messages/${ref.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&fields=${encodeURIComponent(fields)}`));
+        return toSummary(await request(`/messages/${ref.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&fields=${encodeURIComponent(fields)}`, {}, false, { requireJson: true }));
       } catch (e) {
         // Deleted on another device since the list was loaded: skip just that one.
         if (e instanceof GmailError && e.code === 'not_found') return null;
@@ -224,7 +236,7 @@ export const gmail = {
 
   async headers(id: string, names: string[]): Promise<Header[]> {
     const qs = names.map((n) => `metadataHeaders=${n}`).join('&');
-    const data = await request(`/messages/${id}?format=metadata&${qs}&fields=payload%2Fheaders`);
+    const data = await request(`/messages/${id}?format=metadata&${qs}&fields=payload%2Fheaders`, {}, false, { requireJson: true });
     return data?.payload?.headers ?? [];
   },
 
@@ -236,7 +248,7 @@ export const gmail = {
   },
 
   async message(id: string): Promise<MailMessage> {
-    return toMessage(await request(`/messages/${id}?format=full`));
+    return toMessage(await request(`/messages/${id}?format=full`, {}, false, { requireJson: true }));
   },
 
   async send(msg: OutgoingMessage, threadId?: string): Promise<void> {
@@ -283,14 +295,18 @@ export const gmail = {
   },
 
   async myAddress(): Promise<string> {
-    if (!myAddressCache) {
-      const profile = await request('/profile');
-      myAddressCache = String(profile?.emailAddress ?? '').toLowerCase();
-    }
-    return myAddressCache;
+    if (myAddressCache) return myAddressCache;
+    const account = accountEpoch;
+    const profile = await request('/profile');
+    const address = String(profile?.emailAddress ?? '').toLowerCase();
+    // The account changed while Google was answering: not theirs to keep.
+    if (account !== accountEpoch) return '';
+    myAddressCache = address;
+    return address;
   },
 
   forgetAccount() {
+    accountEpoch += 1;
     myAddressCache = null;
   },
 };
