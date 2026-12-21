@@ -352,10 +352,10 @@ describe('full Gmail workflow under both modify-only and old dual grants', () =>
       if (path === `/threads/${syntheticEmail.threadId}/modify` && method === 'POST') {
         return reply(200, { id: syntheticEmail.threadId });
       }
-      if (path === `/threads/${syntheticEmail.threadId}/trash` && method === 'POST') {
+      if (path === `/messages/${syntheticEmail.id}/trash` && method === 'POST') {
         return reply(200, { id: syntheticEmail.threadId });
       }
-      if (path === `/threads/${syntheticEmail.threadId}/untrash` && method === 'POST') {
+      if (path === `/messages/${syntheticEmail.id}/untrash` && method === 'POST') {
         return reply(200, { id: syntheticEmail.threadId });
       }
       if (path === '/messages/send' && method === 'POST') {
@@ -431,10 +431,10 @@ describe('full Gmail workflow under both modify-only and old dual grants', () =>
     expect(calls.some((c) => c.path.includes('/trash'))).toBe(false);
     const trashTurn = await assistant.handle('yes');
     expect(trashTurn.say).toBe('Moved to the trash. Say undo to bring it back.');
-    expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('/threads/thr-fri-1/trash'))).toBe(true);
+    expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('/messages/msg-fri-1/trash'))).toBe(true);
     const untrashTurn = await assistant.handle('undo');
     expect(untrashTurn.say).toBe("Nora Vale's email is out of the trash and back in your inbox.");
-    expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('/threads/thr-fri-1/untrash'))).toBe(true);
+    expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('/messages/msg-fri-1/untrash'))).toBe(true);
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
 
     // 4. Reply: explicit send authorization required ("yes" must NOT send; fresh readback + "send" sends)

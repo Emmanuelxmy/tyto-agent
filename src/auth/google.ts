@@ -72,7 +72,14 @@ async function saveTokens(t: Tokens): Promise<void> {
   ]);
 }
 
+// Which sign-in the tokens belong to. A renewal started for an earlier one is
+// thrown away: it must not bring back a signed-out account or overwrite the
+// next one.
+let session = 0;
+
 async function clearTokens(): Promise<void> {
+  session += 1;
+  inFlight = null;
   await Promise.all([KEYS.accessToken, KEYS.refreshToken, KEYS.tokenExpiry, KEYS.grantedScopes, KEYS.idToken].map(deleteKey));
 }
 
@@ -140,6 +147,8 @@ export async function signIn(): Promise<SignInResult> {
       scopes,
       idToken: data.id_token ?? null,
     };
+    session += 1;
+    inFlight = null;
     await saveTokens(tokens);
     setSignedIn(scopes);
     return 'ok';
@@ -157,6 +166,7 @@ export class RefreshError extends Error {
 }
 
 async function refresh(tokens: Tokens): Promise<Tokens> {
+  const mine = session;
   const res = await fetchWithTimeout(DISCOVERY.tokenEndpoint!, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -180,6 +190,7 @@ async function refresh(tokens: Tokens): Promise<Tokens> {
     scopes: typeof data.scope === 'string' ? data.scope.split(' ') : tokens.scopes,
     idToken: data.id_token ?? tokens.idToken,
   };
+  if (mine !== session) throw new RefreshError(false, 0, 'signed out meanwhile');
   await saveTokens(next);
   return next;
 }
@@ -202,10 +213,16 @@ export async function getAccessToken(opts: { forceRefresh?: boolean } = {}): Pro
     await expireSession();
     return null;
   }
+  const mine = session;
   try {
-    inFlight ??= refresh(tokens).finally(() => { inFlight = null; });
+    if (!inFlight) {
+      const started: Promise<Tokens> = refresh(tokens).finally(() => { if (inFlight === started) inFlight = null; });
+      inFlight = started;
+    }
     return (await inFlight).accessToken;
   } catch (e) {
+    // Signed out, or someone else signed in, while Google was answering.
+    if (mine !== session) return null;
     if (e instanceof RefreshError && e.fatal) {
       await expireSession();
       return null;
@@ -252,6 +269,14 @@ export async function getIdentityToken(): Promise<string | null> {
   }
   const refreshed = await loadTokens();
   return refreshed?.idToken && jwtExpiry(refreshed.idToken) > Date.now() ? refreshed.idToken : null;
+}
+
+// Gmail turned the access token away. Treat it as expired so the next request
+// renews it. False when there is nothing to renew it with.
+export async function renewAccessTokenNextTime(): Promise<boolean> {
+  if (!(await readKey(KEYS.refreshToken))) return false;
+  await writeKey(KEYS.tokenExpiry, '0');
+  return true;
 }
 
 // The grant is dead; drop it and let the app route back to sign-in.
