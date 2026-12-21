@@ -115,6 +115,8 @@ const FIRST_VERSION = /^(?:go back to |use |i (?:liked|prefer|preferred) )?(?:th
 // ask first what they meant. Nothing here can lead to sending.
 const EDIT = /^(?:make (?:it|that|this|the)|say\b|add\b|also (?:say|mention|add|tell|ask)|mention|include|put in|change\b.+ (?:to|into|for)\b|change the|replace|swap|remove|take out|and (?:also )?(?:say|tell|ask|add|mention)|leave out|drop the|cut|delete the (?:part|bit|line|sentence|last|first|word)|don't (?:say|mention|include)|shorten|trim|tone (?:it|that) down|soften|(?:a (?:bit|little) )?(?:more|less) \w+|(?:a (?:bit|little) )?(?:shorter|longer|warmer|friendlier|softer|firmer|nicer|simpler|politer)|it should (?:say|be)|instead of|tell (?:him|her|them) (?:also|too|that))/;
 const ASKING = /^(?:(?:ok|okay|yes|yeah|no|actually|wait|um|uh|and|but|hmm|maybe|please|can you|could you|would you|can we|could we|i want to|i'd like to|i want you to|let's|just) )+/;
+// "Who am I replying to again?", "who's this going to", "who is it for".
+const WHO_TO = /^(?:(?:wait|sorry|um|hang on|remind me)\s+)*who(?:'s| is| am i| are we| was i)?\s*(?:this|it|that|the (?:email|reply|draft|message))?\s*(?:going|sending|writing|replying|addressed|being sent)?\s*(?:to|for)(?: again| exactly)?$/;
 const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|dump|get rid|never ?mind|(?:don't|do not) (?:want|send|bother)|changed my mind)\b/;
 
 const CONFIRM_PROMPT = 'Send it, or change it?';
@@ -168,6 +170,7 @@ interface Work {
   found: Contact[];
   pendingMessage: string;
   askedFor: string;
+  greetAs: string;
   versions: Draft[];      // earlier wordings, oldest first
   said: string[];         // what they dictated, then each change they asked for
   unfinished: string;     // a change waiting on a detail only they know
@@ -188,6 +191,16 @@ export function asSpoken(original: string, normalizedTail: string): string {
     if (normalize(tail) === normalizedTail) return tail;
   }
   return normalizedTail;
+}
+
+// First names that are also ordinary words.
+const WORD_NAMES = new Set('will may june april august mark bill grace hope rose pat art faith joy sky summer rob sue frank don dawn max gene guy ray rich bob jack sam ben dean chance drew'.split(' '));
+
+// "alex chen" → "Alex". Pronouns, addresses and descriptions aren't names.
+function firstWord(spoken: string): string {
+  const word = spoken.trim().split(/\s+/)[0] ?? '';
+  if (!/^[a-z][a-z'-]{1,20}$/i.test(word) || /^(?:him|her|them|that|this|the|my|our|his|their|someone|somebody|it)$/i.test(word)) return '';
+  return word[0].toUpperCase() + word.slice(1).toLowerCase();
 }
 
 function looksTruncated(source: string, result: string, instruction = ''): boolean {
@@ -211,6 +224,9 @@ export class Composer {
   private found: Contact[] = []; // everyone by the name last asked for
   private pendingMessage = '';
   private askedFor = '';
+  // The person's first name as the user said it ("Alex"), for the writer's
+  // greeting. Never taken from Gmail or contacts, so it adds nothing private.
+  private greetAs = '';
   private versions: Draft[] = [];
   private said: string[] = [];
   private unfinished = '';
@@ -323,11 +339,11 @@ export class Composer {
 
   private snapshot(): Work {
     const {
-      step, draft, candidates, found, pendingMessage, askedFor, versions, said, unfinished,
+      step, draft, candidates, found, pendingMessage, askedFor, greetAs, versions, said, unfinished,
       originalDictation, held, replyNote, duplicateRisk, lastSendAttempt,
     } = this;
     return {
-      step, draft, candidates, found, pendingMessage, askedFor, versions, said, unfinished,
+      step, draft, candidates, found, pendingMessage, askedFor, greetAs, versions, said, unfinished,
       originalDictation, held, replyNote, duplicateRisk, lastSendAttempt,
     };
   }
@@ -461,6 +477,7 @@ export class Composer {
     this.candidates = [];
     this.found = [];
     this.askedFor = '';
+    this.greetAs = '';
     this.pendingMessage = '';
     this.versions = [];
     this.said = [];
@@ -500,9 +517,10 @@ export class Composer {
     this.invalidateReview();
   }
 
-  async start(opts: { to?: string; message?: string; replyTo?: MailMessage }): Promise<Turn> {
+  async start(opts: { to?: string; message?: string; replyTo?: MailMessage; spoken?: string }): Promise<Turn> {
     this.cancel();
     this.thrown = null;
+    this.greetAs = firstWord(opts.spoken ?? opts.to ?? '');
     const message = opts.message?.trim() ?? '';
     if (opts.replyTo) {
       this.draft = this.replyDraft(opts.replyTo);
@@ -538,6 +556,7 @@ export class Composer {
     this.draft = this.replyDraft(m, this.draft.body);
     this.newRecipient();
     this.askedFor = '';
+    this.greetAs = '';
     this.found = [];
     this.candidates = [];
     if (this.draft.body) {
@@ -741,6 +760,7 @@ export class Composer {
 
   private async findRecipient(raw: string, expectedTurnSeq = this.turnSeq): Promise<Turn> {
     const startVersion = this.draftVersion;
+    this.greetAs = firstWord(raw);
     const asEmail = looksLikeEmail(raw) ? raw.trim().toLowerCase() : spokenToEmail(raw);
     if (asEmail) return this.setRecipient({ name: '', email: asEmail, score: 0 }, raw, expectedTurnSeq);
     const whole = joinSpelledLetters(raw);
@@ -827,6 +847,7 @@ export class Composer {
     const people = await this.contacts.find(name).catch(() => [] as Contact[]);
     if (this.draftVersion !== startVersion || this.turnSeq !== expectedTurnSeq || !people.length) return null;
     this.askedFor = name;
+    this.greetAs = firstWord(name);
     this.found = people;
     return people.length === 1 ? this.setRecipient(people[0], name, expectedTurnSeq) : this.askWhich(people);
   }
@@ -881,7 +902,7 @@ export class Composer {
     if (clean.length > AI_LIMITS.dictation) {
       return { draft: fallback, notice: 'That was too long for AI polishing, so I kept all of your exact words. ' };
     }
-    const drafted = await this.ai.draftEmail({ dictation: clean, isReply: !!this.draft.reply });
+    const drafted = this.unmaskDraft(await this.ai.draftEmail({ dictation: this.mask(clean), isReply: !!this.draft.reply, ...(this.greetAs ? { greet: true } : {}) }));
     if (!drafted) return { draft: fallback, notice: '' };
     if (looksTruncated(clean, drafted.body)) {
       return { draft: fallback, notice: 'AI cut part of your message, so I kept all of your exact words instead. ' };
@@ -1178,6 +1199,9 @@ export class Composer {
     if (READ_BACK.has(said)) return { turn: this.makeReadbackTurn() };
     if (START_OVER.has(said)) return { turn: this.startOver() };
     if (FIRST_VERSION.test(said)) return { turn: this.goBack(true) };
+    // "Wait, who am I replying to again?" Answered here, at once, and the
+    // draft they've already heard stays ready to send.
+    if (WHO_TO.test(said)) return { turn: this.keepReview(review, currentTurnSeq, { say: `${this.recipientWords()}.` }) };
     if (CHANGE_RECIPIENT.has(said)) {
       if (this.draft.reply) {
         return {
@@ -1221,9 +1245,12 @@ export class Composer {
     if (swapped) return { turn: swapped };
     const edit = said.replace(ASKING, '');
     if (EDIT.test(edit)) return { turn: await this.revise(asSpoken(text, edit), currentTurnSeq) };
+    // One call that both understands the remark and, for a change, makes it.
+    const reviewed = await this.reviewRemark(text, review, currentTurnSeq);
+    if (reviewed) return reviewed;
     // A reply's subject is the original email's; don't send it.
     const startVersion = this.draftVersion;
-    const decision = await this.ai.decideOnDraft(text, this.draft.reply ? '' : this.draft.subject, this.draft.body);
+    const decision = await this.ai.decideOnDraft(this.mask(text), this.mask(this.draft.reply ? '' : this.draft.subject), this.mask(this.draft.body));
     if (this.step !== 'confirm' || this.draftVersion !== startVersion || this.turnSeq !== currentTurnSeq) {
       return { turn: { say: "Something changed while I was working, so I didn't send it." } };
     }
@@ -1250,6 +1277,120 @@ export class Composer {
       default:
         return { turn: this.notFollowing(), unclear: true };
     }
+  }
+
+  // The person's name never goes to the server: it travels as [name] and is
+  // put back here. Names that are also everyday words ("will", "may") are
+  // only hidden when capitalized, so "I will be there" stays as it is.
+  private mask(text: string): string {
+    const name = this.greetAs;
+    if (!name || !text) return text;
+    const flags = WORD_NAMES.has(name.toLowerCase()) ? 'g' : 'gi';
+    return text.replace(new RegExp(`(?<![A-Za-z'])${name}(?![A-Za-z])`, flags), '[name]');
+  }
+
+  private unmask(text: string): string {
+    if (!text.includes('[name]')) return text;
+    if (this.greetAs) return text.replace(/\[name\]/g, this.greetAs);
+    // No name to put back: drop a placeholder greeting rather than invent one.
+    return text.replace(/\b(?:hi|hey|hello|dear) \[name\],?\s*/gi, '').replace(/\s*\[name\]/g, '').trim();
+  }
+
+  private unmaskDraft(d: Draft | null): Draft | null {
+    return d ? { ...d, subject: this.unmask(d.subject), body: this.unmask(d.body) } : null;
+  }
+
+  private recipientWords(): string {
+    const name = this.draft.toName.trim();
+    return name || fullSpokenAddress(this.draft.to);
+  }
+
+  // A question that leaves the draft exactly as heard doesn't make them hear
+  // it all again before "send" counts. Any change to the draft still does.
+  private keepReview(
+    review: { token: number; draftVersion: number; snapshot: string; validTurnSeq: number; completedAt: number } | null,
+    currentTurnSeq: number,
+    turn: Turn,
+  ): Turn {
+    if (review && review.draftVersion === this.draftVersion && review.snapshot === draftSnapshot(this.draft) && this.turnSeq === currentTurnSeq) {
+      this.completedReadback = { ...review, validTurnSeq: currentTurnSeq };
+    }
+    return turn;
+  }
+
+  // Sonnet reads the remark with the draft and the conversation so far.
+  // Null means the server can't (older or unreachable) or the remark wasn't
+  // about this draft; the older path then takes over.
+  private async reviewRemark(
+    text: string,
+    review: Parameters<Composer['keepReview']>[0],
+    currentTurnSeq: number,
+  ): Promise<ComposeOutcome | null> {
+    if (!this.ai.reviewDraft) return null;
+    const startVersion = this.draftVersion;
+    const isReply = !!this.draft.reply;
+    const raw = await this.ai.reviewDraft(
+      this.mask(text), { subject: this.mask(isReply ? '' : this.draft.subject), body: this.mask(this.draft.body) }, isReply, this.said.map((w) => this.mask(w)), !!this.greetAs,
+    );
+    const result = !raw ? null
+      : raw.kind === 'revise' ? { ...raw, draft: this.unmaskDraft(raw.draft)! }
+        : raw.kind === 'question' ? { ...raw, say: this.unmask(raw.say) }
+          : raw.kind === 'missing' ? { ...raw, missing: this.unmask(raw.missing) } : raw;
+    if (!result) return null;
+    if (!this.active || this.step !== 'confirm' || this.draftVersion !== startVersion || this.turnSeq !== currentTurnSeq) {
+      return { turn: { say: "Something changed while I was working, so I didn't send it." } };
+    }
+    switch (result.kind) {
+      case 'revise':
+        return { turn: this.applyRevision(result.draft, text) };
+      case 'missing':
+        this.unfinished = text;
+        this.step = 'change';
+        return { turn: { say: `I don't know ${result.missing}. What should I put?` } };
+      case 'recipient':
+        return { turn: this.keepReview(review, currentTurnSeq, { say: `${this.recipientWords()}.` }) };
+      case 'question':
+        return { turn: this.keepReview(review, currentTurnSeq, { say: result.say }) };
+      case 'send':
+        // The AI never authorizes a send; only their own "send" does.
+        return { turn: { say: this.duplicateRisk ? 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.' : 'Not sent yet. Just say send.' } };
+      case 'cancel':
+        if (GIVE_UP.test(this.lastHeard(text))) return { turn: this.throwAway() };
+        return { turn: { say: "Your draft is still here. What's bothering you about it?" } };
+      case 'read_back':
+        return { turn: this.makeReadbackTurn() };
+      case 'start_over':
+        return { turn: this.startOver() };
+      case 'elsewhere':
+      case 'unclear':
+        return { turn: this.notFollowing(), unclear: true };
+    }
+  }
+
+  private lastHeard(text: string): string {
+    return text.toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // A changed draft from the AI, checked the same way as any other edit.
+  private applyRevision(next: Draft, instruction: string): Turn {
+    const isReply = !!this.draft.reply;
+    if (looksTruncated(this.draft.body, next.body, instruction)) {
+      this.invalidateReview();
+      return { say: 'That edit dropped too much, so I kept the previous version.' };
+    }
+    if (next.body === this.draft.body && (isReply || next.subject === this.draft.subject)) {
+      this.invalidateReview();
+      return { say: "That left the draft as it was. Tell me the words you want and I'll put them in." };
+    }
+    this.keepVersion();
+    this.said.push(instruction);
+    this.draft.body = next.body;
+    if (!isReply && next.subject) this.draft.subject = next.subject;
+    this.draftVersion += 1;
+    this.duplicateRisk = false;
+    this.lastSendAttempt = null;
+    this.step = 'confirm';
+    return this.makeReadbackTurn('Okay. ');
   }
 
   // It stays unsent, and the same question is never put twice running.
@@ -1359,7 +1500,10 @@ export class Composer {
       return { say: "That's too long for me to edit, so I've kept it all. You could dictate it again in parts." };
     }
     // Only their own words again: the dictation and the changes asked for so far.
-    const revised = await this.ai.reviseEmail({ subject: isReply ? '' : this.draft.subject, body: this.draft.body }, instruction, isReply, this.said);
+    const masked = await this.ai.reviseEmail(
+      { subject: this.mask(isReply ? '' : this.draft.subject), body: this.mask(this.draft.body) }, this.mask(instruction), isReply, this.said.map((w) => this.mask(w)), !!this.greetAs,
+    );
+    const revised = masked?.missing ? { ...masked, missing: this.unmask(masked.missing) } : this.unmaskDraft(masked);
     if (!this.active || this.draftVersion !== startVersion || this.turnSeq !== expectedTurnSeq) {
       return { say: 'That draft is no longer active.' };
     }

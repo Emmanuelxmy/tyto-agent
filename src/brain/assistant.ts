@@ -731,7 +731,7 @@ export class Assistant {
     // Only requests that already went to the AI are repeated as context. What
     // was understood on the phone ("email Sarah") stays on the phone.
     const recent = this.recent;
-    this.recent = [...recent, text].slice(-3);
+    this.recent = [...recent, text].slice(-6);
     keep();
     const ai = await this.deps.ai.interpret(text, asked, this.situation(), recent);
     if (ai) return this.act(ai, expected, said);
@@ -934,7 +934,10 @@ export class Assistant {
     const m = said.match(/^(?:(?:ok|okay|please|can you|could you|just) )*(?:tell|let) (\S+) (?:know )?(?:that )?(.+)$/);
     if (!m || /^(?:him|her|them|me|you|it|everyone)$/.test(m[1])) return null;
     const known = this.known().filter((x) => isFrom(x, m[1]));
-    if (!known.length) return null;
+    // Not heard about yet, but someone they write to: "tell Alex I'm not
+    // coming" works before the inbox has been read. reply() finds Alex's
+    // latest email, or starts a new one if there is none.
+    if (!known.length && !(await this.deps.contacts.find(m[1]).catch(() => [])).length) return null;
     return this.reply(m[1], asSpoken(text, m[2]));
   }
 
@@ -1839,7 +1842,7 @@ export class Assistant {
       const message = await this.fetch(m);
       if (this.open?.id !== message.id) this.enter(message, this.list.findIndex((r) => r.id === message.id));
       this.replyingTo = message;
-      return this.composer.start({ replyTo: message, message: body });
+      return this.composer.start({ replyTo: message, message: body, spoken: to });
     };
     if (to) return (await this.bySender(to, start)) ?? this.composer.start({ to, message: body });
     if (!this.open && !this.mentioned.length) {

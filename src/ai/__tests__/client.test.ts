@@ -49,7 +49,7 @@ describe('the newer protocol', () => {
   it('asks for the newer kinds and keeps context short', async () => {
     answer({ kind: 'gist', number: null, name: 'Priya', text: null, say: null });
     expect(await interpret('what is priya after', '', 'x', ['a', 'b', 'c', 'd'.repeat(500)])).toEqual({ command: { kind: 'gist', sender: 'Priya' } });
-    expect(sentBody()).toMatchObject({ v: 3, recent: ['b', 'c', 'd'.repeat(200)] });
+    expect(sentBody()).toMatchObject({ v: 4, recent: ['a', 'b', 'c', 'd'.repeat(200)] });
   });
 
   it('leaves the draft alone when a detail is missing', async () => {
@@ -87,16 +87,16 @@ describe('version 3', () => {
     expect(raw('next', { then: { kind: 'send', number: null, name: null, text: null } })).toEqual({ command: { kind: 'next' } });
   });
 
-  it('steps back once for a server that does not know it yet', async () => {
+  it('steps back a version at a time for a server that does not know it yet', async () => {
     const seen: number[] = [];
     global.fetch = jest.fn(async (_u: string, init: any) => {
       const { v } = JSON.parse(init.body);
       seen.push(v);
-      return v === 3 ? new Response(JSON.stringify({ ok: false, error: 'bad_request' }), { status: 400 })
+      return v >= 3 ? new Response(JSON.stringify({ ok: false, error: 'bad_request' }), { status: 400 })
         : new Response(JSON.stringify({ ok: true, result: { kind: 'next', number: null, name: null, text: null, say: null } }), { status: 200 });
     }) as any;
     expect(await interpret('go on to the one after', '', '')).toEqual({ command: { kind: 'next' } });
     await interpret('and another', '', '');
-    expect(seen).toEqual([3, 2, 2]);
+    expect(seen).toEqual([4, 3, 2, 2]);
   });
 });

@@ -9,6 +9,14 @@
 
 export type Tier = 'fast' | 'smart';
 
+// How requests are shared between the models. 'sonnet-first' (the default)
+// sends everything that needs understanding or writing to the smart model and
+// keeps the fast one as a fallback; 'legacy' is the old Haiku-first routing,
+// kept so a deployment can switch back with one environment variable
+// (AI_ROUTING=legacy) and no new app build.
+export type Policy = 'sonnet-first' | 'legacy';
+export const policyFrom = (value: string | undefined): Policy => (value?.trim() === 'legacy' ? 'legacy' : 'sonnet-first');
+
 // Measured from the start of the task. Leaves about four seconds of the
 // phone's limit for the network, sign-in check and a cold start.
 export const SMART_DEADLINE_MS = 8000;
@@ -19,6 +27,7 @@ export type Routable =
   | { task: 'interpret'; text: string }
   | { task: 'confirm' }
   | { task: 'draft' }
+  | { task: 'review' }
   | { task: 'revise'; body: string; instruction: string };
 
 const CORRECTION = /\b(?:no wait|wait no|actually|scratch that|i mean|i meant|never ?mind|or rather|instead)\b/i;
@@ -27,8 +36,16 @@ const NEXT_STEP = /\b(?:and then|then|also|after that|as well as|but|and (?:tell
 const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}'’]+/gu) ?? [];
 const steps = (text: string): number => text.match(NEXT_STEP)?.length ?? 0;
 
-export function chooseTier(req: Routable): Tier {
+export function chooseTier(req: Routable, policy: Policy = 'legacy'): Tier {
+  if (policy === 'sonnet-first') {
+    // Short requests can need the most thought: "actually, the other one",
+    // "that's a bit much". Only the yes/no reading of a draft decision stays
+    // fast, and it can never authorize a send by itself.
+    return req.task === 'confirm' ? 'fast' : 'smart';
+  }
   switch (req.task) {
+    case 'review':
+      return 'smart';
     // Light copy-editing, and a small classification that can never authorize
     // a send by itself (the phone decides that).
     case 'draft':
@@ -121,5 +138,25 @@ export async function fastThenSmart<T extends InterpretationLike>(
     return second.kind === 'unknown' && first.kind !== 'unknown' ? first : second;
   } catch {
     return first;
+  }
+}
+
+// Everything the server may spend on one request before the phone gives up
+// (12 s), leaving room for the network and a cold start.
+export const SERVER_BUDGET_MS = 10500;
+// The least time worth giving the fallback.
+export const MIN_FALLBACK_MS = 1500;
+
+// Sonnet first, and the fast model only if Sonnet fails or misses its
+// deadline. Unlike smartWithBackup, the fast model is not called alongside,
+// so an ordinary request costs one call, not two.
+export async function smartThenFast<T>(call: Call<T>, now: () => number = Date.now): Promise<T> {
+  const started = now();
+  try {
+    return await call('smart', { timeoutMs: SMART_DEADLINE_MS });
+  } catch (e) {
+    const left = SERVER_BUDGET_MS - (now() - started);
+    if (left < MIN_FALLBACK_MS) throw e;
+    return call('fast', { timeoutMs: left });
   }
 }

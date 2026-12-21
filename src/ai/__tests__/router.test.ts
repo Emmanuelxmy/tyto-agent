@@ -1,7 +1,8 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
-  chooseTier, fastThenSmart, InterpretationLike, MIN_SMART_MS, needsSecondLook, SMART_DEADLINE_MS, smartWithBackup, Tier,
+  chooseTier, fastThenSmart, InterpretationLike, MIN_FALLBACK_MS, MIN_SMART_MS, needsSecondLook, policyFrom, SERVER_BUDGET_MS,
+  SMART_DEADLINE_MS, smartThenFast, smartWithBackup, Tier,
 } from '../../../server/lib/route';
 
 const got = (over: Partial<InterpretationLike>): InterpretationLike => ({ kind: 'unknown', name: null, text: null, say: null, ...over });
@@ -115,5 +116,64 @@ describe('server limits and logs', () => {
     const logs = tasks.match(/console\.\w+\(.*\);/g) ?? [];
     expect(logs).toHaveLength(1);
     expect(logs[0]).not.toMatch(/\b(?:text|dictation|body|subject|instruction|user|system|parsed_output|content)\b/);
+  });
+});
+
+describe('sonnet first', () => {
+  const sonnet = (req: Parameters<typeof chooseTier>[0]) => chooseTier(req, 'sonnet-first');
+
+  it('sends every request that needs understanding or writing to the smart model, however short', () => {
+    for (const text of ['the other one', "that's a bit much", 'wait what did he mean', "what's new"]) {
+      expect({ text, tier: sonnet({ task: 'interpret', text }) }).toEqual({ text, tier: 'smart' });
+    }
+    expect(sonnet({ task: 'draft' })).toBe('smart');
+    expect(sonnet({ task: 'review' })).toBe('smart');
+    expect(sonnet({ task: 'revise', instruction: 'warmer', body: 'Hi.' })).toBe('smart');
+  });
+
+  it('keeps the plain yes/no reading of a draft on the fast model', () => {
+    expect(sonnet({ task: 'confirm' })).toBe('fast');
+  });
+
+  it('is switched back by one setting', () => {
+    expect(policyFrom(undefined)).toBe('sonnet-first');
+    expect(policyFrom('legacy')).toBe('legacy');
+    expect(policyFrom(' legacy ')).toBe('legacy');
+    expect(policyFrom('anything else')).toBe('sonnet-first');
+    expect(chooseTier({ task: 'interpret', text: 'the other one' }, 'legacy')).toBe('fast');
+  });
+});
+
+describe('smart, then fast only if needed', () => {
+  const answer = got({ kind: 'next' });
+
+  it('makes one call when the smart model answers', async () => {
+    const calls: Tier[] = [];
+    const result = await smartThenFast(async (tier) => { calls.push(tier); return answer; });
+    expect(result).toBe(answer);
+    expect(calls).toEqual(['smart']);
+  });
+
+  it('falls back to the fast model with the time that is left', async () => {
+    let clock = 0;
+    const calls: { tier: Tier; timeoutMs?: number }[] = [];
+    const result = await smartThenFast(async (tier, { timeoutMs }) => {
+      calls.push({ tier, timeoutMs });
+      if (tier === 'smart') { clock += 3000; throw new Error('overloaded'); }
+      return answer;
+    }, () => clock);
+    expect(result).toBe(answer);
+    expect(calls).toEqual([{ tier: 'smart', timeoutMs: SMART_DEADLINE_MS }, { tier: 'fast', timeoutMs: SERVER_BUDGET_MS - 3000 }]);
+  });
+
+  it('gives up rather than start a fallback with no time left', async () => {
+    let clock = 0;
+    const calls: Tier[] = [];
+    await expect(smartThenFast(async (tier) => {
+      calls.push(tier);
+      clock = SERVER_BUDGET_MS - MIN_FALLBACK_MS + 1;
+      throw new Error('timeout');
+    }, () => clock)).rejects.toThrow('timeout');
+    expect(calls).toEqual(['smart']);
   });
 });

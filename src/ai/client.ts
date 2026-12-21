@@ -27,8 +27,11 @@ export const AI_LIMITS = {
 
 // The newest request format the live server understands. An older server turns
 // the newer one down, so the app steps back once and remembers.
-let protocol: 2 | 3 = 3;
-export const _resetProtocolForTest = () => { protocol = 3; };
+let protocol: 2 | 3 | 4 = 4;
+// Whether the live server knows the newer writing tasks (draft v2, review).
+// An older server answers 400 once; the app then uses the older tasks.
+let writer: 'new' | 'old' = 'new';
+export const _resetProtocolForTest = () => { protocol = 4; writer = 'new'; };
 
 async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
   const token = await getIdentityToken();
@@ -44,7 +47,8 @@ async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.ok) {
-      if (res.status === 400 && payload.v === 3) protocol = 2;
+      if (res.status === 400 && payload.task === 'interpret' && payload.v === protocol && protocol > 2) protocol = (protocol - 1) as 2 | 3;
+      if (res.status === 400 && (payload.task === 'review' || (payload.task === 'draft' && payload.v === 2))) writer = 'old';
       console.warn('[ai]', payload.task, res.status, data?.error);
       return null;
     }
@@ -159,11 +163,16 @@ export async function interpret(text: string, asked: string, situation: string, 
   if (!clean || clean.length > AI_LIMITS.interpretText) return null;
   const ask = () => call<RawInterpretation>({
     task: 'interpret', v: protocol, text: clean, asked: asked.slice(0, 500), situation: situation.slice(0, 500),
-    recent: recent.slice(-3).map((s) => s.slice(0, 200)),
+    recent: recent.slice(protocol === 4 ? -6 : -3).map((s) => s.slice(0, 200)),
   });
-  const tried = protocol;
-  const raw = await ask();
-  return toCommand(raw ?? (protocol === tried ? null : await ask()));
+  // An older server turns a newer version down; step back until one is taken.
+  let raw: RawInterpretation | null = null;
+  for (let tries = 0; tries < 3; tries += 1) {
+    const tried = protocol;
+    raw = await ask();
+    if (raw || protocol === tried) break;
+  }
+  return toCommand(raw);
 }
 
 export type ConfirmDecision =
@@ -203,15 +212,58 @@ function toDraft(raw: Draft | null, isReply: boolean): Draft | null {
   return body && (subject || isReply) ? { subject, body } : null;
 }
 
-export async function draftEmail(opts: { dictation: string; isReply: boolean }): Promise<Draft | null> {
+// `greet`: the user named the person, so the writer may open with "[name]".
+// The name itself never leaves the phone; the composer fills it in.
+export async function draftEmail(opts: { dictation: string; isReply: boolean; greet?: boolean }): Promise<Draft | null> {
   const clean = opts.dictation.trim();
   // Never silently truncate long dictation; let the composer preserve every word locally.
   if (!clean || clean.length > AI_LIMITS.dictation) return null;
+  if (writer === 'new') {
+    const raw = await call<Draft>({ task: 'draft', v: 2, dictation: clean, isReply: opts.isReply, ...(opts.greet ? { greet: true } : {}) });
+    if (raw || writer === 'new') return toDraft(raw, opts.isReply);
+  }
   return toDraft(await call<Draft>({ task: 'draft', dictation: clean, isReply: opts.isReply }), opts.isReply);
 }
 
+export type Review =
+  | { kind: 'send' | 'cancel' | 'read_back' | 'start_over' | 'recipient' | 'elsewhere' | 'unclear' }
+  | { kind: 'question'; say: string }
+  | { kind: 'missing'; missing: string }
+  | { kind: 'revise'; draft: Draft };
+
+// Anything said about a draft that has been read back, decided and (for a
+// change) carried out in one call. Null when the server is older or
+// unreachable; the caller then uses decideOnDraft and reviseEmail.
+// Only the user's own words and their own draft are sent.
+export async function reviewDraft(text: string, draft: Draft, isReply: boolean, said: string[] = [], greet?: boolean): Promise<Review | null> {
+  const clean = text.trim();
+  if (writer === 'old' || !clean || clean.length > AI_LIMITS.interpretText || draft.body.length > AI_LIMITS.body || draft.subject.length > AI_LIMITS.subject) return null;
+  const raw = await call<{ kind: string; subject: string | null; body: string | null; missing: string | null; say: string | null }>({
+    task: 'review', text: clean, subject: draft.subject, body: draft.body, isReply,
+    said: [...said.slice(0, 1), ...said.slice(1).slice(-7)].map((s) => s.slice(0, 1500)),
+    ...(greet ? { greet: true } : {}),
+  });
+  if (!raw || typeof raw.kind !== 'string') return null;
+  switch (raw.kind) {
+    case 'revise': {
+      const missing = str(raw.missing, 80)?.replace(/[.?!\s]+$/, '');
+      if (missing) return { kind: 'missing', missing };
+      const next = toDraft({ subject: raw.subject ?? (isReply ? '' : draft.subject), body: raw.body ?? '' }, isReply);
+      return next ? { kind: 'revise', draft: next } : null;
+    }
+    case 'question': {
+      const say = str(raw.say, 300);
+      return say ? { kind: 'question', say } : { kind: 'unclear' };
+    }
+    case 'send': case 'cancel': case 'read_back': case 'start_over': case 'recipient': case 'elsewhere': case 'unclear':
+      return { kind: raw.kind };
+    default:
+      return null;
+  }
+}
+
 // `said`: what they dictated and the changes they've asked for, in their words.
-export async function reviseEmail(draft: Draft, instruction: string, isReply: boolean, said: string[] = []): Promise<Draft | null> {
+export async function reviseEmail(draft: Draft, instruction: string, isReply: boolean, said: string[] = [], greet?: boolean): Promise<Draft | null> {
   const cleanInstruction = instruction.trim();
   // Never silently truncate long drafts or instructions.
   if (
@@ -225,7 +277,8 @@ export async function reviseEmail(draft: Draft, instruction: string, isReply: bo
   const raw = await call<Draft>({
     task: 'revise', v: 2, subject: draft.subject, body: draft.body, instruction: cleanInstruction, isReply,
     // Background only, so shortening it loses nothing from the draft.
-    said: [...said.slice(0, 1), ...said.slice(1).slice(-5)].map((s) => s.slice(0, 1500)),
+    said: [...said.slice(0, 1), ...said.slice(1).slice(-7)].map((s) => s.slice(0, 1500)),
+    ...(greet ? { greet: true } : {}),
   });
   const missing = str(raw?.missing, 80)?.replace(/[.?!\s]+$/, '');
   return missing ? { subject: draft.subject, body: draft.body, missing } : toDraft(raw, isReply);
@@ -236,6 +289,8 @@ export interface AiClient {
   decideOnDraft: typeof decideOnDraft;
   draftEmail: typeof draftEmail;
   reviseEmail: typeof reviseEmail;
+  // Optional so older fakes and tests keep working; absent means "use the older tasks".
+  reviewDraft?: typeof reviewDraft;
 }
 
-export const ai: AiClient = { interpret, decideOnDraft, draftEmail, reviseEmail };
+export const ai: AiClient = { interpret, decideOnDraft, draftEmail, reviseEmail, reviewDraft };
