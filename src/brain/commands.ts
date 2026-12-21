@@ -44,6 +44,11 @@ export type Command =
   | { kind: 'faster' }
   | { kind: 'slower' }
   | { kind: 'change_voice' }
+  | { kind: 'use_voice'; name: string }
+  | { kind: 'list_voices' }
+  | { kind: 'which_voice' }
+  | { kind: 'trash_many' }
+  | { kind: 'delete_forever' }
   | { kind: 'sign_out' }
   | { kind: 'delete_data' }
   | { kind: 'privacy' }
@@ -254,13 +259,22 @@ const rules: Rule[] = [
   // ── acting on the open email ──
   [/^mark(?: (?:it|this|that|this e-?mail|the e-?mail|this message|the message))?(?: as)? read$/, () => ({ kind: 'mark_read' })],
   [new RegExp(`^archive(?:\\s+${PRONOUN})?$|^(?:move|put) (?:it|this|that) (?:in|to|into) (?:the )?archive$`), () => ({ kind: 'archive' })],
+  // Never permanent, never in bulk: said plainly rather than half done.
+  [/^(?:permanently (?:delete|remove|erase)|(?:delete|erase|remove) (?:it |this |that |them )?(?:forever|permanently|for good)|empty (?:the |my )?(?:trash|bin)|clear (?:out )?(?:the |my )?(?:trash|bin))\b/, () => ({ kind: 'delete_forever' })],
+  [/^(?:delete|trash|bin|throw away|throw out|get rid of|remove|clear) (?:all|every|each|everything|the rest|them all|all of (?:them|these|those|my|the))\b|^(?:delete|trash|bin) (?:these|those|them)(?: all)?$|^(?:delete|trash) (?:all )?(?:my |the )?(?:e-?mails|messages|inbox)\b/, () => ({ kind: 'trash_many' })],
   [new RegExp(`^(?:delete|trash|bin|throw away|throw out|get rid of|remove)(?:\\s+${PRONOUN})?$|^(?:move|put|throw) (?:it|this|that) (?:in|to|into) (?:the )?(?:trash|bin)$`), () => ({ kind: 'trash' })],
   [/^(?:undo|undo that|undo it|take that back|bring it back|put it back|restore it|oops|wait undo)$/, () => ({ kind: 'undo' })],
 
   // ── voice ──
   [/^(?:faster|speed up|speed it up|go faster|talk faster|speak faster|read faster|(?:a )?bit faster|a little faster|quicker|too slow|you'?re too slow|you'?re slow)$/, () => ({ kind: 'faster' })],
   [/^(?:slower|slow down|slow it down|go slower|talk slower|speak slower|read slower|(?:a )?bit slower|a little slower|too fast|you'?re too fast|you'?re fast)$/, () => ({ kind: 'slower' })],
-  [/^(?:change|switch|different|another|new|next|try another|try a different|use a different|use another|pick a different)(?: the| your)? voices?$|^(?:change|switch) (?:your|the) voice$/, () => ({ kind: 'change_voice' })],
+  [/^(?:change|switch|different|another|new|next|try another|try a different|use a different|use another|pick a different)(?: the| your)? voices?$|^(?:change|switch) (?:your|the) voice$|^(?:choose|pick|select) (?:a |your |the |my )?voice$|^voice (?:settings|options)$|^(?:open )?(?:the )?voice (?:settings|picker|menu)$|^(?:can i|let me|i want to|i'?d like to) (?:change|choose|pick|hear) (?:the |your |a different |another |other )?voices?$/, () => ({ kind: 'change_voice' })],
+  [/^(?:what|which) voices (?:are there|do (?:i|you) have|can (?:i|you) (?:use|do)|are (?:available|installed))$|^(?:list|name) (?:the |your |my |all )?voices$|^what voices$/, () => ({ kind: 'list_voices' })],
+  [/^(?:what|which)(?:'s| is) (?:this|that|your|the current|the) voice(?: called)?$|^what voice is (?:this|that)$|^what(?:'s| is) your voice called$|^who am i listening to$/, () => ({ kind: 'which_voice' })],
+  [/^(?:use|switch to|change to|try|pick|choose|i want|give me|can i have|go back to) (?:the )?([a-z]+)(?:'s)? voice$|^(?:use|switch to|change to|try) (?:the )?voice (?:called |named )?([a-z]+)$|^(?:switch|change|set) (?:the |your )?voice to (?:the )?([a-z]+)$|^(?:use|switch to) ([a-z]+)$/, (m) => {
+    const name = m[1] ?? m[2] ?? m[3] ?? m[4];
+    return ['it', 'that', 'this', 'archive', 'trash', 'gmail', 'english', 'him', 'her', 'them'].includes(name) ? null : { kind: 'use_voice', name };
+  }],
 
   [/^(?:louder|speak up|talk louder|speak louder|too quiet|you'?re too quiet|i can'?t hear you|volume|volume up|turn (?:it|the volume) up)$/, () => ({ kind: 'volume' })],
   [/^(?:what|which) (?:version|build)(?: (?:is this|are you|am i (?:on|using)|of tyto(?: is this)?))?$|^(?:version|build)(?: number)?$/, () => ({ kind: 'version' })],

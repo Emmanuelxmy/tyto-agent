@@ -99,6 +99,11 @@ const MAX_DICTATION_RESTARTS = 8;
 // Allow Apple's SFSpeechRecognitionTask time to emit the final syllable after stop().
 const STOP_FALLBACK_MS = 1800;
 const MAX_ALTERNATIVES = 5;
+// A microphone that opened this long after Tyto's voice stopped cannot have
+// recorded it: loudspeaker output and room echo are gone well within it. Such
+// a turn skips the echo filter, which otherwise threw away a quick "send it"
+// or "next" said right after the chime as if it were Tyto's own words.
+export const ECHO_FREE_GAP_MS = 150;
 
 interface Session {
   id: number;
@@ -121,6 +126,10 @@ interface Session {
   endpointProfile?: EndpointProfile;
   // True once native 'start' has fired for the current recognizer task.
   nativeStarted: boolean;
+  // When the microphone was first reported live, for the no-speech timer.
+  readyAt?: number;
+  // The mic opened after Tyto stopped talking, so nothing heard can be echo.
+  echoFree: boolean;
   // True while native recognition is live (cleared on 'end' so we never emit a
   // redundant abort() that races with the next start()).
   nativeActive: boolean;
@@ -293,6 +302,8 @@ export class Listener {
         intent: 'listening',
         endpointReason: 'silence',
         nativeStarted: b.nativeStarted,
+        readyAt: b.nativeStarted ? b.startedAt : undefined,
+        echoFree: false,
         nativeActive: b.nativeActive,
         restarting: false,
         restartCount: 0,
@@ -355,6 +366,7 @@ export class Listener {
         intent: 'listening',
         endpointReason: 'silence',
         nativeStarted: false,
+        echoFree: false,
         nativeActive: false,
         restarting: false,
         restartCount: 0,
@@ -445,6 +457,11 @@ export class Listener {
     if (!s) return;
     s.nativeStarted = true;
     s.nativeActive = true;
+    const now = Date.now();
+    if (s.readyAt === undefined) {
+      s.readyAt = now;
+      s.echoFree = !s.interruptedSpeech && this.echo.msSinceSpeechEnd(now) >= ECHO_FREE_GAP_MS;
+    }
     s.restarting = false;
     const ready = s.onReady;
     s.onReady = undefined;
@@ -504,7 +521,11 @@ export class Listener {
     if (!rawAlts.length) return;
 
     const now = Date.now();
-    const { cleaned: alts, isPureEcho, stripped } = this.filterEchoAlternatives(rawAlts, now);
+    // Tyto talking again (a "still working" line) makes echo possible again.
+    const echoPossible = !s.echoFree || this.echo.isSpeaking;
+    const { cleaned: alts, isPureEcho, stripped } = echoPossible
+      ? this.filterEchoAlternatives(rawAlts, now)
+      : { cleaned: rawAlts, isPureEcho: false, stripped: false };
     if (isPureEcho || !alts.length) {
       s.echoFiltered = true;
       diagnostics.record({ kind: 'barge_in_echo_rejected', mode: s.mode });
@@ -711,7 +732,8 @@ export class Listener {
         return this.stopNative(s, 'finishing');
       }
     }
-    if (!said && !recentlySpoke && now - s.startedAt > NO_SPEECH_MS[s.mode]) {
+    // Counted from when the mic opened: setting it up is not their silence.
+    if (!said && !recentlySpoke && now - (s.readyAt ?? s.startedAt) > NO_SPEECH_MS[s.mode]) {
       s.endpointReason = 'silence';
       return this.stopNative(s, 'finishing');
     }

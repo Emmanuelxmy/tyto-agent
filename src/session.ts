@@ -17,7 +17,7 @@ import { spokenVersion } from './lib/version';
 import { releaseAudioSessionSoon, restoreAudioSessionAfterInterruption } from './voice/audioSession';
 import { cues } from './voice/cues';
 import { listener } from './voice/listener';
-import { faster, loadVoiceSettings, nextVoice, slower } from './voice/settings';
+import { chooseVoice, currentVoiceId, faster, installedVoices, loadVoiceSettings, nextVoice, previewVoice, slower } from './voice/settings';
 import { speaker } from './voice/speaker';
 import { isVoiceOverEnabled, waitForVoiceOverSilence } from './voice/voiceover';
 
@@ -75,7 +75,7 @@ function makeAssistant(): Assistant {
       cached: cachedContact,
       remember: rememberContact,
     },
-    voice: { faster, slower, nextVoice },
+    voice: { faster, slower, nextVoice, installed: installedVoices, current: currentVoiceId, preview: previewVoice, choose: chooseVoice },
     reading: {
       inFull: () => readInFull,
       setInFull: (full) => {

@@ -18,7 +18,7 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSMicrophoneUsageDescription": "Tyto listens to your voice so you can read and send email by talking.",
-        "NSSpeechRecognitionUsageDescription": "Tyto turns what you say into text so it can follow your commands and write your emails.",
+        "NSSpeechRecognitionUsageDescription": "Tyto uses Apple speech recognition, which may process speech on Apple's servers, to follow your commands and write your emails.",
         "NSPhotoLibraryUsageDescription": "Tyto does not access your photos. This permission is required by a system library."
       }
     },
@@ -28,7 +28,7 @@
         "expo-speech-recognition",
         {
           "microphonePermission": "Tyto listens to your voice so you can read and send email by talking.",
-          "speechRecognitionPermission": "Tyto turns what you say into text so it can follow your commands and write your emails."
+          "speechRecognitionPermission": "Tyto uses Apple speech recognition, which may process speech on Apple's servers, to follow your commands and write your emails."
         }
       ],
       "expo-web-browser",

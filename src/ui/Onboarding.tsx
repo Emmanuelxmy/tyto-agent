@@ -51,8 +51,8 @@ const SCRIPT: Record<Step, StepCopy> = {
   mic: {
     stepNumber: 2,
     title: "Let's hear you.",
-    subtitle: 'Microphone and speech recognition.',
-    say: (g) => `I need to hear you. Please allow microphone and speech recognition when your iPhone asks. ${g} to continue.`,
+    subtitle: 'Uses Apple speech recognition.',
+    say: (g) => `I need to hear you. Tyto uses Apple speech recognition, which may process your voice on Apple's servers. Please allow microphone and speech recognition when your iPhone asks. ${g} to continue.`,
     action: 'Continue',
     hintAction: 'to continue',
   },
@@ -97,7 +97,8 @@ const SCRIPT: Record<Step, StepCopy> = {
     stepNumber: 4,
     title: "You're ready.",
     subtitle: 'Try saying “Check my email.”',
-    say: (g) => `You're all set. ${g} Home at the bottom anytime to save a draft and return here. After the chime, try saying check my email.`,
+    // The one thing to know before Tyto starts talking: how to make it stop.
+    say: (g) => `You're all set. To stop me at any time, ${g === 'Double-tap' ? 'double-tap with two fingers' : 'touch and hold the screen'}. Home, at the bottom, always takes you back to the start and keeps any draft. When you hear the chime, I'm listening. Try saying check my email.`,
     action: '',
     hintAction: '',
   },

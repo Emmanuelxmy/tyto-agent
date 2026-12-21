@@ -1,6 +1,7 @@
 import * as Speech from 'expo-speech';
 import { createStore, useStore } from '../lib/store';
 import { KEYS, readKey, writeKey } from '../lib/secure';
+import { type VoiceOption, voiceOptions } from './voices';
 
 export const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 
@@ -15,6 +16,7 @@ export const voiceStore = createStore<VoiceSettings>({ speed: 1 });
 export const useVoiceSettings = () => useStore(voiceStore);
 
 let voices: Speech.Voice[] = [];
+let options: VoiceOption[] = [];
 let supportedRecognitionLocales: string[] | null = null;
 
 // Sanitize Intl locale (strips Unicode extensions like "-u-hc-h12" and converts
@@ -102,9 +104,12 @@ export function rankVoices(all: Speech.Voice[], locale: string): Speech.Voice[] 
 export async function loadVoiceSettings(): Promise<void> {
   const [savedSpeed, savedVoice] = await Promise.all([readKey(KEYS.voiceSpeed), readKey(KEYS.voiceId)]);
   try {
-    voices = rankVoices(await Speech.getAvailableVoicesAsync(), deviceLocale());
+    const all = await Speech.getAvailableVoicesAsync();
+    voices = rankVoices(all, deviceLocale());
+    options = voiceOptions(all, deviceLocale());
   } catch {
     voices = [];
+    options = [];
   }
   const speed = Number(savedSpeed);
   // A saved voice that's no longer installed makes iOS silently refuse to
@@ -139,6 +144,28 @@ export async function slower(): Promise<number | null> {
   if (i === 0) return null;
   await setSpeed(SPEEDS[i < 0 ? 1 : i - 1]);
   return voiceStore.get().speed;
+}
+
+// The installed English voices, best first.
+export function installedVoices(): VoiceOption[] {
+  return [...options];
+}
+
+export function currentVoiceId(): string | undefined {
+  return voiceStore.get().voiceId;
+}
+
+// Heard straight away, kept only if chosen. Undefined means iOS's default.
+export function previewVoice(id: string | undefined): void {
+  voiceStore.set((s) => ({ ...s, voiceId: id }));
+}
+
+// Their choice, kept between launches. A voice that has since been removed
+// is ignored on the next launch (see loadVoiceSettings), and speech that
+// fails in a chosen voice is retried in the default one (speaker.ts).
+export async function chooseVoice(id: string | undefined): Promise<void> {
+  voiceStore.set((s) => ({ ...s, voiceId: id }));
+  if (id) await writeKey(KEYS.voiceId, id);
 }
 
 // Cycles through installed voices; returns the new voice's name.

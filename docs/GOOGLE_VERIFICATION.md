@@ -96,3 +96,10 @@ every AI request). Google decides after reviewing.
 - Demo video (unlisted): https://youtu.be/QR-gPI99NPI. Recorded in the simulator with the test account tytoreview@gmail.com. Shows the unverified-app screen, consent with both Gmail scopes, reading, archive and undo, and a dictated reply being sent. Captions replace audio; the password step was cut out.
 - Data access submitted; status "under review". Both acknowledgements ticked, including the yearly CASA security assessment for gmail.modify (a third-party lab fee, only if Google asks and we choose to go ahead).
 - Next: answer Google's emails to the developer contact address. Change the test account's password and give the new one to Google or Apple reviewers when asked.
+
+## Status (Dec 21, 2026): reviewer changes prepared locally (NOT published)
+
+- Local candidate (`release/conversation-redesign`) reduces OAuth scopes in `src/auth/google.ts` to strictly `openid` and `https://www.googleapis.com/auth/gmail.modify` (removing redundant `gmail.send`).
+- Shipped TestFlight Build 32 (`30b16ae`) still embeds both `gmail.modify` and `gmail.send` and lacks `launchFreshestCode`, so a replacement binary (Build 33) is required before resubmitting to Google under `openid` + `gmail.modify` only.
+- `server/public/privacy.html`, `server/public/index.html`, in-app `privacy` speech, and pre-permission Apple speech disclosures updated locally to reflect Build 33 (`openid` + `gmail.modify` only, noting earlier beta versions may also have requested `gmail.send`), Apple `SFSpeechRecognizer` server processing and recognition hints, and iOS Keychain persistence across uninstall. Publish alongside Build 33 once Build 32 is retired.
+- See `Business-HQ/tyto/google-review-dec21/review.md` for the proposed Cloud Console justification, synthetic recording script, and submission order.

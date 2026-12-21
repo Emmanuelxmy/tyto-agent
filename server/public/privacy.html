@@ -4,61 +4,49 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tyto privacy policy</title>
-  <meta name="description" content="What Tyto does with your Gmail, your voice, and your data.">
+  <meta name="description" content="What Google user data Tyto accesses, where information goes, how it is protected, and how to delete it.">
   <link rel="icon" href="/favicon.png">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <main>
     <p><a href="/">← Tyto</a></p>
-    <h1>Privacy policy</h1>
-    <p class="dim">Effective December 19, 2026</p>
+    <h1>Tyto privacy policy</h1>
+    <p class="dim">Effective December 21, 2026</p>
 
-    <p>Tyto is a voice assistant for Gmail. This page explains, in plain language, what it touches, where that data goes, and how to remove it. Questions: <a href="mailto:TytoApp@proton.me">TytoApp@proton.me</a>.</p>
+    <p>Tyto helps you read, organize, and reply to Gmail by voice on your iPhone. Contact <a href="mailto:TytoApp@proton.me">TytoApp@proton.me</a> with privacy questions.</p>
 
-    <h2>What Tyto can do in your Gmail</h2>
-    <p>When you sign in with Google, Tyto asks for two permissions:</p>
+    <h2>Google user data we access and why</h2>
+    <p>When you sign in, Tyto uses Google Sign-In (<code>openid</code>) to identify your account. This includes a Google account identifier and sign-in tokens. Tyto also reads your Gmail profile email address to identify your own address in conversations.</p>
+    <p>Tyto requests Gmail access (<code>gmail.modify</code>) to perform these tasks.</p>
     <ul>
-      <li><strong>Read and organize your email</strong> (<code>gmail.modify</code>) — to read your unread email aloud, find the email you ask about, mark an email as read once Tyto has read it to you, and archive or move an email to the trash when you ask. Tyto never permanently deletes anything; trashed email can be recovered from Gmail's trash.</li>
-      <li><strong>Send email</strong> (<code>gmail.send</code>) — only after Tyto has read the draft back to you and you have said "send".</li>
+      <li>To find, list, and read mail, Tyto accesses message and conversation IDs, dates, senders, recipients, copied (Cc) addresses, reply headers, subjects, snippets (when returned by Gmail in full message responses), message bodies, labels, read status, and attachment metadata such as filenames. Gmail can return full message parts when Tyto opens a message or conversation.</li>
+      <li>To help you address a message, Tyto looks up names and addresses in sent and received mail headers without requesting a separate Google Contacts permission.</li>
+      <li>Tyto can mark messages as read, archive and restore conversations, and move conversations to Trash and undo that move. Tyto does not permanently delete Gmail messages.</li>
+      <li>To send new messages or replies, Tyto uses recipient addresses, subjects, outgoing text, and, for replies, conversation threading headers. Sending requires your explicit voice instruction after readback. Tyto can check Sent to help verify an uncertain send.</li>
     </ul>
-    <p>Tyto only acts when you ask it to. It does not scan your mailbox in the background.</p>
+    <p>Tyto acts in your mailbox only when you ask. It does not scan your mailbox in the background. Earlier beta versions may also have requested <code>gmail.send</code> for sending email.</p>
 
-    <h2>Where your data goes</h2>
+    <h2>Where your information goes</h2>
     <ul>
-      <li><strong>Your iPhone.</strong> Your Google sign-in, voice settings, an email you are writing but haven't sent yet (until you send or cancel it), and a short list of names you've emailed through Tyto (so "email Sarah" finds the right Sarah faster) are stored on your phone in the iOS keychain. Your email is fetched directly from Google to your phone and stays there.</li>
-      <li><strong>Google.</strong> Tyto talks to Gmail through Google's official API, directly from your phone.</li>
-      <li><strong>Apple.</strong> What you say is turned into text by Apple's speech recognition, which may process audio (and short recognition hints, such as recent contact or sender display names, to recognize names accurately) on Apple's servers under <a href="https://www.apple.com/legal/privacy/">Apple's privacy policy</a>. Tyto does not record or keep audio.</li>
-      <li><strong>Anthropic (Claude) via Vercel.</strong> To understand requests in your own words and to tidy up emails you dictate, Tyto sends <em>only what you said or dictated</em> — plus a generic note such as "an email is open" — to Anthropic's Claude AI through Tyto's own stateless server hosted on <a href="https://vercel.com/legal/privacy-policy">Vercel</a>. <strong>No email content, senders, addresses or incoming subjects are ever sent to Tyto's server or Anthropic.</strong> Tyto's server passes your words on and does not store them; it keeps only basic operational logs (request counts and timing, never content). Anthropic does not train its models on this data; see <a href="https://www.anthropic.com/legal/privacy">Anthropic's privacy policy</a> for how it handles API data.</li>
-      <li><strong>Expo (EAS Updates).</strong> On launch, the app checks <a href="https://expo.dev/privacy">Expo</a> for compatible software bug-fix updates. No email content or voice data is sent to Expo.</li>
-    </ul>
-    <p>Your Gmail data never goes to Tyto's server or Anthropic. To confirm an AI request really comes from someone signed in to Tyto, the server checks a Google <em>ID token</em> with Google — a token that proves who you are but cannot be used to open your mailbox. Tyto's server never receives anything that can access your Gmail.</p>
-
-    <h2>What Tyto does not do</h2>
-    <ul>
-      <li>No ads, no analytics, no tracking, no crash-reporting services.</li>
-      <li>No selling, renting, or sharing your data with anyone beyond the services above.</li>
-      <li>No email content, senders, addresses or incoming subjects are ever sent to Tyto's server or Anthropic.</li>
-      <li>No storing of your voice or messages on any Tyto server.</li>
-      <li>No use of your data to train AI models.</li>
+      <li><strong>Google.</strong> Your iPhone communicates directly with Gmail through Google's API. Google stores mailbox changes in your account, authenticates your sign-in, and delivers messages to the recipients you select.</li>
+      <li><strong>Apple.</strong> Tyto uses Apple speech recognition to turn what you say into text. Depending on your iPhone and settings, Apple may process spoken audio and short recognition hints — including display names from email senders, remembered contacts, and name parts from your signed-in Gmail address — on Apple's servers. Tyto does not keep audio recordings.</li>
+      <li><strong>Tyto, Vercel, and Anthropic.</strong> For AI assistance (understanding free-form requests and tidying or revising drafts), Tyto sends your transcribed requests, recent AI-handled instructions, a generic description of the current task, and, where needed, your outgoing draft text and composing instructions through Tyto's <a href="https://vercel.com/legal/privacy-policy">Vercel</a>-hosted service to <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>'s Claude. That can include names, addresses, or other details you speak or include in your draft. Tyto is designed to keep incoming message bodies, original reply subjects, and mailbox address lists out of AI requests. Tyto's server receives a Google ID token to verify your identity with Google; this token does not grant mailbox access.</li>
+      <li><strong>Expo.</strong> On launch, Tyto checks <a href="https://expo.dev/privacy">Expo</a> (EAS Updates) for compatible software updates. This check does not send your Gmail content or voice data.</li>
     </ul>
 
-    <h2>Google user data</h2>
-    <p>Tyto's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. Gmail data is used only to provide the features you ask Tyto for, stays on your device, is never transferred to Tyto's server or any third party, and is never used for advertising or to train AI models.</p>
+    <h2>How we protect Google user data</h2>
+    <p>Tyto uses HTTPS to encrypt communications with Google and Tyto's service in transit. Tyto stores sign-in tokens, settings, remembered contacts and spellings, an unfinished draft, and pending-send identifiers in the iOS Keychain (protected by iOS encryption and device-unlock access controls). Gmail access and refresh tokens remain on your iPhone and are not sent to Tyto's AI service. The server validates each Google ID token's issuer, audience, and expiry before accepting an AI request.</p>
+    <p>Tyto's server operational logs record task type, token counts, and duration without intentionally logging message text or dictated requests. Server error logs record upstream error status and error messages to diagnose failures.</p>
+    <p>Tyto does not sell Google user data, use it for advertising, or use it to train AI models. Tyto's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
 
-    <h2>Removing your data</h2>
-    <ul>
-      <li>Say <strong>"delete my data"</strong> in Tyto. It signs you out, revokes its access to your Google account, and erases everything Tyto stored on your phone.</li>
-      <li>You can also remove Tyto's access at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
-      <li>Deleting the app removes everything it stored on your phone.</li>
-    </ul>
-    <p>Tyto has no account system and keeps no record of you on its server, so there is nothing else to delete. If you'd like confirmation, email <a href="mailto:TytoApp@proton.me">TytoApp@proton.me</a>.</p>
+    <h2>Retention and deletion</h2>
+    <p>Tyto uses the iOS Keychain for sign-in tokens, voice and reading settings, remembered contacts and spellings, an unfinished draft (including reply threading headers while unsent), and opaque identifiers for unresolved sends. A saved draft is cleared when sent successfully, discarded, or signed out. A pending-send record stays until resolved, dismissed, or cleared at sign-out. Remembered contacts expire from lookup after 60 days, though cached entries, settings, and remembered spellings remain in the Keychain until overwritten, cleared on account switch (for contacts), or erased when you clear Tyto's data. <strong>iOS Keychain items can survive uninstalling the app.</strong></p>
+    <p>Tyto's server keeps temporary verified-token records and per-account daily request counters in memory only. Cached authentication expires with the token. Daily counters reset on a new UTC day of use, and in-memory entries remain until the server instance restarts. Tyto does not maintain a server-side mailbox or draft archive. Third-party service providers process and retain data under their own policies: see <a href="https://www.apple.com/legal/privacy/">Apple</a>, <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>, <a href="https://vercel.com/legal/privacy-policy">Vercel</a>, and <a href="https://expo.dev/privacy">Expo</a>.</p>
+    <p>To erase Tyto's local data, leave any active draft, say <strong>"delete my data"</strong>, and follow the confirmation prompt. Tyto signs you out, requests token revocation from Google, and erases the data Tyto stored in your iPhone's Keychain. To check or remove Google access directly at any time, visit <a href="https://myaccount.google.com/connections">Google Account connections</a> and select Tyto. Revoking access at Google alone does not erase local Keychain data on your phone, and clearing Tyto's data does not erase your Gmail mailbox or recall sent messages. If you cannot complete deletion or want help, email <a href="mailto:TytoApp@proton.me">TytoApp@proton.me</a> without sending passwords, verification codes, or private email content.</p>
 
-    <h2>Children</h2>
-    <p>Tyto is not directed at children under 13.</p>
-
-    <h2>Changes</h2>
-    <p>If this policy changes in a way that affects your data, the date at the top will change, and material changes will be announced in the app first.</p>
+    <h2>Children and changes</h2>
+    <p>Tyto is not directed at children under 13. We will update the effective date on this page when this policy changes and announce material changes in the app first.</p>
   </main>
 </body>
 </html>

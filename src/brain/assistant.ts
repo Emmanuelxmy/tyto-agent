@@ -9,6 +9,7 @@ import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from '.
 import { Command, isPauseRequest, matchCommand, normalize } from './commands';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
+import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VOICES_ARE } from '../voice/voices';
 import { asSpoken, Composer, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
 import { differentSenders, isFrom, pick, pickByText } from './references';
@@ -35,6 +36,11 @@ export interface AssistantDeps {
     faster(): Promise<number | null>;
     slower(): Promise<number | null>;
     nextVoice(): Promise<string | null>;
+    // Choosing among installed voices; left out, "change voice" just cycles.
+    installed?(): VoiceOption[];
+    current?(): string | undefined;
+    preview?(id: string | undefined): void;
+    choose?(id: string | undefined): Promise<void>;
   };
   account: {
     canModify(): boolean;
@@ -155,6 +161,14 @@ const KEEPS_PACE = new Set<Command['kind']>(['continue', 'read_all', 'resume', '
 // Never carried across a pause: "yes" has to answer a question just asked.
 const NEEDS_FRESH_YES = new Set<Expectation>(['delete_data', 'sign_out', 'archive', 'trash']);
 
+// "Change voice": each installed voice introduces itself in its own sound,
+// and nothing is kept until they say so.
+interface VoiceTour { from: string | undefined; at: number; options: VoiceOption[] }
+const KEEP_VOICE = /^(?:(?:yes|yeah|yep|ok|okay|sure|good|great|perfect|nice|lovely)[, ]*)*(?:keep (?:it|this|that|this one|that one|this voice|that voice)|this one|that one|(?:i'?ll )?(?:take|have|use) (?:this|that|it)(?: one)?|i like (?:this|that|it)(?: one)?|that'?s (?:good|great|fine|the one|perfect)|sounds good|(?:yes|yeah|yep|ok|okay|sure|perfect|great|good))(?: one)?(?: please| thanks)?$/;
+const NEXT_VOICE = /^(?:(?:no|nah|nope)[, ]*)?(?:next|next one|another|another one|different one|a different one|skip|skip it|no|nah|nope|not (?:this|that)(?: one)?|something else|keep going|more)(?: please)?$/;
+const PREVIOUS_VOICE = /^(?:previous|previous one|back|go back|the (?:last|previous) one|one back)(?: please)?$/;
+const STOP_VOICES = /^(?:cancel|never ?mind|stop|forget it|none of them|keep (?:the |my )?(?:old|original|first|last|other) (?:one|voice)|go back to (?:the |my )?(?:old|original|first) (?:one|voice)|i'?m done|done|that'?s enough)(?: please| thanks)?$/;
+
 interface Choice {
   options: MailSummary[];
   act: (chosen: MailSummary) => Promise<Turn>;
@@ -262,7 +276,9 @@ export class Assistant {
   private draftWrites: Promise<void> = Promise.resolve();
   private homeEpoch = 0;
 
-  private lastAction: { kind: 'archive' | 'trash'; threadId: string } | null = null;
+  private lastAction: { kind: 'archive' | 'trash'; threadId: string; whose: string } | null = null;
+  // The email "yes" would move to the trash, fixed when Tyto asked.
+  private trashAsked: { threadId: string } | null = null;
   private misses = 0;      // in a row
   private draftMisses = 0; // draft turns in a row that went nowhere
   private lastDraftSay = '';
@@ -289,6 +305,7 @@ export class Assistant {
   private visited: MessageRef[] = []; // emails discussed before the open one
   private gistOf: string | null = null; // told the main point, not yet the rest
   private choice: Choice | null = null;
+  private voiceTour: VoiceTour | null = null;
   private replyingTo: MailMessage | null = null;
   private recent: string[] = [];     // their own last few requests, never email text
 
@@ -707,6 +724,10 @@ export class Assistant {
     }
     const said = normalize(text);
     this.heardNow = said;
+    if (this.voiceTour) {
+      const toured = await this.continueVoiceTour(said, text, meta);
+      if (toured) return toured;
+    }
     if (this.composer.active) {
       // "Stop" and "wait" stop Tyto. They never cost anyone their email.
       if (matchCommand(text)?.kind === 'pause' || isRepeatedStop(text)) return this.pauseTurn();
@@ -1369,7 +1390,8 @@ export class Assistant {
       case 'reply': return this.reply(cmd.to, cmd.body);
       case 'compose': return this.composer.start({ to: cmd.to, message: cmd.body });
       case 'archive': return this.archiveOrTrash('archive');
-      case 'trash': return this.archiveOrTrash('trash');
+      // "Delete it" in answer to "Move it to the trash?" is their yes.
+      case 'trash': return this.archiveOrTrash('trash', expected === 'trash' && fromAi === undefined);
       case 'undo': return this.undo();
       case 'repeat': return { say: this.lastSaid || "I haven't said anything yet." };
       case 'help': return this.help();
@@ -1383,7 +1405,13 @@ export class Assistant {
         const speed = await this.deps.voice.slower();
         return { say: speed === null ? "That's as slow as I go." : 'Okay, is this better?' };
       }
+      case 'use_voice': return this.useVoice(cmd.name);
+      case 'list_voices': return this.listVoices();
+      case 'which_voice': return this.whichVoice();
+      case 'trash_many': return { say: "I can only move one email at a time to the trash. Open one and say delete, and I'll check with you first." };
+      case 'delete_forever': return { say: "I can't delete email for good. Anything in the trash stays there for 30 days, then Gmail removes it, so it can always be brought back until then." };
       case 'change_voice': {
+        if (this.deps.voice.installed && this.deps.voice.preview) return this.startVoiceTour();
         const name = await this.deps.voice.nextVoice();
         return {
           say: name
@@ -1410,7 +1438,7 @@ export class Assistant {
           after: () => this.deps.account.manageSubscription(),
         };
       case 'privacy':
-        return { say: "Your email never leaves this phone. Tyto reads it only when you ask, and sends only after you say send. To understand you and tidy up what you dictate, only your own words go to Anthropic's Claude, which doesn't train on them. An email you haven't finished is kept on this phone until you send or cancel it. Nothing is sold or shared. Say 'delete my data' anytime to erase what Tyto keeps here." };
+        return { say: "Tyto talks to Gmail directly from your iPhone, reads mail only when you ask, and sends only after you say send. Incoming email bodies and original reply subjects are kept out of Tyto's server and AI. Only your spoken requests and outgoing drafts go through Tyto's service to Anthropic's Claude. Apple speech recognition turns your speech into text and may process audio and short name hints on Apple's servers. Nothing is sold or used for ads. Leave any draft and say 'delete my data' anytime to sign out and erase Tyto's Keychain data on this phone. Full details are at tyto dot celyct dot com slash privacy." };
       case 'yes': return this.yes(expected);
       case 'no':
         if (expected === 'delete_data') return { say: 'Okay, nothing was deleted.' };
@@ -1434,7 +1462,8 @@ export class Assistant {
     switch (expected) {
       case 'read_full': return this.open ? this.readOpen(0) : this.checkInbox();
       case 'reply_open': return this.reply();
-      case 'archive': case 'trash': return this.archiveOrTrash(expected);
+      case 'archive': return this.archiveOrTrash('archive');
+      case 'trash': return this.archiveOrTrash('trash', true);
       case 'sign_out': return this.run({ kind: 'sign_out' }, null);
       case 'read_first': return this.openAt(this.openIndex >= 0 ? this.openIndex + 1 : 0);
       case 'read_tabs': return this.checkTabs();
@@ -1453,19 +1482,123 @@ export class Assistant {
     }
   }
 
+  // ─── Voices ────────────────────────────────────────────────────────────────
+
+  private voices(): VoiceOption[] {
+    return this.deps.voice.installed?.() ?? [];
+  }
+
+  private introduce(v: VoiceOption, lead = ''): string {
+    const kind = v.quality === 'standard' ? '' : ` ${v.quality}`;
+    return `${lead}This is ${v.name},${kind} ${v.accent}. Keep this voice, or next?`;
+  }
+
+  private startVoiceTour(): Turn {
+    const options = this.voices();
+    if (options.length < 2) {
+      return { say: `This iPhone has only one English voice installed. ${WHERE_VOICES_ARE}` };
+    }
+    const from = this.deps.voice.current?.();
+    if (this.composer.active) this.composer.invalidateReview();
+    const here = options.findIndex((v) => v.id === from);
+    const at = (here + 1) % options.length;
+    this.voiceTour = { from, at, options };
+    this.deps.voice.preview!(options[at].id);
+    return { say: this.introduce(options[at], options.length > 3 ? `There are ${options.length}. ` : '') };
+  }
+
+  // One answer while choosing. Null: not about voices, so the old voice comes
+  // back and the request goes on as usual.
+  private async continueVoiceTour(said: string, text: string, meta?: InputMeta): Promise<Turn | null> {
+    const tour = this.voiceTour!;
+    const here = tour.options[tour.at];
+    const step = (by: number, lead = ''): Turn => {
+      tour.at = (tour.at + by + tour.options.length) % tour.options.length;
+      const wrapped = by > 0 && tour.at === 0 ? "That's all of them. Back to the first. " : '';
+      this.deps.voice.preview!(tour.options[tour.at].id);
+      return { say: this.introduce(tour.options[tour.at], `${lead}${wrapped}`) };
+    };
+    if (KEEP_VOICE.test(said)) {
+      this.voiceTour = null;
+      await this.deps.voice.choose?.(here.id);
+      return { say: `Okay, I'll use ${here.name} from now on.` };
+    }
+    if (NEXT_VOICE.test(said)) return step(1);
+    if (PREVIOUS_VOICE.test(said)) return step(-1);
+    if (STOP_VOICES.test(said)) return this.endVoiceTour(true);
+    const cmd = matchCommand(text);
+    if (cmd?.kind === 'change_voice') return step(1);
+    if (cmd?.kind === 'use_voice') {
+      const named = findVoice(tour.options, cmd.name);
+      if (named) {
+        tour.at = tour.options.indexOf(named);
+        this.deps.voice.preview!(named.id);
+        return { say: this.introduce(named) };
+      }
+    }
+    if (cmd?.kind === 'faster' || cmd?.kind === 'slower' || cmd?.kind === 'repeat' || cmd?.kind === 'which_voice') return null;
+    // Anything else: the voice they had, and on with what they asked.
+    this.endVoiceTour(false);
+    void meta;
+    return null;
+  }
+
+  private endVoiceTour(say: boolean): Turn {
+    const tour = this.voiceTour;
+    this.voiceTour = null;
+    if (!tour) return { say: '' };
+    this.deps.voice.preview?.(tour.from);
+    const before = tour.options.find((v) => v.id === tour.from);
+    return say ? { say: before ? `Okay, back to ${before.name}.` : 'Okay, back to the voice you had.' } : { say: '' };
+  }
+
+  private async useVoice(name: string): Promise<Turn> {
+    const options = this.voices();
+    if (!this.deps.voice.choose) return this.miss();
+    const found = findVoice(options, name);
+    if (found) {
+      this.deps.voice.preview?.(found.id);
+      await this.deps.voice.choose(found.id);
+      return { say: `Okay, this is ${found.name}. I'll use this voice from now on.` };
+    }
+    if (!APPLE_VOICE_NAMES.has(name.toLowerCase())) return this.miss();
+    const title = name[0].toUpperCase() + name.slice(1).toLowerCase();
+    return { say: `${title} isn't installed on this iPhone. ${WHERE_VOICES_ARE} Not every iPhone offers every voice. Once it's there, say "use ${title}".` };
+  }
+
+  private listVoices(): Turn {
+    const options = this.voices();
+    if (!options.length) return { say: `I'm using your iPhone's default voice. ${WHERE_VOICES_ARE}` };
+    const names = options.slice(0, 6).map((v) => v.name);
+    const more = options.length > 6 ? `, and ${options.length - 6} more` : '';
+    const list = names.length > 1 ? `${names.slice(0, -1).join(', ')}${more ? '' : ' and'} ${names[names.length - 1]}${more}` : names[0];
+    return { say: `You have ${options.length === 1 ? 'one English voice' : `${options.length} English voices`}: ${list}. Say "change voice" to hear them, or "use" and a name.` };
+  }
+
+  private whichVoice(): Turn {
+    const id = this.deps.voice.current?.();
+    const v = this.voices().find((o) => o.id === id);
+    return { say: v ? `This is ${describeVoice(v)}.` : "This is your iPhone's default voice." };
+  }
+
   private confirmFirst(kind: 'archive' | 'trash' | 'sign_out'): Turn {
     if (kind !== 'sign_out' && !this.open) return this.miss();
     this.expect = kind;
     if (kind === 'sign_out') return { say: 'Do you want me to sign you out of Gmail?' };
     const whose = `${spokenName(this.open!.from)}'s email`;
-    return { say: kind === 'archive' ? `Do you want me to archive ${whose}?` : `Do you want me to move ${whose} to the trash?` };
+    if (kind === 'trash') {
+      this.trashAsked = { threadId: this.open!.threadId };
+      const about = shortSubject(this.open!.subject);
+      return { say: `Move ${whose}${about ? `, ${about},` : ''} to the trash?` };
+    }
+    return { say: `Do you want me to archive ${whose}?` };
   }
 
   // Only ever on request. Short, about where they are, and no list to memorise.
   private help(): Turn {
     if (this.open) return { say: `Ask me anything about ${spokenName(this.open.from)}'s email, tell me what to write back, or ask for the exact words. I can file it, bin it, or move on too.` };
     if (this.list.length) return { say: 'Give me a name or a number and I\'ll tell you what it says. Or ask for all of them, or your other tabs.' };
-    return { say: "Just talk to me. Ask what's new, or what someone said. Tell me what to write and who to, and I'll read it back before it goes. I can file things away and find old ones too. Say pause to stop me, or tap Home at the bottom to start fresh." };
+    return { say: "Just talk to me. Ask what's new, or what someone said. Tell me what to write and who to, and I'll read it back before it goes. I can file things away and find old ones too. Say pause to stop me, or tap Home at the bottom to start fresh. To hear other voices, say change voice." };
   }
 
   // ─── Reading ───────────────────────────────────────────────────────────────
@@ -2274,18 +2407,33 @@ export class Assistant {
     return this.receipt(draft.reply ? `Sent your reply to ${draft.toName}.` : `Sent to ${draft.toName}.`);
   }
 
-  private async archiveOrTrash(kind: 'archive' | 'trash'): Promise<Turn> {
-    if (!this.open && this.mentioned.length) return this.withFocus(() => this.archiveOrTrash(kind));
+  // Archive happens at once (it only leaves the inbox). Trash is asked first,
+  // naming the email, because "delete" is easy to mishear; then it can be
+  // undone. One email at a time, never permanently: Tyto's Gmail permission
+  // (gmail.modify) can move mail to the trash and back but cannot erase it.
+  private async archiveOrTrash(kind: 'archive' | 'trash', confirmed = false): Promise<Turn> {
+    if (!this.open && this.mentioned.length) return this.withFocus(() => this.archiveOrTrash(kind, confirmed));
     if (!this.open) return (this.expect = 'whose', { say: 'Which email?' });
     if (!this.deps.account.canModify()) {
       return { say: "I don't have permission to change your inbox yet. Say 'sign out', then sign back in and allow Tyto to manage your email." };
     }
     const { threadId } = this.open;
-    if (kind === 'archive') await this.deps.mail.archive(threadId);
-    else await this.deps.mail.trash(threadId);
-    this.lastAction = { kind, threadId };
+    if (kind === 'trash') {
+      const asked = this.trashAsked;
+      this.trashAsked = null;
+      if (!confirmed || asked?.threadId !== threadId) return this.confirmFirst('trash');
+    }
+    const whose = `${spokenName(this.open.from)}'s email`;
+    try {
+      if (kind === 'archive') await this.deps.mail.archive(threadId);
+      else await this.deps.mail.trash(threadId);
+    } catch (e) {
+      const why = e instanceof GmailError ? `${e.spoken} ` : '';
+      return { say: `${why}I couldn't ${kind === 'archive' ? 'archive' : 'move'} ${whose}${kind === 'trash' ? ' to the trash' : ''}. Nothing changed.` };
+    }
+    this.lastAction = { kind, threadId, whose };
     this.composer.forgetThrown();
-    const done = kind === 'archive' ? 'Archived.' : 'In the trash.';
+    const done = kind === 'archive' ? 'Archived.' : 'Moved to the trash. Say undo to bring it back.';
     const hasNext = this.openIndex >= 0 && this.openIndex < this.list.length - 1;
     if (hasNext) this.expect = 'read_first';
     this.acted = { turn: this.turnCount };
@@ -2297,10 +2445,15 @@ export class Assistant {
     if (draft) return draft;
     const action = this.lastAction;
     if (!action) return { say: "There's nothing to undo." };
-    if (action.kind === 'archive') await this.deps.mail.unarchive(action.threadId);
-    else await this.deps.mail.untrash(action.threadId);
+    try {
+      if (action.kind === 'archive') await this.deps.mail.unarchive(action.threadId);
+      else await this.deps.mail.untrash(action.threadId);
+    } catch (e) {
+      const why = e instanceof GmailError ? `${e.spoken} ` : '';
+      return { say: `${why}I couldn't bring ${action.whose} back yet. Say undo to try again.` };
+    }
     this.lastAction = null;
-    return { say: "It's back in your inbox." };
+    return { say: action.kind === 'trash' ? `${action.whose[0].toUpperCase()}${action.whose.slice(1)} is out of the trash and back in your inbox.` : "It's back in your inbox." };
   }
 
   // For the recognizer: words it should expect next.

@@ -7,16 +7,14 @@ import { KEYS, deleteKey, readKey, writeKey } from '../lib/secure';
 
 WebBrowser.maybeCompleteAuthSession();
 
-// gmail.modify lets Tyto mark what it reads as read and archive or trash on
-// request (never permanent deletion). gmail.send is listed separately so the
-// consent screen says plainly that Tyto can send. openid yields an ID token:
-// proof of who the user is for Tyto's server that, unlike the access token,
-// can't open their mailbox — so Gmail data and Gmail access never leave the
-// phone.
+// gmail.modify covers reading, marking read, archiving/restoring, moving to
+// Trash/restoring (never permanent deletion), and sending messages/replies.
+// openid yields an ID token: proof of who the user is for Tyto's server that,
+// unlike the access token, can't open their mailbox — so Gmail data and Gmail
+// access never leave the phone.
 const SCOPES = [
   'openid',
   'https://www.googleapis.com/auth/gmail.modify',
-  'https://www.googleapis.com/auth/gmail.send',
 ];
 const MODIFY_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 
