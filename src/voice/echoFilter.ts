@@ -188,6 +188,21 @@ export class EchoTracker {
 
 export const echoTracker = new EchoTracker();
 
+// Removes words already known to be Tyto's from the front of a later partial.
+// Null when the transcript no longer starts with them; '' when nothing safe is
+// left (the same send-safety rule as above).
+export function stripEchoPrefix(transcript: string, prefix: string[]): string | null {
+  if (!prefix.length) return null;
+  const heard = tokenizeSpeech(transcript);
+  if (heard.length < prefix.length || !prefix.every((w, i) => heard[i] === w)) return null;
+  const words = transcript.trim().split(/\s+/);
+  let used = 0;
+  let count = 0;
+  while (used < words.length && count < prefix.length) count += tokenizeSpeech(words[used++]).length;
+  const rest = stripLeadingWords(transcript, used);
+  return AUTHORIZES_SEND.test(tokenizeSpeech(rest).join(' ')) ? '' : rest;
+}
+
 function isContiguousSubsequence(needle: string[], haystack: string[]): boolean {
   if (!needle.length || needle.length > haystack.length) return false;
   for (let i = 0; i <= haystack.length - needle.length; i++) {

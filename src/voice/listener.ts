@@ -6,6 +6,8 @@ import {
   EchoTracker,
   echoTracker as sharedEchoTracker,
   mergeTranscript,
+  stripEchoPrefix,
+  tokenizeSpeech,
 } from './echoFilter';
 import {
   adaptivePauseThreshold,
@@ -90,6 +92,12 @@ export const CONTINUATION_PAUSE_MS: Record<ListenMode, number> = {
 export const QUICK_COMMAND_PAUSE_MS = COMPLETE_COMMAND_PAUSE_MS;
 export const NO_SPEECH_MS: Record<ListenMode, number> = { command: 7000, decision: 20000, dictation: 14000 };
 export const MAX_MS: Record<ListenMode, number> = { command: 30000, decision: 50000, dictation: 180000 };
+// iOS normally reports the mic open well inside this. Past it the mic is not
+// coming, and saying so beats reporting that the person said nothing.
+export const MIC_START_TIMEOUT_MS = 6000;
+// Loud surroundings look like speech to the level meter. Sound alone may hold
+// a turn open this much longer than the words would, and no more.
+export const ENERGY_MAX_HOLD_MS = 4000;
 
 // Active voice energy (from iOS volumechange dB scale -2..10) delays silence
 // endpointing so ASR latency or slow speech never chops the user off mid-word.
@@ -136,6 +144,9 @@ interface Session {
   restarting: boolean;
   restartCount: number;
   echoFiltered: boolean;
+  // Tyto's own words at the front of the barge-in transcript. iOS repeats them
+  // in every later partial of that segment.
+  echoPrefix: string[];
   interruptedSpeech: boolean;
   bargeInMs?: number;
   onReady?: () => void;
@@ -159,6 +170,7 @@ interface BargeInSession {
   triggered: boolean;
   triggeredAt?: number;
   echoFiltered: boolean;
+  echoPrefix: string[];
   onUserSpeech: (info: { detectedAt: number; preview: string }) => void;
 }
 
@@ -176,6 +188,8 @@ export class Listener {
   private bargeIn: BargeInSession | null = null;
   private nextSessionId = 0;
   private localesWarmed = false;
+  // We asked iOS to start and it hasn't yet said the mic is open.
+  private awaitingStart = false;
 
   constructor(
     private readonly nativeMod: any = native,
@@ -245,10 +259,12 @@ export class Listener {
       nativeActive: true,
       triggered: false,
       echoFiltered: false,
+      echoPrefix: [],
       onUserSpeech: opts.onUserSpeech,
     };
     this.bargeIn = b;
     noteAudioUse();
+    this.awaitingStart = true;
     try {
       this.nativeMod.start({
         lang: locale,
@@ -308,6 +324,7 @@ export class Listener {
         restarting: false,
         restartCount: 0,
         echoFiltered: b.echoFiltered,
+        echoPrefix: b.echoPrefix,
         interruptedSpeech: true,
         bargeInMs: b.triggeredAt ? Math.max(0, now - b.triggeredAt) : 0,
         onReady: b.nativeStarted ? undefined : onReady,
@@ -371,6 +388,7 @@ export class Listener {
         restarting: false,
         restartCount: 0,
         echoFiltered: false,
+        echoPrefix: [],
         interruptedSpeech: false,
         onReady,
         watchdog: setInterval(() => this.tick(), 150),
@@ -388,6 +406,7 @@ export class Listener {
     try {
       s.nativeActive = true;
       s.nativeStarted = false;
+      this.awaitingStart = true;
       this.nativeMod.start({
         lang: s.locale,
         interimResults: true,
@@ -448,6 +467,14 @@ export class Listener {
   }
 
   private onStart() {
+    const ours = this.awaitingStart;
+    this.awaitingStart = false;
+    // iOS can finish start() after the turn was already stopped or thrown
+    // away. Nobody is listening to that mic, so switch it off.
+    if (ours && !this.bargeIn && this.session?.intent !== 'listening') {
+      try { this.nativeMod?.abort?.(); } catch {}
+      return;
+    }
     if (this.bargeIn) {
       this.bargeIn.nativeStarted = true;
       this.bargeIn.nativeActive = true;
@@ -496,10 +523,16 @@ export class Listener {
     }
   }
 
-  private filterEchoAlternatives(alts: SpeechAlternative[], now: number): { cleaned: SpeechAlternative[]; isPureEcho: boolean; stripped: boolean } {
+  private filterEchoAlternatives(alts: SpeechAlternative[], now: number, prefix: string[]): { cleaned: SpeechAlternative[]; isPureEcho: boolean; stripped: boolean } {
     const cleaned: SpeechAlternative[] = [];
     let stripped = false;
     for (const alt of alts) {
+      const rest = stripEchoPrefix(alt.transcript, prefix);
+      if (rest !== null) {
+        stripped = true;
+        if (rest) cleaned.push({ ...alt, transcript: rest });
+        continue;
+      }
       const check = this.echo.evaluate(alt.transcript, now);
       if (check.isEcho || !check.cleaned) continue;
       if (check.strippedWords > 0) stripped = true;
@@ -524,7 +557,7 @@ export class Listener {
     // Tyto talking again (a "still working" line) makes echo possible again.
     const echoPossible = !s.echoFree || this.echo.isSpeaking;
     const { cleaned: alts, isPureEcho, stripped } = echoPossible
-      ? this.filterEchoAlternatives(rawAlts, now)
+      ? this.filterEchoAlternatives(rawAlts, now, s.echoPrefix)
       : { cleaned: rawAlts, isPureEcho: false, stripped: false };
     if (isPureEcho || !alts.length) {
       s.echoFiltered = true;
@@ -568,6 +601,7 @@ export class Listener {
       s.committed = mergeTranscript(s.committed, chosen);
       s.current = '';
       s.currentAlternatives = [];
+      s.echoPrefix = [];
       s.lastFinalAt = now;
     } else {
       if (topText === s.current && alts.length === s.currentAlternatives.length) return;
@@ -592,7 +626,11 @@ export class Listener {
       return;
     }
     const cleaned = check.cleaned;
-    if (cleaned.length < raw.length) b.echoFiltered = true;
+    if (cleaned.length < raw.length) {
+      b.echoFiltered = true;
+      const all = tokenizeSpeech(raw);
+      b.echoPrefix = all.slice(0, all.length - tokenizeSpeech(cleaned).length);
+    }
     b.lastAlternatives = [{ ...rawAlts[0], transcript: cleaned }, ...rawAlts.slice(1)];
     if (e?.isFinal) {
       b.committed = mergeTranscript(b.committed, cleaned);
@@ -602,6 +640,7 @@ export class Listener {
       b.current = cleaned;
     }
     b.lastChangeAt = now;
+    if (e?.isFinal) b.echoPrefix = [];
     if (!b.triggered) {
       b.triggered = true;
       b.triggeredAt = now;
@@ -615,6 +654,8 @@ export class Listener {
   private onError(e: any) {
     if (this.bargeIn) {
       const code: string = e?.error ?? '';
+      // The previous task's parting events can arrive after this one is asked for.
+      if (!this.bargeIn.nativeStarted && code === 'aborted') return;
       if (code === 'interrupted') markAudioInterrupted();
       this.bargeIn.nativeActive = false;
       this.bargeIn = null;
@@ -647,6 +688,20 @@ export class Listener {
       return;
     }
 
+    // The recognizer or its connection dropping mid-sentence must not end a
+    // dictation the person is still speaking.
+    if (
+      s.mode === 'dictation'
+      && s.intent === 'listening'
+      && (code === 'audio-capture' || code === 'network')
+      && this.text(s)
+      && this.shouldRestartDictation(s)
+    ) {
+      s.nativeActive = false;
+      this.restartDictation(s);
+      return;
+    }
+
     s.nativeActive = false;
     if (this.text(s)) {
       diagnostics.record({ kind: 'error', category: 'recognition', code, mode: s.mode });
@@ -654,7 +709,8 @@ export class Listener {
     }
     if (code === 'audio-capture') {
       diagnostics.record({ kind: 'error', category: 'audio_session', code, mode: s.mode });
-      return this.settle({ kind: 'error', reason: 'audio_route' });
+      // Never opened at all (mic still busy after playback): worth one retry.
+      return this.settle({ kind: 'error', reason: s.nativeStarted ? 'audio_route' : 'other' });
     }
     if (code === 'no-speech' || code === 'speech-timeout' || code === 'aborted') return this.settle({ kind: 'silence' });
     if (code === 'not-allowed') {
@@ -675,6 +731,7 @@ export class Listener {
 
   private onEnd() {
     if (this.bargeIn) {
+      if (!this.bargeIn.nativeStarted) return;
       this.bargeIn.nativeActive = false;
       this.bargeIn = null;
       return;
@@ -707,6 +764,7 @@ export class Listener {
     s.committed = this.text(s).trim();
     s.current = '';
     s.currentAlternatives = [];
+    s.echoPrefix = [];
     s.restarting = true;
     s.restartCount += 1;
     s.lastFinalAt = Date.now();
@@ -720,20 +778,28 @@ export class Listener {
     const now = Date.now();
     const said = this.text(s);
 
+    if (!s.nativeStarted && !s.restarting && now - s.startedAt > MIC_START_TIMEOUT_MS) {
+      diagnostics.record({ kind: 'error', category: 'audio_session', code: 'start-timeout', mode: s.mode });
+      return this.settle({ kind: 'error', reason: 'other' });
+    }
+
     // Do not finalize while live microphone speech energy is still active.
     const recentlySpoke = s.lastSpeechEnergyAt > 0 && now - s.lastSpeechEnergyAt < SPEECH_ENERGY_HOLD_MS;
     const lastActivityAt = Math.max(s.lastChangeAt, s.lastSpeechEnergyAt);
 
-    if (said && !recentlySpoke) {
+    if (said) {
       const { pauseMs, profile } = adaptivePauseThreshold(s.mode, said);
-      if (now - lastActivityAt > pauseMs) {
+      const quiet = !recentlySpoke && now - lastActivityAt > pauseMs;
+      // No new words for this long: whatever the meter hears isn't them.
+      if (quiet || now - s.lastChangeAt > pauseMs + ENERGY_MAX_HOLD_MS) {
         s.endpointReason = 'silence';
         s.endpointProfile = profile;
         return this.stopNative(s, 'finishing');
       }
     }
     // Counted from when the mic opened: setting it up is not their silence.
-    if (!said && !recentlySpoke && now - (s.readyAt ?? s.startedAt) > NO_SPEECH_MS[s.mode]) {
+    const waited = now - (s.readyAt ?? s.startedAt);
+    if (!said && waited > NO_SPEECH_MS[s.mode] + (recentlySpoke ? ENERGY_MAX_HOLD_MS : 0)) {
       s.endpointReason = 'silence';
       return this.stopNative(s, 'finishing');
     }

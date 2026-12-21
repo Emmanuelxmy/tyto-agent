@@ -11,6 +11,7 @@
 //    recognized command or edit instruction (e.g. "chew that to Friday"), check
 //    Apple's OWN lower-ranked alternatives ("change that to Friday") within a
 //    tight acoustic confidence margin.
+//    It may never change a number, date, or name along the way.
 // 3. HARD SAFETY INVARIANT: Never promote a lower-ranked alternative into a
 //    sending or destructive command ("send", "send it", "delete", "trash",
 //    "delete my data", "sign out"). Those MUST come from alternatives[0] only.
@@ -106,6 +107,29 @@ function matchesContext(transcript: string, context: ListenContext): boolean {
   return false;
 }
 
+const NUMBER_WORDS = ('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
+  + 'sixteen seventeen eighteen nineteen twenty').split(' ');
+const TENS = ['thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const DATE_WORDS = new Set(('monday tuesday wednesday thursday friday saturday sunday january february march april may june '
+  + 'july august september october november december today tonight tomorrow noon midnight am pm morning afternoon evening '
+  + 'first second third fourth fifth sixth seventh eighth ninth tenth hundred thousand million').split(' '));
+
+// The numbers, dates, and names in a phrase: what a second guess may not change.
+function facts(transcript: string): string {
+  const out: string[] = [];
+  transcript.split(/\s+/).forEach((raw, i) => {
+    const word = raw.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
+    const lower = word.toLowerCase();
+    const n = NUMBER_WORDS.indexOf(lower);
+    const ten = TENS.indexOf(lower);
+    if (n >= 0) out.push(String(n));
+    else if (ten >= 0) out.push(String((ten + 3) * 10));
+    else if (/\d/.test(word) || DATE_WORDS.has(lower)) out.push(lower);
+    else if (i > 0 && /^[A-Z]/.test(word) && lower !== 'i') out.push(lower);
+  });
+  return out.join(' ');
+}
+
 export function selectBestHypothesis(
   alternatives: SpeechAlternative[],
   mode: ListenMode,
@@ -159,10 +183,14 @@ export function selectBestHypothesis(
   //    acoustic confidence margin, strictly blocking promotion of sensitive actions.
   let bestIdx = -1;
   let bestScore = -1;
+  const topFacts = facts(top.transcript);
   for (let i = 1; i < alternatives.length; i++) {
     const alt = alternatives[i];
     if (isSensitive(alt.transcript)) continue;
     if (!matchesContext(alt.transcript, context)) continue;
+    // Fixing a command word must not quietly change a number, date, or name.
+    // While a draft is under review it may not add one either.
+    if ((topFacts || context === 'review') && facts(alt.transcript) !== topFacts) continue;
 
     // When Apple reports real confidences (> 0 on both), require closeness.
     const bothScored = top.confidence > 0 && alt.confidence > 0;
