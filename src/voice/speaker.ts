@@ -76,16 +76,12 @@ export class Speaker {
     this.activeText = trimmed;
     echoTracker.markSpeechStart(trimmed);
     if (!opts.useBargeInSession) {
+      // If superseded, interrupt() has already closed this line's echo window.
+      // Closing it again would unguard the line now playing.
       await enterPlaybackSession(isAlive);
-      if (!isAlive()) {
-        echoTracker.markSpeechEnd(trimmed);
-        return 'stopped';
-      }
+      if (!isAlive()) return 'stopped';
       await delay(60);
-      if (!isAlive()) {
-        echoTracker.markSpeechEnd(trimmed);
-        return 'stopped';
-      }
+      if (!isAlive()) return 'stopped';
     }
     try {
       for (const chunk of chunks) {
