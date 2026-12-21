@@ -17,6 +17,8 @@ export const useVoiceSettings = () => useStore(voiceStore);
 
 let voices: Speech.Voice[] = [];
 let options: VoiceOption[] = [];
+// Every voice iOS listed, including copies the menus above leave out.
+let installedIds = new Set<string>();
 let supportedRecognitionLocales: string[] | null = null;
 
 // Sanitize Intl locale (strips Unicode extensions like "-u-hc-h12" and converts
@@ -107,14 +109,17 @@ export async function loadVoiceSettings(): Promise<void> {
     const all = await Speech.getAvailableVoicesAsync();
     voices = rankVoices(all, deviceLocale());
     options = voiceOptions(all, deviceLocale());
+    installedIds = new Set(all.map((v) => v.identifier));
   } catch {
     voices = [];
     options = [];
+    installedIds = new Set();
   }
   const speed = Number(savedSpeed);
   // A saved voice that's no longer installed makes iOS silently refuse to
-  // speak, so only keep it if it still exists.
-  const saved = savedVoice && voices.some((v) => v.identifier === savedVoice) ? savedVoice : undefined;
+  // speak, so only keep it if it still exists. An empty list proves nothing
+  // (speaker.ts retries in the default voice if it can't be used).
+  const saved = savedVoice && voiceIsInstalled(savedVoice) ? savedVoice : undefined;
   const best = voices[0] && (/premium|enhanced/i.test(voices[0].identifier) || voices[0].quality === 'Enhanced') ? voices[0].identifier : undefined;
   voiceStore.set({
     speed: (SPEEDS as readonly number[]).includes(speed) ? speed : 1,
@@ -123,7 +128,7 @@ export async function loadVoiceSettings(): Promise<void> {
 }
 
 export function voiceIsInstalled(id: string | undefined): boolean {
-  return !id || voices.length === 0 || voices.some((v) => v.identifier === id);
+  return !id || installedIds.size === 0 || installedIds.has(id);
 }
 
 async function setSpeed(next: number) {
