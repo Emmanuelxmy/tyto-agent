@@ -181,7 +181,7 @@ describe('loop detection', () => {
     const { a, mail } = await into('review', kind);
     const said: string[] = [];
     for (const line of ['blorp flibber', 'zork quux', 'wibble wobble', 'flarp', 'snorg']) said.push((await a.handle(line)).say);
-    expect(said.slice(0, 3).join(' ')).toMatch(/You're editing a draft\. Would you like to leave it\?/);
+    expect(said.slice(0, 3).join(' ')).toMatch(/Shall we leave this one for now\?/);
     // Never the same reply twice running.
     for (let i = 1; i < said.length; i++) if (said[i]) expect(said[i]).not.toBe(said[i - 1]);
     // In the end the draft is set aside and they're back in control.
@@ -199,7 +199,7 @@ describe('loop detection', () => {
     const yes = await into('review');
     await yes.a.handle('blorp flibber');
     const offer = await yes.a.handle('zork quux');
-    expect(offer.say).toMatch(/Would you like to leave it\?/);
+    expect(offer.say).toMatch(/Shall we leave this one for now\?/);
     const left = await yes.a.handle('yes');
     expect(left.say).toMatch(/kept/i);
     expect(yes.mail.sent).toHaveLength(0);

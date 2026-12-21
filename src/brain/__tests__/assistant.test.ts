@@ -100,7 +100,7 @@ describe('reading email', () => {
   it('reads the latest from a named sender', async () => {
     const { deps } = makeDeps({ emails: INBOX });
     expect((await new Assistant(deps).handle('read the email from mom')).say).toMatch(/^From Mom/);
-    expect((await new Assistant(deps).handle('anything from zelda')).say).toBe("I couldn't find any email from zelda.");
+    expect((await new Assistant(deps).handle('anything from zelda')).say).toBe("I couldn't find any email from zelda. There's email from Sarah Jones, Alex Lee and Mom. One of those?");
   });
 
   it('archives, trashes and undoes', async () => {

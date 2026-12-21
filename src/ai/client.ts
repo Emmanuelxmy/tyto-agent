@@ -108,17 +108,20 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
   const say = str(raw.say, 400);
   const words = (Array.isArray(raw.also) ? raw.also : []).map((w) => str(w, 40)?.toLowerCase().replace(/[^\p{L}\p{N}' -]/gu, '').trim()).filter((w): w is string => !!w).slice(0, 5);
   const also = words.length ? { also: words } : {};
+  // Whose email, when they named one. The phone decides whether it's this one.
+  const of = name ? { of: { name, ...also } } : {};
+  const target = name ?? text;
   switch (raw.kind) {
     case 'open':
       return Number.isInteger(raw.number) && (raw.number as number) > 0
         ? { command: { kind: 'open', index: (raw.number as number) - 1 } }
-        : { command: { kind: 'open_current' } };
+        : { command: { kind: 'open_current', ...of } };
     case 'find':
       return name || text
         ? { command: { kind: 'find', ...(name ? { sender: name } : {}), ...(text ? { about: text } : {}), ...also } }
         : null;
     case 'reply':
-      return { command: { kind: 'reply', ...(name ? { to: name } : {}), ...(text ? { body: text } : {}) } };
+      return { command: { kind: 'reply', ...(name ? { to: name, ...also } : {}), ...(text ? { body: text } : {}) } };
     case 'compose':
       if (pronoun) return { command: { kind: 'reply', ...(text ? { body: text } : {}) } };
       return { command: { kind: 'compose', ...(name ? { to: name } : {}), ...(text ? { body: text } : {}) } };
@@ -136,23 +139,31 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
       return say ? { command: { kind: 'unknown' }, say, chat: true } : { command: { kind: 'unknown' } };
     case 'which': {
       const [a, b] = (text ?? '').split(/\s+or\s+/i);
-      return a && b ? { command: { kind: 'which', a: a.toLowerCase(), b: b.toLowerCase() } } : null;
+      return a && b ? { command: { kind: 'which', a: a.toLowerCase(), b: b.toLowerCase(), ...of } } : null;
     }
     case 'look':
-      return text ? { command: { kind: 'look', text: text.toLowerCase() } } : null;
+      return text ? { command: { kind: 'look', text: text.toLowerCase(), ...also, ...(name ? { of: { name } } : {}) } } : null;
     case 'wrong':
       return { command: { kind: 'wrong', ...(name || text ? { instead: (name ?? text)!.toLowerCase() } : {}) } };
     case 'shorter':
-      return { command: { kind: 'shorter' } };
+      return { command: { kind: 'shorter', ...of } };
     case 'included':
-      return { command: { kind: 'included' } };
+      return { command: { kind: 'included', ...of } };
+    case 'meaning':
+      return { command: { kind: 'meaning', ...of } };
+    case 'open_current':
+      return { command: { kind: 'open_current', ...of } };
+    case 'archive': case 'trash':
+      return { command: { kind: raw.kind, ...(target ? { of: { name: target, ...also } } : {}) } };
+    case 'resume_draft':
+      return { command: { kind: 'resume_draft', ...(name ? { to: name } : {}), ...(text ? { change: text } : {}) } };
     case 'when': case 'need': case 'who': case 'else':
-      return { command: { kind: 'ask', aspect: raw.kind } };
+      return { command: { kind: 'ask', aspect: raw.kind, ...of } };
     case 'read_in_full': case 'main_point_first':
       return { command: { kind: 'prefer', full: raw.kind === 'read_in_full' } };
-    case 'list_inbox': case 'meaning': case 'other': case 'read_all': case 'one_at_a_time': case 'resume_draft':
-    case 'check_inbox': case 'continue': case 'open_latest': case 'open_current': case 'next':
-    case 'previous': case 'reread': case 'archive': case 'trash': case 'undo': case 'repeat':
+    case 'list_inbox': case 'other': case 'read_all': case 'one_at_a_time': case 'check_sent':
+    case 'check_inbox': case 'continue': case 'open_latest': case 'next':
+    case 'previous': case 'reread': case 'undo': case 'repeat':
     case 'help': case 'faster': case 'slower': case 'change_voice': case 'sign_out':
     case 'delete_data': case 'privacy': case 'subscription': case 'yes': case 'no': case 'thanks': case 'goodbye':
     case 'greeting': case 'back': case 'settings': case 'close_settings': case 'previous_voice': case 'louder': case 'quieter':

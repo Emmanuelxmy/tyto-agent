@@ -5,21 +5,25 @@
 
 import type { Tab } from '../gmail/api';
 
+// An email picked out by whose it is or what it's about, when that isn't the
+// one being discussed: "Rico, what time?", "bin the gym one".
+export interface Whose { name: string; also?: string[] }
+
 export type Command =
   | { kind: 'check_inbox' }                // a short briefing
   | { kind: 'list_inbox' }                 // every unread email, numbered
   | { kind: 'gist'; sender?: string; newest?: boolean; also?: string[] } // "what did David say": the main point, then the offer of the rest. `newest`: "did Alex get back to me" answers with the latest rather than asking which Alex
-  | { kind: 'meaning' }                    // "what did they mean": the key line in its context
-  | { kind: 'ask'; aspect: 'when' | 'need' | 'who' | 'else' } // "when is it due", "what do they need from me"
-  | { kind: 'which'; a: string; b: string } // "was it three or four": answered from the conversation
-  | { kind: 'look'; text: string }         // "does he mention parking"
+  | { kind: 'meaning'; of?: Whose }                    // "what did they mean": the key line in its context
+  | { kind: 'ask'; aspect: 'when' | 'need' | 'who' | 'else'; of?: Whose } // "when is it due", "what do they need from me"
+  | { kind: 'which'; a: string; b: string; of?: Whose } // "was it three or four": answered from the conversation
+  | { kind: 'look'; text: string; of?: Whose; also?: string[] }         // "does he mention parking"
   | { kind: 'wrong'; instead?: string }    // "not that one", "I meant the school"
-  | { kind: 'shorter' }                    // "get to the point"
+  | { kind: 'shorter'; of?: Whose }                    // "get to the point"
   | { kind: 'other' }                      // "the other one"
   | { kind: 'read_all' }                   // keep reading, email after email, until told to stop
   | { kind: 'one_at_a_time' }
   | { kind: 'prefer'; full: boolean }      // always read in full / main point first
-  | { kind: 'resume_draft' }
+  | { kind: 'resume_draft'; to?: string; change?: string }
   | { kind: 'back' }                      // "okay, back to what we were doing"
   | { kind: 'settings' }
   | { kind: 'close_settings' }
@@ -35,20 +39,20 @@ export type Command =
   // `also`: other words likely in an email that was only described ("my accountant").
   | { kind: 'find'; sender?: string; about?: string; also?: string[] } // "the email from Sarah", "emails about the lease"
   | { kind: 'open_latest' }
-  | { kind: 'open_current' }              // "open it" / "read it"
+  | { kind: 'open_current'; of?: Whose }              // "open it" / "read it"
   | { kind: 'next' }
   | { kind: 'previous' }
   | { kind: 'reread' }
   | { kind: 'mark_read' }
-  | { kind: 'reply'; to?: string; body?: string }
+  | { kind: 'reply'; to?: string; body?: string; also?: string[] }
   | { kind: 'compose'; to?: string; body?: string }
-  | { kind: 'archive' }
-  | { kind: 'trash' }
+  | { kind: 'archive'; of?: Whose }
+  | { kind: 'trash'; of?: Whose }
   | { kind: 'undo' }
   | { kind: 'repeat' }
   | { kind: 'help' }
   | { kind: 'identity' }
-  | { kind: 'included' }                   // "who else was on it?"                   // "who are you"
+  | { kind: 'included'; of?: Whose }                   // "who else was on it?"                   // "who are you"
   | { kind: 'faster' }
   | { kind: 'slower' }
   | { kind: 'change_voice' }

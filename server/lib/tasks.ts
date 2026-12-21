@@ -142,7 +142,7 @@ export const Interpretation3 = Interpretation.extend({
 });
 // v: 5 adds coming back to things, settings, "did they ask anything else", and
 // other words an email might contain when it was only described.
-const KINDS5 = [...KINDS4, 'else', 'back', 'settings', 'close_settings', 'use_voice', 'previous_voice', 'louder', 'quieter'] as const;
+const KINDS5 = [...KINDS4, 'check_sent', 'else', 'back', 'settings', 'close_settings', 'use_voice', 'previous_voice', 'louder', 'quieter'] as const;
 const Choice5 = z.object({
   kind: z.enum(KINDS5),
   number: z.number().int().nullable(),
@@ -448,20 +448,26 @@ const CHOICES = `Hearing what's there
 - hold: they want quiet, or a moment to think.
 Choosing
 - open: by position. number = 1-based. other: the other of the ones just mentioned ("no, the other guy"). next / previous.
-- find: read out email from someone and/or about something. name = who it's from, text = topic in one to three search words.
-- gist: the main point of the one being discussed, or of someone's latest (name). Also for "did Sarah reply?", "anything from my accountant?".
-- also (for find and gist): when they describe a person or an email instead of naming it ("my accountant", "the tax guy", "the thing about the room"), up to five single words likely to appear in that email or its sender: accountant gives accounting, accountant, tax, return, receipts. Otherwise null.
-- open_latest: the newest. open_current: the one being discussed, word for word.
+- find: read out email from someone and/or about something. name = who it's from, text = topic in one to three search words. Also for "is there anything about the water?".
+- gist: the main point of the one being discussed, or of someone's latest (name). Also for "did Sarah reply?", "anything from my accountant?", "what did the chemist want?".
+- open_latest: the newest. open_current: word for word, the one being discussed or the one from name.
 - wrong: Tyto picked or did the wrong thing. If they say what they wanted instead, put it in name (a person) or text.
-Asking about the email being discussed (or the one they're answering)
+Asking about an email: the one being discussed or answered, or, if they mention someone, that person's
 - need: what it wants from them. else: whether it asked or said anything else besides what they've heard. when: its date, time or deadline. who: who sent it and when. included: who else it went to. meaning: they don't follow it, or ask how the writer feels.
-- shorter: just the point. reread: from the start. which: was it one thing or another; text = the two options, as "three or four". look: whether it mentions something; text = the one or two words to look for.
+- look: any other question about what's in it: how much, how many, where, which, whether it mentions something. text = the one or two words to look for; also = other words or signs the answer might contain.
+- shorter: just the point. reread: from the start. which: was it one thing or another; text = the two options, as "three or four".
 - read_in_full / main_point_first: how to read from now on.
 Writing
-- reply: name = who, only if they named someone; null for him, her, them, that one. text = what they want to say, with any instructions about tone, in their words.
+- reply: name = who, whenever they name or describe someone, even someone already mentioned; null for him, her, them, that one. text = what they want to say, with any instructions about tone, in their words.
 - compose: a new email. name = recipient as said. text = what to say.
-- resume_draft: back to a draft set aside. back: return to whatever they were doing before a detour ("okay, back to that", "where were we").
-Organising: archive, trash, undo. Only when clearly asked. "I've dealt with that" or a complaint is not asking to bin it.
+- resume_draft: back to a draft set aside, or the other of two drafts. name = who it's to, if they say. text = a change they want made to it, if any.
+- back: return to whatever they were doing before a detour ("okay, back to that", "where were we").
+- check_sent: whether an email of theirs went out ("did that go?", "did Ines get my reply?").
+Organising
+- archive, trash: only when clearly asked. "I've dealt with that" or a complaint is not asking to bin it. name = whose, or text = what it's about, when they don't mean the one being discussed. undo.
+In any of these
+- name can be a person, a description ("the boiler man") or a company. Always fill it in when they mention whose email they mean.
+- also: when they describe someone or something, or a name sounds misheard, up to five single words likely to appear in that email or its sender. "My accountant": accounting, accountant, tax, return, receipts. "The chemist": pharmacy, prescription. Otherwise null.
 Tyto itself
 - settings: open the settings screen. close_settings: leave it.
 - faster, slower, louder, quieter. change_voice: hear other voices ("I don't like that voice", "let me hear another one"). use_voice: a voice by name (name). previous_voice: the voice they had before.
@@ -471,7 +477,7 @@ Tyto itself
 
 const ABOUT_TYTO = `# About Tyto, for questions
 Reads, finds, answers, writes, archives and bins Gmail, one email at a time. Binned email can be brought back for 30 days. Nothing goes out until they've heard it and say "send". It can't forward, open attachments, schedule, set reminders, make calls, use a calendar or look things up on the web.
-Sign out: say "sign me out", or it's in Settings. Settings is a button above Home, or say "open settings": voice, speed, reading, signing out, deleting data, help. Voices, speed and how much gets read can all be changed just by asking. Better voices are downloaded in iPhone Settings, under Accessibility, Spoken Content, Voices. Tapping the screen interrupts or finishes speaking; Home goes back to the start and keeps any draft.`;
+Sign out: say "sign me out", or it's in Settings. That erases an unsent draft; sent email isn't affected. Received email isn't stored by Tyto. Settings is a button above Home, or say "open settings": voice, speed, reading, signing out, deleting data, help. Voices, speed and how much gets read can all be changed just by asking. Better voices are downloaded in iPhone Settings, under Accessibility, Spoken Content, Voices. Tapping the screen interrupts or finishes speaking; Home goes back to the start and keeps any draft.`;
 
 export const INTERPRET5_SYSTEM = `You are the understanding behind Tyto, someone's personal assistant for email, by voice. Most of the people you work for are blind or have low vision. Some are busy professionals, some lost their sight recently. They have never learned any commands and shouldn't have to. You hear one thing they just said and decide what happens next.
 
@@ -489,9 +495,10 @@ The phone does the work and keeps their email private. You never see an email, a
 ${CHOICES}
 - answer: a question about Tyto you can answer from below. Put it in say.
 - chat: small talk, thinking aloud, how they feel, or a general question you can answer in a sentence without their email (how to word something, what a phrase means, what to say to someone in a situation they've described). Put your reply in say.
+- If they say "send" and no draft is ready, use resume_draft. Sending itself is never yours to do.
 - unknown: you really can't tell, or Tyto can't do it. Put one sentence in say: the one question that would settle it, or plainly what can't be done and, only if there is one, the nearest thing that can.
 
-then: a second thing asked for in the same breath ("archive that and read the next one"), otherwise null.
+then: a second thing asked for in the same breath ("archive that and read the next one"), as another kind with its own number, name, text and also. Not something they took back. Otherwise null.
 Leave number, name, text, also and say null when they don't apply.
 
 ${ABOUT_TYTO}
@@ -507,12 +514,13 @@ Spoken aloud. A calm, warm, quick colleague who has worked with them for years.
 export const REVIEW2_SYSTEM = REVIEW_SYSTEM
   .replace(
     '- elsewhere: about something other than this draft: the email they\'re replying to ("what did she actually say?", "what was the original time?", "who else was on it?"), another email, what\'s new. The phone answers it and keeps the draft.',
-    `- undo: take back the last change ("undo that", "forget that last thing I said", "no, how it was before"). redo: put back a change they undid. first_version: the first wording.
+    `- If they start a change and take it back in the same breath ("and say I'm vegetarian, no, scrap that"), use question and say something like "Okay, left as it was."
+- undo: take back the last change ("undo that", "forget that last thing I said", "no, how it was before"). redo: put back a change they undid. first_version: the first wording.
 - set_aside: leave it for now, unsent and kept.
 - elsewhere: about something other than this draft: the email they're replying to ("what did she actually say?", "did he ask anything else?"), another email, the voice, settings, how Tyto works. Say what in command; the draft is kept.`,
   )
   .replace('# say\nOnly for question, suggest and clarify:', `# command
-Only for elsewhere, otherwise null. What the phone should do, with name, number, text and also filled in as described, else null:
+Only for elsewhere, otherwise null. What the phone should do: kind, with name, number, text and also filled in as described, else null. another email, another person or another draft all belong here:
 ${CHOICES}
 If it's a question about Tyto itself, leave command null and answer it in say. For a question whose "it" could be this draft or the email being answered ("does it say Thursday?"), they mean the draft they just heard.
 "Throw that in too" after hearing something from the email they're answering: you can't see what it was, so revise with missing set to "what you'd like to say about it".

@@ -122,6 +122,13 @@ const FLOOR_START_MAX = 1;
 const FLOOR_RISE_PER_S = 1;
 const SPEECH_ENERGY_HOLD_MS = 1000;
 const MAX_DICTATION_RESTARTS = 8;
+// Cancelling one recognizer task can take the next one down: the library lets
+// the old task's late callback reset whatever is running. A microphone opened
+// this soon after a cancel has to stay on this long before the tone is given.
+const AFTER_CANCEL_MS = 2000;
+const PROVE_LIVE_MS = 200;
+// A turn that iOS ends early with nothing said is reopened quietly.
+const MAX_QUIET_REOPENS = 4;
 // Allow Apple's SFSpeechRecognitionTask time to emit the final syllable after stop().
 export const STOP_FALLBACK_MS = 1800;
 // Shorter waits when the words already look complete: after they have been
@@ -209,6 +216,9 @@ interface Session {
   interruptedSpeech: boolean;
   bargeInMs?: number;
   onReady?: () => void;
+  proving?: ReturnType<typeof setTimeout>;
+  reopens: number;
+  askedAt: number; // when iOS was last asked to open the microphone
   watchdog: ReturnType<typeof setInterval>;
   fallback?: ReturnType<typeof setTimeout>;
 }
@@ -250,6 +260,7 @@ export class Listener {
   private localesWarmed = false;
   // We asked iOS to start and it hasn't yet said the mic is open.
   private awaitingStart = false;
+  private cancelledAt = -Infinity;
 
   constructor(
     private readonly nativeMod: any = native,
@@ -386,6 +397,8 @@ export class Listener {
         nativeActive: b.nativeActive,
         restarting: false,
         restartCount: 0,
+        reopens: 0,
+        askedAt: now,
         echoFiltered: b.echoFiltered,
         echoPrefix: b.echoPrefix,
         interruptedSpeech: true,
@@ -408,6 +421,7 @@ export class Listener {
     this.bargeIn = null;
     if (b.nativeActive) {
       b.nativeActive = false;
+      this.cancelledAt = Date.now();
       try { this.nativeMod?.abort?.(); } catch {}
     }
     micLevelStore.set(0);
@@ -452,6 +466,8 @@ export class Listener {
         nativeActive: false,
         restarting: false,
         restartCount: 0,
+        reopens: 0,
+        askedAt: now,
         echoFiltered: false,
         echoPrefix: [],
         interruptedSpeech: false,
@@ -471,6 +487,7 @@ export class Listener {
     try {
       s.nativeActive = true;
       s.nativeStarted = false;
+      s.askedAt = Date.now();
       this.awaitingStart = true;
       this.nativeMod.start({
         lang: s.locale,
@@ -556,9 +573,41 @@ export class Listener {
       s.echoFree = !s.interruptedSpeech && this.echo.msSinceSpeechEnd(now) >= ECHO_FREE_GAP_MS;
     }
     s.restarting = false;
+    if (s.proving) clearTimeout(s.proving);
+    if (s.onReady && now - this.cancelledAt < AFTER_CANCEL_MS) {
+      s.proving = setTimeout(() => this.reportReady(s), PROVE_LIVE_MS);
+    } else {
+      this.reportReady(s);
+    }
+  }
+
+  private reportReady(s: Session) {
+    if (this.session !== s || !s.nativeStarted) return;
     const ready = s.onReady;
     s.onReady = undefined;
     try { ready?.(); } catch {}
+  }
+
+  // iOS closed the microphone before anything was said and before the person
+  // had their time. That is not their silence, so open it again, unspoken.
+  private reopen(s: Session): boolean {
+    if (s.intent !== 'listening' || this.text(s).trim()) return false;
+    const now = Date.now();
+    if (now - (s.readyAt ?? s.startedAt) >= NO_SPEECH_MS[s.mode]) return false;
+    s.nativeActive = false;
+    if (s.proving) clearTimeout(s.proving);
+    if (s.reopens >= MAX_QUIET_REOPENS) {
+      diagnostics.record({ kind: 'error', category: 'audio_session', code: 'keeps-closing', mode: s.mode });
+      this.settle({ kind: 'error', reason: 'other' });
+      return true;
+    }
+    s.reopens += 1;
+    s.restarting = true;
+    s.nativeStarted = false;
+    if (s.onReady) s.readyAt = undefined;
+    diagnostics.record({ kind: 'listen_restart', mode: s.mode, reason: 'closed_early', restartCount: s.reopens });
+    this.startNativeTask(s);
+    return true;
   }
 
   private onSpeechStart() {
@@ -790,7 +839,10 @@ export class Listener {
       // Never opened at all (mic still busy after playback): worth one retry.
       return this.settle({ kind: 'error', reason: s.nativeStarted ? 'audio_route' : 'other' });
     }
-    if (code === 'no-speech' || code === 'speech-timeout' || code === 'aborted') return this.settle({ kind: 'silence' });
+    if (code === 'no-speech' || code === 'speech-timeout' || code === 'aborted') {
+      if (this.reopen(s)) return;
+      return this.settle({ kind: 'silence' });
+    }
     if (code === 'not-allowed') {
       diagnostics.record({ kind: 'error', category: 'recognition', code, mode: s.mode });
       return this.settle({ kind: 'error', reason: 'permission' });
@@ -825,6 +877,7 @@ export class Listener {
       this.restartDictation(s);
       return;
     }
+    if (this.reopen(s)) return;
     this.settleWithText(s, 'end');
   }
 
@@ -858,6 +911,10 @@ export class Listener {
 
     if (!s.nativeStarted && !s.restarting && now - s.startedAt > MIC_START_TIMEOUT_MS) {
       diagnostics.record({ kind: 'error', category: 'audio_session', code: 'start-timeout', mode: s.mode });
+      return this.settle({ kind: 'error', reason: 'other' });
+    }
+
+    if (!s.nativeStarted && s.reopens > 0 && !said && now - s.askedAt > MIC_START_TIMEOUT_MS) {
       return this.settle({ kind: 'error', reason: 'other' });
     }
 
@@ -1047,6 +1104,7 @@ export class Listener {
     this.recordTiming(s, result, settledBy);
     this.session = null;
     clearInterval(s.watchdog);
+    if (s.proving) clearTimeout(s.proving);
     if (s.fallback) clearTimeout(s.fallback);
     micLevelStore.set(0);
     partialTextStore.set('');

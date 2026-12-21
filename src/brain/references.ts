@@ -12,8 +12,12 @@ const ORDINAL: Record<string, number> = { first: 0, '1': 0, '1st': 0, one: 0, fo
 
 export const senderKey = (m: MailSummary) => m.from?.email ?? spokenName(m.from);
 
+// "Mister Quill" and "Dr Osei" are under Quill and Osei, or under "Mr Quill".
+const TITLES = new Set('mr mister mrs missus ms miss dr doctor prof professor sir madam reverend rev the'.split(' '));
+export const plainName = (name: string) => words(name).filter((w, _i, all) => all.length === 1 || !TITLES.has(w)).join(' ') || name;
+
 export function isFrom(m: MailSummary, name: string): boolean {
-  const asked = words(name);
+  const asked = words(plainName(name));
   const theirs = new Set([...words(spokenName(m.from)), ...words(m.from?.email ?? '')]);
   return asked.length > 0 && asked.every((w) => theirs.has(w));
 }
@@ -43,6 +47,21 @@ export function pickByText(options: { body: string }[], said: string): number {
 // The one option that fits what they said, or -1 if none or several do.
 // `strict` is for remarks that may not be about an email at all: most of the
 // words have to fit, not just one.
+// Every word they said fits one email and no other: "the second one", "Mel",
+// "the hall one". Anything more in the sentence is a request, not a choice.
+export function pickExactly(options: MailSummary[], said: string): number {
+  const plain = normalize(said).replace(/^(?:no |yes |yeah |oh |um |uh |ok |okay |the |that |number )+/, '').replace(/(?: (?:one|email|message|please|one please))+$/, '');
+  if (plain === 'last') return options.length - 1;
+  if (plain in ORDINAL) return ORDINAL[plain] < options.length ? ORDINAL[plain] : -1;
+  const asked = words(plain).map((w) => w.replace(/'s$/, '')).filter((w) => w && !['the', 's', 'from', 'about', 'a', 'an'].includes(w));
+  if (!asked.length || asked.length > 4) return -1;
+  const fits = options.map((m) => {
+    const theirs = new Set([...words(spokenName(m.from)), ...words(m.subject)]);
+    return asked.every((w) => theirs.has(w));
+  });
+  return fits.filter(Boolean).length === 1 ? fits.indexOf(true) : -1;
+}
+
 export function pick(options: MailSummary[], said: string, strict = false): number {
   const plain = normalize(said).replace(/^(?:no |yes |the |that |number |um |uh )+/, '').replace(/ (?:one|email|message|please)$/, '');
   if (plain === 'last') return options.length - 1;

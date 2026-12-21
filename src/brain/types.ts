@@ -48,6 +48,9 @@ export interface Turn {
   // Whether echo-guarded hands-free voice barge-in may run during this turn.
   // Explicitly false for send-confirmation readbacks and sensitive prompts.
   allowVoiceBargeIn?: boolean;
+  // They named something Tyto couldn't find. On the way to the person this is
+  // a last resort: someone who understands the sentence better goes first.
+  notFound?: string;
   // Optional deduplication key for accessibility announcements.
   dedupeKey?: string;
 }

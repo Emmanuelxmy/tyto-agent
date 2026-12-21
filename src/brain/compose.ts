@@ -62,12 +62,12 @@ export type ComposeOutcome =
 type Step = 'to' | 'pick' | 'message' | 'confirm' | 'change' | 'subject' | 'body' | 'sending';
 
 // Only whole explicit local commands may authorize sending.
-const SEND = new Set(['send', 'send it', 'send now', 'send that', 'send this', 'send the email', 'send the reply', 'send my reply', 'send it off']);
+const SEND = new Set(['send', 'send it', 'send now', 'send that', 'send this', 'send the email', 'send the reply', 'send my reply', 'send it off', 'send that one', 'send this one', 'send that email', 'send this email']);
 // "Perfect, send it", "yes send it", "okay just send it already": approval and
 // courtesy around a plain send. Only these are taken off, never "no", "wait",
 // "actually" or "don't", and what remains must be a whole send by itself, so
 // "send it tomorrow" or "send it to Alex instead" still never sends.
-const SEND_LEAD = /^(?:(?:yes|yeah|yep|yup|ok|okay|alright|all right|sure|great|good|perfect|fine|cool|lovely|nice|brilliant|right|that'?s (?:fine|good|great|perfect|it)|(?:that |it )?(?:looks|sounds) (?:good|great|fine|perfect)|just|please|then|go ahead and|you can|so) )+/;
+const SEND_LEAD = /^(?:(?:yes|yeah|yep|yup|aye|ok|okay|alright|all right|sure|great|good|perfect|fine|cool|lovely|nice|grand|wonderful|excellent|brilliant|right|correct|now|oh|well|that'?s (?:fine|good|great|perfect|it|right|lovely|grand|better)|(?:that |it )?(?:looks|sounds) (?:good|great|fine|perfect|lovely)|just|please do|please|then|go ahead and|go ahead|go on|on ye go|on you go|you can|so) )+/;
 const SEND_TAIL = /(?: (?:please|now|then|already|thanks|thank you|for me|off|tyto))+$/;
 export function isExplicitSend(said: string): boolean {
   if (SEND.has(said)) return true;
@@ -130,6 +130,11 @@ const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|du
 // "Forget that last thing I said" is about the last change, not the email.
 const PART_OF_IT = /\b(?:last|that) (?:thing|bit|part|change|line|sentence|word|edit)\b|\bwhat (?:i|you) just\b/;
 const givesUp = (said: string) => GIVE_UP.test(said) && !PART_OF_IT.test(said);
+
+const namesFit = (name: string, asked: string) => {
+  const theirs = normalize(name).split(' ');
+  return normalize(asked).split(' ').every((w) => theirs.includes(w));
+};
 
 const CONFIRM_PROMPT = 'Send it, or change it?';
 // Spoken with every bit of help inside a draft, so the way out is never a secret.
@@ -456,15 +461,29 @@ export class Composer {
     return this.draft.to ? this.makeReadbackTurn("It's back. ") : this.resumePrompt();
   }
 
+  // The people Tyto asked them to choose between.
+  get choices(): readonly Contact[] {
+    return this.step === 'pick' ? this.candidates : [];
+  }
+
+  choose(person: Contact): Promise<Turn> {
+    return this.setRecipient(person, this.askedFor);
+  }
+
   forgetThrown(): void {
     this.thrown = null;
   }
 
-  // Back to the draft set aside last. Always read out again before it can be sent.
-  unpark(): Turn | null {
-    if (this.step) return this.resumePrompt();
-    const work = this.parked.pop();
+  // Back to a draft set aside: the one to that person, or else the last one.
+  // With one already open, that one is set aside instead. Always read out
+  // again before it can be sent.
+  unpark(to?: string): Turn | null {
+    const wanted = to ? this.parked.findIndex((w) => namesFit(w.draft.toName, to)) : -1;
+    if (this.step && (!this.parked.length || (to && wanted < 0))) return this.resumePrompt();
+    const at = wanted >= 0 ? wanted : this.parked.length - 1;
+    const [work] = this.parked.splice(at, 1);
     if (!work) return null;
+    if (this.step) this.park();
     this.bringBack(work);
     return this.resumePrompt();
   }
@@ -821,7 +840,12 @@ export class Composer {
       case 'to':
         return { turn: await this.onRecipientAnswer(text, currentTurnSeq) };
       case 'pick':
-        return { turn: await this.onPick(said, currentTurnSeq) };
+{
+        const before = this.candidates;
+        const turn = await this.onPick(said, currentTurnSeq);
+        // None of them, as far as can be told: maybe not an answer at all.
+        return this.step === 'pick' && this.candidates === before ? { turn, unclear: true } : { turn };
+      }
       case 'message': {
         if (VERIFY_ADDRESS.has(said) && this.draft.to) {
           return { turn: this.verifyAddressTurn(said, 'What should it say?', 'dictation') };
@@ -1437,7 +1461,8 @@ export class Composer {
         },
       };
     }
-    if (BLOCKED_SEND_PHRASE.test(said)) {
+    // "Hang on, don't, what time did I put?" has a question in it.
+    if (BLOCKED_SEND_PHRASE.test(said) && (said.split(' ').length <= 6 || !this.ai.canReview?.())) {
       return { turn: { say: /\b(?:don't|dont|do not|never|not)\b/.test(said) ? "Okay, I won't." : "I can only send it as it is, right now, so it hasn't gone." } };
     }
     const swapped = this.swapWords(said, text);
