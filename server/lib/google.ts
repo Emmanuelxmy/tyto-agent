@@ -39,7 +39,10 @@ export async function verifyGoogleIdToken(authorization: string | null): Promise
   const hit = cache.get(key);
   if (hit && hit.expiresAt > Date.now()) return hit.caller;
 
-  const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`).catch(() => null);
+  const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`, {
+    // The phone gives up at 12 seconds; a stuck check must not use them all.
+    signal: AbortSignal.timeout(3000),
+  }).catch(() => null);
   if (!res?.ok) return null;
   const info = (await res.json().catch(() => null)) as { aud?: string; iss?: string; sub?: string; exp?: string | number } | null;
   if (!info?.sub || !allowed.includes(info.aud ?? '') || !ISSUERS.has(info.iss ?? '')) return null;

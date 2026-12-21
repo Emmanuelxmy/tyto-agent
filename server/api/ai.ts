@@ -1,14 +1,17 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { verifyGoogleIdToken } from '../lib/google';
 import { allowRequest } from '../lib/limits';
+import { SERVER_BUDGET_MS } from '../lib/route';
 import { RefusedError, runTask, TaskRequest } from '../lib/tasks';
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-// POST /api/ai — the app's only door to Claude. It accepts four narrow tasks
-// (interpret, confirm, draft, revise), never arbitrary prompts.
+// POST /api/ai — the app's only door to Claude. It accepts five narrow tasks
+// (interpret, confirm, draft, review, revise), never arbitrary prompts.
 export async function POST(request: Request): Promise<Response> {
+  // Counted from here, so a slow sign-in check comes out of the models' time.
+  const deadline = Date.now() + SERVER_BUDGET_MS;
   const caller = await verifyGoogleIdToken(request.headers.get('authorization'));
   if (!caller) return json(401, { ok: false, error: 'unauthorized' });
   if (!allowRequest(caller.sub)) return json(429, { ok: false, error: 'daily_limit' });
@@ -19,7 +22,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const started = Date.now();
   try {
-    const result = await runTask(parsed.data);
+    const result = await runTask(parsed.data, undefined, undefined, deadline);
     console.log(JSON.stringify({ at: 'task', task: parsed.data.task, ms: Date.now() - started }));
     return json(200, { ok: true, result });
   } catch (e) {

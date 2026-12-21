@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
-import { chooseTier, fastThenSmart, policyFrom, smartThenFast, smartWithBackup, type Call, type Tier } from './route';
+import { chooseTier, FAST_DEADLINE_MS, fastThenSmart, policyFrom, SERVER_BUDGET_MS, SMART_DEADLINE_MS, smartThenFast, smartWithBackup, type Call, type Tier } from './route';
 
 // Sonnet is the main model. Haiku takes plain commands ("next", "what's new"),
 // and is the fallback if Sonnet fails or is too slow (see route.ts). AI_ROUTING=legacy restores the old Haiku-first
@@ -430,13 +430,16 @@ interface AskOptions {
 
 async function ask<T extends z.ZodType>(system: string, user: string, schema: T, options: AskOptions): Promise<z.infer<T>> {
   const { model, effort, tier, task, timeoutMs, signal } = options;
-  const message = await client.messages.parse(
+  // `create`, not `parse`: `parse` reads the JSON first, so a refusal or a cut-off
+  // answer became an error quoting the model's words, which reached the logs.
+  const format = zodOutputFormat(schema);
+  const message = await client.messages.create(
     {
       model,
       max_tokens: 4000,
       system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
       messages: [{ role: 'user', content: user }],
-      output_config: { effort, format: zodOutputFormat(schema) },
+      output_config: { effort, format },
     },
     // A retry would run past the deadline, and there is a fallback anyway.
     { signal, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs, maxRetries: 0 }) },
@@ -446,15 +449,24 @@ async function ask<T extends z.ZodType>(system: string, user: string, schema: T,
   if (message.stop_reason === 'refusal') throw new RefusedError('refused');
   // Anything but a finished answer (cut off, or 'schema_enforcement_failed' on
   // Sonnet 5.6) may be partial, so it must not reach the app.
-  if (message.stop_reason !== 'end_turn' || message.parsed_output == null) throw new Error(`no parsed output (stop_reason=${message.stop_reason})`);
-  return message.parsed_output as z.infer<T>;
+  if (message.stop_reason !== 'end_turn') throw new Error(`unfinished answer (stop_reason=${message.stop_reason})`);
+  const answer = message.content.find((block) => block.type === 'text');
+  try {
+    return format.parse(answer?.type === 'text' ? answer.text : '') as z.infer<T>;
+  } catch {
+    // The parser's own message quotes the answer, so it is not passed on.
+    throw new Error('unreadable answer (not the expected JSON)');
+  }
 }
 
 // `via` lets the live checks put the same prompts through another route.
-export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = POLICY): Promise<unknown> {
+// `deadline` is when the whole request has to be answered by (epoch ms).
+export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = POLICY, deadline = Date.now() + SERVER_BUDGET_MS): Promise<unknown> {
   const caller = <T extends z.ZodType>(system: string, user: string, schema: T): Call<z.infer<T>> =>
     (tier, limits) => via(system, user, schema, {
       ...TIERS[tier], ...(tier === 'smart' && WRITING_TASKS.has(req.task) ? { effort: WRITE_EFFORT } : {}), tier, task: req.task, ...limits,
+      // No call is left to the SDK's own 20 seconds and retry, and none outlasts the request.
+      timeoutMs: Math.max(1, Math.min(limits.timeoutMs ?? (tier === 'fast' ? FAST_DEADLINE_MS : SMART_DEADLINE_MS), deadline - Date.now())),
     });
   const smart = chooseTier(req, policy) === 'smart';
   // Sonnet-first: one call, with the fast model only if Sonnet fails.
@@ -529,7 +541,7 @@ export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = 
 
 async function reachable(model: string): Promise<boolean> {
   try {
-    await client.models.retrieve(model);
+    await client.models.retrieve(model, undefined, { timeout: 5000, maxRetries: 0 });
     return true;
   } catch {
     return false;

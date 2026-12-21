@@ -22,6 +22,8 @@ export const policyFrom = (value: string | undefined): Policy => (value?.trim() 
 export const SMART_DEADLINE_MS = 8000;
 // Not worth starting a second opinion with less time than this.
 export const MIN_SMART_MS = 2000;
+// The fast model's own limit, so that one which hangs leaves time for the smart one.
+export const FAST_DEADLINE_MS = 5000;
 
 export type Routable =
   | { task: 'interpret'; text: string }
@@ -112,7 +114,7 @@ export function needsSecondLook(said: string, got: InterpretationLike): boolean 
   }
 }
 
-// `timeoutMs` is set only for the smart model.
+// Where `timeoutMs` is left out, runTask applies the tier's own deadline.
 export type Call<T> = (tier: Tier, limits: { timeoutMs?: number; signal?: AbortSignal }) => Promise<T>;
 
 // Run on the smart model, with the fast one answering alongside as a backup
@@ -132,14 +134,21 @@ export async function smartWithBackup<T>(call: Call<T>): Promise<T> {
 }
 
 // Run on the fast model, and ask the smart one at most once if the answer
-// looks incomplete and there is still time.
+// looks incomplete, or the fast one fails, and there is still time.
 export async function fastThenSmart<T extends InterpretationLike>(
   said: string,
   call: Call<T>,
   now: () => number = Date.now,
 ): Promise<T> {
   const started = now();
-  const first = await call('fast', {});
+  let first: T;
+  try {
+    first = await call('fast', {});
+  } catch (e) {
+    const left = SERVER_BUDGET_MS - (now() - started);
+    if (left < MIN_FALLBACK_MS) throw e;
+    return call('smart', { timeoutMs: Math.min(left, SMART_DEADLINE_MS) });
+  }
   if (!needsSecondLook(said, first)) return first;
   const left = SMART_DEADLINE_MS - (now() - started);
   if (left < MIN_SMART_MS) return first;

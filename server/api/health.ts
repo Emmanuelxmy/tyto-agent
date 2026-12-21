@@ -30,7 +30,9 @@ export async function GET(request: Request): Promise<Response> {
         const result = (await runTask({ task: 'interpret', text: 'shoot sarah a note saying I am running late', asked: '', situation: '' })) as { kind?: string; name?: string | null };
         body.deep = { ok: result?.kind === 'compose', kind: result?.kind, name: result?.name ?? null };
       } catch (e) {
-        body.deep = { ok: false, error: e instanceof Error ? e.message : String(e) };
+        // Status only: a provider's message can name the account.
+        body.deep = { ok: false, error: (e as { status?: number } | null)?.status ?? 'failed' };
+        console.error(JSON.stringify({ at: 'health', message: e instanceof Error ? e.message : String(e) }));
       }
     }
   }
