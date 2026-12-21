@@ -128,7 +128,7 @@ it('walks through the concise 4-step flow and auto-transitions after ready narra
   expect(markOnboarded).toHaveBeenCalledTimes(1);
   expect(words()).toBe("You're ready. | Try saying “Check my email.”");
   expect(mockSaid[3]).toBe(
-    "You're all set. Tap Home at the bottom anytime to save a draft and return here. After the chime, try saying check my email.",
+    "You're all set. To stop me at any time, touch and hold the screen. Home, at the bottom, always takes you back to the start and keeps any draft. When you hear the chime, I'm listening. Try saying check my email.",
   );
   expect(done).toHaveBeenCalledTimes(1);
 });
@@ -175,7 +175,7 @@ it('communicates step and action to VoiceOver, waits for VoiceOver before speaki
   expect(pressable().props.accessibilityHint).toBeUndefined();
   expect(mockLetVoFinish).toHaveBeenCalledTimes(4);
   expect(mockSaid[3]).toBe(
-    "You're all set. Double-tap Home at the bottom anytime to save a draft and return here. After the chime, try saying check my email.",
+    "You're all set. To stop me at any time, double-tap with two fingers. Home, at the bottom, always takes you back to the start and keeps any draft. When you hear the chime, I'm listening. Try saying check my email.",
   );
   expect(done).toHaveBeenCalledTimes(1);
 });

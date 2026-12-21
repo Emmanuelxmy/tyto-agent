@@ -52,6 +52,10 @@ export interface ConversationDeps {
   };
   cues: {
     listening(): Promise<void>;
+    // "Speak now", given the moment the microphone is really open. When the
+    // cues offer it, the mic starts first and this plays on its start, so no
+    // first word is spoken into a microphone that isn't on yet.
+    ready?(): void;
     interruptListen?(): void;
     thinking(): void;
     ended(): Promise<void>;
@@ -92,6 +96,8 @@ export interface ConversationDeps {
 
 // Gmail or the AI can take several seconds; silence that long sounds broken.
 const STILL_WORKING_MS = 5000;
+// The latest the "speak now" cue comes if iOS never reports the mic open.
+export const READY_CUE_BACKSTOP_MS = 1500;
 // Between emails in non-stop reading: room to tap before the next one.
 const BETWEEN_EMAILS_MS = 1500;
 
@@ -617,8 +623,15 @@ export class Conversation {
         }
 
         this.setPhase('listening', { heard: '', listenMode: nextMode });
+        // Old order: chime, then start the mic. Starting the mic (audio mode
+        // switch, engine, recognizer) takes a few hundred ms to over a second
+        // on Bluetooth, and words said in that gap were lost. New order: start
+        // the mic, and give the cue when the recognizer says it is live.
+        const cueOnReady = !fromBargeIn && !!this.deps.cues.ready;
         if (fromBargeIn) {
           // Mic is already live and carrying the user's first words: skip chime!
+        } else if (cueOnReady) {
+          // Given in onReady below.
         } else if (fromTapCutOff && this.deps.cues.interruptListen) {
           // User tapped to cut Tyto off: haptic-only with zero chime delay.
           this.deps.cues.interruptListen();
@@ -632,7 +645,18 @@ export class Conversation {
         const listenStartedAt = Date.now();
         this.dictating = nextMode === 'dictation';
 
+        let cued = !cueOnReady;
+        const cueNow = () => {
+          if (cued || !this.alive(epoch) || listenId !== this.listenSeq) return;
+          cued = true;
+          if (fromTapCutOff && this.deps.cues.interruptListen) this.deps.cues.interruptListen();
+          else this.deps.cues.ready?.();
+        };
+        // If iOS never reports the mic, still give the cue: a silent wait
+        // with no signal is worse, and the listen itself always settles.
+        const cueBackstop = cueOnReady ? setTimeout(cueNow, READY_CUE_BACKSTOP_MS) : null;
         const onReady = () => {
+          cueNow();
           if (this.alive(epoch) && listenId === this.listenSeq && this.state.get().phase === 'listening') {
             this.state.set((s) => ({ ...s, micReady: true }));
           }
@@ -647,6 +671,7 @@ export class Conversation {
           ? this.deps.listener.promoteBargeInToListen(nextMode, this.deps.brain.hints(), onReady, listenOpts)
           : null;
         const result = await (promoted ?? this.deps.listener.listen(nextMode, this.deps.brain.hints(), onReady, listenOpts));
+        if (cueBackstop) clearTimeout(cueBackstop);
         if (!this.alive(epoch) || listenId !== this.listenSeq) return;
         this.dictating = false;
         this.cutOff = false;

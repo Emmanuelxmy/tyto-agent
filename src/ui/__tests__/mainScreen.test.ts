@@ -14,7 +14,7 @@ jest.mock('../../voice/voiceover', () => ({
 }));
 jest.mock('../../voice/speaker', () => {
   const { createStore } = jest.requireActual('../../lib/store');
-  return { spokenLineStore: createStore(''), wordBeatStore: createStore(0) };
+  return { spokenLineStore: createStore(''), wordBeatStore: createStore(0), speaker: { speak: async () => 'done', cancel: () => {} } };
 });
 jest.mock('../../voice/listener', () => {
   const { createStore } = jest.requireActual('../../lib/store');
@@ -75,6 +75,30 @@ describe('MainScreen without graphics', () => {
     expect(main.props.accessibilityActions).toEqual(expect.arrayContaining([{ name: 'home', label: 'Home, keeps your draft' }]));
     await act(async () => { main.props.onAccessibilityAction({ nativeEvent: { actionName: 'home' } }); });
     expect(session.calls).toContain('goHome');
+  });
+
+  it('"Choose voice" in the actions opens the voice list with listening paused, and Done comes back', async () => {
+    let r!: ReactTestRenderer;
+    act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
+    const main = r.root.find((n) => n.props.accessibilityLabel === 'Tyto. Tap to talk' && !!n.props.onAccessibilityAction);
+    expect(main.props.accessibilityActions).toEqual(expect.arrayContaining([{ name: 'voice', label: 'Choose voice' }]));
+    await act(async () => { main.props.onAccessibilityAction({ nativeEvent: { actionName: 'voice' } }); });
+    expect(session.calls).toContain('pause:quiet');
+    const done = r.root.find((n) => n.props.accessibilityLabel === 'Done' && !!n.props.onPress);
+    expect(done.props.accessibilityRole).toBe('button');
+    await act(async () => { done.props.onPress(); });
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Home']);
+  });
+
+  it('the VoiceOver escape gesture stops Tyto mid-conversation, and does nothing at rest', () => {
+    let r!: ReactTestRenderer;
+    act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
+    const root = () => r.root.findAll((n) => !!n.props.onAccessibilityEscape)[0];
+    act(() => { root().props.onAccessibilityEscape(); });
+    expect(session.calls).not.toContain('togglePause');
+    setTask({ kind: 'none', unresolvedSend: false }, { phase: 'speaking' });
+    act(() => { root().props.onAccessibilityEscape(); });
+    expect(session.calls).toContain('togglePause');
   });
 
   it('renders the words, single full-screen control, and persistent independent Home button', () => {

@@ -426,11 +426,14 @@ describe('full Gmail workflow under both modify-only and old dual grants', () =>
     expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('/threads/thr-fri-1/modify') && c.body?.addLabelIds?.includes('INBOX'))).toBe(true);
 
     // 3. Trash + undo (never permanent DELETE)
-    const trashTurn = await assistant.handle('delete');
-    expect(trashTurn.say).toBe('In the trash.');
+    const askTurn = await assistant.handle('delete');
+    expect(askTurn.say).toBe("Move Nora Vale's email, Friday meeting, to the trash?");
+    expect(calls.some((c) => c.path.includes('/trash'))).toBe(false);
+    const trashTurn = await assistant.handle('yes');
+    expect(trashTurn.say).toBe('Moved to the trash. Say undo to bring it back.');
     expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('/threads/thr-fri-1/trash'))).toBe(true);
     const untrashTurn = await assistant.handle('undo');
-    expect(untrashTurn.say).toBe("It's back in your inbox.");
+    expect(untrashTurn.say).toBe("Nora Vale's email is out of the trash and back in your inbox.");
     expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('/threads/thr-fri-1/untrash'))).toBe(true);
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
 

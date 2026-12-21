@@ -81,6 +81,22 @@ async function chime(name: keyof typeof SOURCES): Promise<void> {
   tooLate = true;
 }
 
+// The "speak now" chime, played once the recognizer reports the microphone
+// live. It must not touch the audio mode: switching to playback here would
+// turn the open microphone off. expo-audio's play() only activates the session
+// the recognizer already set up (playAndRecord, loudspeaker), so this is safe.
+// Never awaited: nothing waits on the sound, and the mic is already hearing.
+function chimeInPlace(name: keyof typeof SOURCES): void {
+  if (!cueSettingsStore.get().sound) return;
+  const p = player(name);
+  if (!p) return;
+  settleWithin((async () => {
+    await p.seekTo(0);
+    p.volume = 0.9;
+    p.play();
+  })(), 1000).catch(() => {});
+}
+
 function hapticImpact(style: Haptics.ImpactFeedbackStyle): void {
   if (!cueSettingsStore.get().haptics) return;
   Haptics.impactAsync(style).catch(() => {});
@@ -95,6 +111,11 @@ export const cues = {
   async listening(): Promise<void> {
     hapticImpact(Haptics.ImpactFeedbackStyle.Light);
     await chime('listen');
+  },
+  // The microphone is live: say so now. Speech from this moment on is kept.
+  ready(): void {
+    hapticImpact(Haptics.ImpactFeedbackStyle.Light);
+    chimeInPlace('listen');
   },
   // Used when the user just interrupted playback by tapping: haptic-only with
   // zero chime delay so the microphone opens immediately and first words are kept.

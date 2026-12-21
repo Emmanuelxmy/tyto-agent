@@ -80,6 +80,12 @@ export class EchoTracker {
     return this.speaking;
   }
 
+  // How long ago Tyto last stopped talking (Infinity if never, 0 while talking).
+  msSinceSpeechEnd(now = Date.now()): number {
+    if (this.speaking) return 0;
+    return this.lastEndedAt ? Math.max(0, now - this.lastEndedAt) : Infinity;
+  }
+
   private referenceTokens(now: number): { tokens: string[]; msSinceEnd: number } | null {
     if (this.speaking && this.activeTokens.length) {
       return { tokens: this.activeTokens, msSinceEnd: 0 };

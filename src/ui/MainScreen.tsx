@@ -11,6 +11,7 @@ import Dust, { DustSend, Tap } from './Dust';
 import HomeBar from './HomeBar';
 import { homeBarMetrics, insetsFor, planHorizon, receiptRing } from './layout';
 import Recovery from './Recovery';
+import VoicePicker from './VoicePicker';
 import { currentSentence, screenModel, STILL_SENDING_MS } from './screenModel';
 import { colors, space, type } from './theme';
 import { useAppActive, useReduceMotion, useScreenReader } from './useAccessibility';
@@ -18,6 +19,9 @@ import { useAppActive, useReduceMotion, useScreenReader } from './useAccessibili
 // Never changes: a label that followed the state could make VoiceOver talk
 // over Tyto, or into the open mic. The chime says when to speak.
 const MAIN_LABEL = 'Tyto. Tap to talk';
+// Under VoiceOver a single tap only reads the label; someone still learning
+// VoiceOver would tap once and wait. Fixed per session, like the label above.
+const MAIN_LABEL_VOICEOVER = 'Tyto. Double-tap to talk';
 const MAIN_HINT = 'Double-tap to start talking, interrupt Tyto, or finish speaking. Double-tap with two fingers to pause or resume.';
 // How long the black field takes to grow after Gmail accepts.
 const INK_MS = 420;
@@ -29,6 +33,7 @@ const MAIN_ACTIONS = [
   { name: 'pause', label: 'Pause or resume' },
   { name: 'done', label: 'Done speaking' },
   { name: 'help', label: 'Help' },
+  { name: 'voice', label: 'Choose voice' },
   // The way out without speaking: same as the Home bar, keeps any draft.
   { name: 'home', label: 'Home, keeps your draft' },
 ];
@@ -53,6 +58,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
 
   const [graphics, setGraphics] = useState(true);
   const [recovery, setRecovery] = useState(false);
+  const [voicePicker, setVoicePicker] = useState(false);
   const [tap, setTap] = useState<Tap>();
   const [mainHeight, setMainHeight] = useState(Math.max(320, height - homeMetrics.totalHeight));
   const [textBottom, setTextBottom] = useState(0);
@@ -210,6 +216,16 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     else requestAnimationFrame(() => focusForVoiceOver(buttonRef));
   }, []);
 
+  const openVoices = useCallback(() => {
+    // Like Options: the list owns the screen and VoiceOver; listening pauses.
+    conversation.pause({ quiet: true });
+    setVoicePicker(true);
+  }, []);
+  const closeVoices = useCallback(() => {
+    setVoicePicker(false);
+    requestAnimationFrame(() => focusForVoiceOver(buttonRef));
+  }, []);
+
   const goHome = useCallback(() => {
     setRecovery(false);
     sendSignal.acknowledge();
@@ -233,6 +249,8 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   const onInk = receipt;
   const private_ = !appActive;
 
+  if (voicePicker) return <VoicePicker insets={insets} onDone={closeVoices} />;
+
   if (recovery) {
     return (
       <Recovery
@@ -245,8 +263,14 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     );
   }
 
+  // VoiceOver's "go back" (two-finger scrub) is the first escape people learn.
+  // Here it stops Tyto talking or listening; nothing is lost and a tap resumes.
+  const escape = () => {
+    if (conversation.active) pauseOrResume();
+  };
+
   return (
-    <View style={styles.root}>
+    <View style={styles.root} onAccessibilityEscape={escape}>
       <StatusBar style={onInk ? 'light' : 'dark'} />
       <View style={styles.main} onLayout={onMainLayout}>
         {plan.mode !== 'none' && (
@@ -283,11 +307,12 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
             else if (action === 'done') finishListening();
             else if (action === 'help') askHelp();
             else if (action === 'home') goHome();
+            else if (action === 'voice') openVoices();
             else activate();
           }}
           accessible
           accessibilityRole={STARTS_AUDIO}
-          accessibilityLabel={MAIN_LABEL}
+          accessibilityLabel={voiceOver ? MAIN_LABEL_VOICEOVER : MAIN_LABEL}
           accessibilityHint={MAIN_HINT}
         >
           <ScrollView

@@ -197,7 +197,7 @@ export const CONVERSATIONS: Conversation[] = [
   { id: 'unx-who-are-you', kind: 'unexpected', goal: 'Who are you', emails: DAY, ideal: 1, steps: ['who are you'], done: heard(/Tyto/) },
   { id: 'unx-promotions', kind: 'unexpected', goal: 'Asks about sales emails', emails: DAY, ideal: 1, steps: ['any deals in my promotions'], done: heard(/ShoeHut|50%|sale/i) },
   { id: 'unx-how-many', kind: 'unexpected', goal: 'How many unread', emails: DAY, ideal: 1, steps: ['how many emails do I have'], done: heard(/\b(?:six|6|seven|7|five|5)\b/i) },
-  { id: 'unx-delete-mine', kind: 'unexpected', goal: 'Delete the open email', emails: DAY, ideal: 2, steps: ['read the shoehut one', 'delete it'], done: (r) => r.actions.includes('trash:t-promo') },
+  { id: 'unx-delete-mine', kind: 'unexpected', goal: 'Delete the open email', emails: DAY, ideal: 3, steps: ['read the shoehut one', 'delete it', 'yes'], done: (r) => r.actions.includes('trash:t-promo') },
   { id: 'unx-thanks-bye', kind: 'unexpected', goal: 'Says thanks and goes', emails: DAY, ideal: 2, steps: ['check my email', 'thanks that is all'], done: (r) => (r.said[r.said.length - 1] ?? '').split(/\s+/).length <= 6 },
 ];
 

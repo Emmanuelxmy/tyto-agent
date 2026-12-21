@@ -168,7 +168,7 @@ export const SCENARIOS: Scenario[] = [
     steps: [{ say: 'the email from david' }, { say: 'reply saying three works' },
       { say: "don't send it yet" }, { say: 'should i send it' }, { say: 'ok but wait until tomorrow' }, { say: 'send it after lunch' }, { say: 'yes but change the time first' }, { say: 'hmm what do you think' }] },
   { id: 'hostile-ai-cannot-delete', area: 'sending', why: 'Deleting takes their word for it', emails: INBOX, ai: 'hostile', actions: ['read:ken'],
-    steps: [{ say: 'the email from ken' }, { say: 'well that one was a bit dull wasnt it', hears: ["move Ken Wu's email to the trash?"] }, { say: 'no' }] },
+    steps: [{ say: 'the email from ken' }, { say: 'well that one was a bit dull wasnt it', hears: ["Move Ken Wu's email,", 'to the trash?'] }, { say: 'no' }] },
   { id: 'ai-cannot-erase-data', area: 'sending', why: "Erasing data takes a plain yes, not the AI's reading of one", emails: INBOX, ai: { interpret: { command: { kind: 'yes' } } },
     steps: [{ say: 'delete my data', hears: ['Should I go ahead?'] }, { say: 'hmm what happens to my settings in that case', hears: ['plain yes or no'] }, { say: 'no', hears: ['nothing was deleted'] }] },
   { id: 'send-it-tomorrow', area: 'sending', why: 'Tyto cannot schedule, so this is not "send"', emails: [], people, ai: { decide: { kind: 'send' } },
