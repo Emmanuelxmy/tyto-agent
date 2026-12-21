@@ -13,7 +13,7 @@ jest.mock('expo-audio', () => ({ setAudioModeAsync: async () => {} }));
 jest.mock('expo-haptics', () => ({ impactAsync: async () => {}, ImpactFeedbackStyle: {} }));
 jest.mock('expo-secure-store', () => ({}));
 
-import { Conversation, type ConversationDeps, READY_CUE_BACKSTOP_MS } from '../../brain/conversation';
+import { Conversation, type ConversationDeps } from '../../brain/conversation';
 import type { Turn } from '../../brain/types';
 import { EchoTracker } from '../echoFilter';
 import { Listener } from '../listener';
@@ -177,15 +177,14 @@ describe('the tone comes when the mic is live', () => {
     expect(events).toContain('say:Sent.');
   });
 
-  it('if iOS never reports the mic, the tone still comes, once', async () => {
+  it('a slow mic (Bluetooth, cold start) gets its tone when it opens and never before', async () => {
     jest.useFakeTimers();
     try {
       const { convo, events, ready } = setup();
       convo.tap();
-      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(4000);
       expect(events).not.toContain('tone');
-      await jest.advanceTimersByTimeAsync(READY_CUE_BACKSTOP_MS);
-      expect(events.filter((e) => e === 'tone')).toHaveLength(1);
+      ready();
       ready();
       expect(events.filter((e) => e === 'tone')).toHaveLength(1);
     } finally {

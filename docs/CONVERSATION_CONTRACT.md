@@ -64,8 +64,8 @@ export interface Turn {
    - **Tap / Interrupt during speech:** stops TTS immediately and skips the listen-chime delay (haptic cue only) so the mic opens immediately.
 4. **Silence, Pauses, and Dictation:**
    - Endpointing combines transcript updates and live mic energy (`volumechange`). Active speech energy prevents premature cut-off during ASR lag.
-   - `command` / `decision` base pause `1600ms`, extending to `3800ms` on dictation-starting phrases (`"reply, ..."`) or trailing hesitations/conjunctions (`"actually"`, `"and"`, `"but"`, `"um"`).
-   - `dictation` pause `4500ms` (`5500ms` after continuation words), transparent native recognizer restart across iOS task resets / 60s limits keeping accumulated text without duplication, explicit hands-free completion (`"done"`, `"that's all"`) only after a pause and never when quoted in draft text, plus accessible **Done** button. Finishing dictation enters review and never authorizes sending.
+   - `command` / `decision` base pause `1800ms` (`1200ms` after a complete short command such as "next"), extending to `4200ms` on dictation-starting phrases (`"reply, ..."`) or `5200ms` on trailing hesitations/conjunctions (`"actually"`, `"and"`, `"but"`, `"um"`).
+   - `dictation` pause `5200ms` (`6500ms` after continuation words), transparent native recognizer restart across iOS task resets / 60s limits keeping accumulated text without duplication, explicit hands-free completion (`"done"`, `"that's all"`) only after a pause and never when quoted in draft text, plus accessible **Done** button. Finishing dictation enters review and never authorizes sending.
    - Outside dictation: at most one brief listening window (`followUp: 'brief'`), then silent pause with one subtle end cue. Never nag on silence. A quiet gap never means yes, cancel, next, or send.
 5. **Send Safeguards:**
    - Explicit send confirmation applies only to the exact reviewed recipient and draft revision (`completedReadback` with verified `'done'` TTS outcome).

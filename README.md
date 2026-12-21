@@ -92,6 +92,7 @@ server/
 
 ```bash
 npm install
+(cd server && npm install)  # the server tests in the app suite need it
 npm run check          # typecheck + unit tests
 ```
 

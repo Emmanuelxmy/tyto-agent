@@ -96,8 +96,6 @@ export interface ConversationDeps {
 
 // Gmail or the AI can take several seconds; silence that long sounds broken.
 const STILL_WORKING_MS = 5000;
-// The latest the "speak now" cue comes if iOS never reports the mic open.
-export const READY_CUE_BACKSTOP_MS = 1500;
 // Between emails in non-stop reading: room to tap before the next one.
 const BETWEEN_EMAILS_MS = 1500;
 
@@ -698,9 +696,9 @@ export class Conversation {
           if (fromTapCutOff && this.deps.cues.interruptListen) this.deps.cues.interruptListen();
           else this.deps.cues.ready?.();
         };
-        // If iOS never reports the mic, still give the cue: a silent wait
-        // with no signal is worse, and the listen itself always settles.
-        const cueBackstop = cueOnReady ? setTimeout(cueNow, READY_CUE_BACKSTOP_MS) : null;
+        // No cue without a live mic, however long iOS takes: "speak now" into a
+        // dead one loses their first words. The listener reports a mic that
+        // never opens as an error, which is retried once and then spoken.
         const onReady = () => {
           cueNow();
           if (this.alive(epoch) && listenId === this.listenSeq && this.state.get().phase === 'listening') {
@@ -721,7 +719,6 @@ export class Conversation {
         const result: ListenResult = this.finishedByTap && !promoted
           ? { kind: 'silence' }
           : await (promoted ?? this.deps.listener.listen(nextMode, this.deps.brain.hints(), onReady, listenOpts));
-        if (cueBackstop) clearTimeout(cueBackstop);
         if (!this.alive(epoch) || listenId !== this.listenSeq) return;
         this.dictating = false;
         this.cutOff = false;
