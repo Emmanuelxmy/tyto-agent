@@ -4,6 +4,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useStore } from '../lib/store';
+import { closeSettings, openSettings, settingsStore } from '../settingsScreen';
 import { conversation, sendSignal } from '../session';
 import { spokenLineStore, wordBeatStore } from '../voice/speaker';
 import { announceForVoiceOver, focusForVoiceOver, letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
@@ -13,6 +14,7 @@ import HomeBar from './HomeBar';
 import { homeBarMetrics, insetsFor, planHorizon, receiptRing } from './layout';
 import { magicTap } from './magicTap';
 import Recovery from './Recovery';
+import Settings from './Settings';
 import VoicePicker from './VoicePicker';
 import { currentSentence, screenModel, STILL_SENDING_MS } from './screenModel';
 import { colors, space, type } from './theme';
@@ -60,6 +62,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   const { width, height } = useWindowDimensions();
   const insets = insetsFor(width, height);
   const homeMetrics = homeBarMetrics(width, height);
+  const settings = useStore(settingsStore);
 
   const [graphics, setGraphics] = useState(true);
   const [recovery, setRecovery] = useState(false);
@@ -72,7 +75,12 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   const [optionsShown, setOptionsShown] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [inkedId, setInkedId] = useState<number | null>(null);
+  const [settingsHeight, setSettingsHeight] = useState(64);
   const buttonRef = useRef<View>(null);
+  const settingsRef = useRef<View>(null);
+  // Who opened Settings, to put VoiceOver back where it came from.
+  const settingsBy = useRef<'button' | 'voice' | null>(null);
+  const leftByHome = useRef(false);
   const fingerDown = useRef(false);
   const lastActivation = useRef(0);
   // Bumped by anything the user does, so that something still waiting for
@@ -154,6 +162,8 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
           waiting.current++;
           sendSignal.acknowledge();
           setRecovery(false);
+          leftByHome.current = true;
+          closeSettings();
         }
       } else focusForVoiceOver(buttonRef);
     });
@@ -162,6 +172,8 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
       sub.remove();
       sendSignal.quiet();
       conversation.end();
+      // Signed out or erased: Settings mustn't be waiting for the next account.
+      closeSettings();
     };
   }, [autoStart]);
 
@@ -252,9 +264,39 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     requestAnimationFrame(() => focusForVoiceOver(buttonRef));
   }, []);
 
+  const openFromButton = () => {
+    waiting.current++;
+    // Pausing keeps everything and ends any send review, so nothing said before
+    // can be approved by what happens after leaving Settings.
+    conversation.pause({ quiet: true });
+    sendSignal.quiet();
+    openSettings('button');
+  };
+
+  // One place for every way out: Done, the scrub, Home and "close settings".
+  useEffect(() => {
+    if (settings.open) {
+      settingsBy.current = settings.by;
+      waiting.current++;
+      setRecovery(false);
+      setVoicePicker(false);
+      return;
+    }
+    const by = settingsBy.current;
+    if (!by) return;
+    settingsBy.current = null;
+    const toMain = leftByHome.current || by === 'voice';
+    leftByHome.current = false;
+    // While Tyto is talking or listening, moving focus would talk over it.
+    if (!conversation.active) requestAnimationFrame(() => focusForVoiceOver(toMain ? buttonRef : settingsRef));
+  }, [settings.open, settings.by]);
+
   const goHome = useCallback(() => {
     waiting.current++;
     setRecovery(false);
+    setVoicePicker(false);
+    leftByHome.current = settingsStore.get().open;
+    closeSettings();
     sendSignal.acknowledge();
     conversation.goHome().catch((e) => console.warn('[home]', e));
   }, []);
@@ -276,7 +318,9 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   const onInk = receipt;
   const private_ = !appActive;
 
-  if (voicePicker) return <VoicePicker insets={insets} onDone={closeVoices} />;
+  if (settings.open) return <Settings insets={insets} onHome={goHome} />;
+
+  if (voicePicker) return <VoicePicker insets={insets} onDone={closeVoices} onHome={goHome} />;
 
   if (recovery) {
     return (
@@ -346,7 +390,8 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
         >
           <ScrollView
             style={[styles.upper, { marginBottom: optionsGap }]}
-            contentContainerStyle={{ paddingTop: insets.top + space.edge, paddingHorizontal: space.edge }}
+            // Starts below the Settings button, whatever the text size.
+            contentContainerStyle={{ paddingTop: insets.top + settingsHeight + 12, paddingHorizontal: space.edge }}
             showsVerticalScrollIndicator={false}
             // Only when the words don't fit; otherwise a drag would eat a tap.
             scrollEnabled={textBottom > actionTop - optionsGap}
@@ -384,6 +429,22 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
             </FitOrScroll>
           </View>
         </Pressable>
+        {/* After the main control, so VoiceOver goes: main, Settings, Home. At
+            the top, far from Home and from where a thumb lands to talk. */}
+        {!private_ && (
+          <Pressable
+            ref={settingsRef}
+            onLayout={(e) => setSettingsHeight(Math.round(e.nativeEvent.layout.height))}
+            onPress={openFromButton}
+            pressRetentionOffset={NO_STRETCH}
+            style={({ pressed }) => [styles.settings, { top: insets.top + 4 }, pressed && styles.optionsPressed]}
+            accessibilityRole="button"
+            accessibilityLabel="Settings"
+            accessibilityHint="Voice, speed, account and help. Tyto pauses while it is open."
+          >
+            {({ pressed }) => <Text style={[type.action, pressed ? styles.onInk : styles.ink, styles.center]}>Settings</Text>}
+          </Pressable>
+        )}
         {optionsShown && !private_ && (
           <Pressable
             onLayout={onOptions}
@@ -436,4 +497,18 @@ const styles = StyleSheet.create({
     backgroundColor: colors.paper,
   },
   optionsPressed: { backgroundColor: colors.ink },
+  settings: {
+    position: 'absolute',
+    right: space.edge,
+    minHeight: 64,
+    minWidth: 128,
+    justifyContent: 'center',
+    paddingVertical: 12,
+    // Narrow enough that "Settings" stays one word at the largest text size.
+    paddingHorizontal: 20,
+    borderWidth: 2,
+    borderColor: colors.rule,
+    borderRadius: 32,
+    backgroundColor: colors.paper,
+  },
 });
