@@ -47,6 +47,8 @@ export interface SavedDraft {
   replyNote: string;
   duplicateRisk: boolean;
   attempt: SendIdentifiers | null;
+  // Drafts set aside behind this one, oldest first.
+  others?: SavedDraft[];
 }
 
 export type ComposeOutcome =
@@ -309,6 +311,9 @@ export class Composer {
   private nudged = false;
   private nudge = '';
 
+  // Called when new words are waiting on the AI, so they can be stored first.
+  onHeld?: () => void;
+
   get active(): boolean {
     return this.step !== null;
   }
@@ -523,9 +528,15 @@ export class Composer {
 
   // Null when there is nothing worth keeping yet.
   save(): SavedDraft | null {
-    // With nothing open, the draft set aside last is the one worth keeping.
-    const w = this.step ? this.snapshot() : this.parked[this.parked.length - 1];
-    if (!w?.step || !w.draft.to) return null;
+    // The open one, or with nothing to keep there, the one set aside last. The
+    // rest go with it: starting another email must not cost anyone the first.
+    const all = [...this.parked, this.snapshot()].flatMap((w) => this.saved(w) ?? []);
+    const main = all.pop();
+    return main ? { ...main, ...(all.length ? { others: all } : {}) } : null;
+  }
+
+  private saved(w: Work): SavedDraft | null {
+    if (!w.step || !w.draft.to) return null;
     const step = w.step === 'message' || w.step === 'body' ? w.step : 'confirm';
     if (step === 'confirm' && !w.draft.body) return null;
     return {
@@ -540,6 +551,14 @@ export class Composer {
   }
 
   load(saved: SavedDraft): void {
+    for (const other of saved.others ?? []) {
+      this.loadOne(other);
+      this.parked.push(this.snapshot());
+    }
+    this.loadOne(saved);
+  }
+
+  private loadOne(saved: SavedDraft): void {
     this.restore(saved.draft, { ambiguous: saved.duplicateRisk, identifiers: saved.attempt });
     this.step = saved.step;
     this.originalDictation = saved.original;
@@ -1035,6 +1054,7 @@ export class Composer {
     // Hold raw dictation while AI polishes so pressing Home mid-request
     // preserves every dictated word locally.
     this.held = dictation.trim();
+    this.onHeld?.();
     const startVersion = this.draftVersion;
     const { draft: drafted, notice } = await this.polish(dictation);
     if (this.moved(startVersion, expectedTurnSeq)) {
@@ -1114,11 +1134,14 @@ export class Composer {
   }
 
   private async replaceBody(text: string, expectedTurnSeq: number): Promise<Turn> {
+    this.held = text.trim();
+    this.onHeld?.();
     const startVersion = this.draftVersion;
     const { draft: polished, notice } = await this.polish(text);
     if (this.step !== 'body' || this.moved(startVersion, expectedTurnSeq)) {
       return { say: "Something changed while I was working on that, so I left it." };
     }
+    this.held = '';
     this.keepVersion();
     this.said = [text];
     this.originalDictation = text.trim();

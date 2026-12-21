@@ -2,8 +2,8 @@ import { KEYS, deleteKey, readKey, writeKey } from '../lib/secure';
 import type { SavedDraft } from './compose';
 
 // The unfinished email, kept in the phone's keychain so iOS closing Tyto in the
-// background doesn't lose what someone dictated. One draft, tied to the account
-// it was written in, removed once it is sent, cancelled, signed out or erased.
+// background doesn't lose what someone dictated. Tied to the account it was
+// written in, removed once sent, cancelled, signed out or erased.
 // A restored draft always has to be read back again before it can be sent.
 export interface DraftStore {
   get(accountId: string): Promise<SavedDraft | null>;
@@ -18,12 +18,23 @@ export function parseSavedDraft(raw: string | null, accountId: string): SavedDra
   if (!raw) return null;
   try {
     const data = JSON.parse(raw);
-    const d = data?.saved?.draft;
-    if (data?.accountId !== accountId || !d) return null;
+    if (data?.accountId !== accountId) return null;
+    const main = parseOne(data.saved);
+    const others = Array.isArray(data.saved?.others) ? data.saved.others.flatMap((o: unknown) => parseOne(o) ?? []) : [];
+    return main && { ...main, ...(others.length ? { others } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+function parseOne(saved: any): SavedDraft | null {
+  try {
+    const d = saved?.draft;
+    if (!d) return null;
     if (![d.to, d.toName, d.subject, d.body].every(isStr) || !d.to) return null;
     const r = d.reply;
     if (r && ![r.threadId, r.messageId, r.references, r.originalSubject].every(isStr)) return null;
-    const { step, original, held, duplicateRisk, replyNote, attempt } = data.saved;
+    const { step, original, held, duplicateRisk, replyNote, attempt } = saved;
     return {
       step: step === 'message' || step === 'body' ? step : 'confirm',
       draft: { to: d.to, toName: d.toName, subject: d.subject, body: d.body, reply: r ? { ...r } : null },
