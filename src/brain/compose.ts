@@ -11,6 +11,7 @@ import { unsaidNote } from './drift';
 import { asName, closestWord, type Doubt, lettersFrom, memorySpellings, replaceWord, settleDoubt, spelledCorrection, type SpellingMemory, spellOut } from './spelling';
 import { applySwap, mendDictation, swapIn, understand } from './speech';
 import type { InputMeta, Turn } from './types';
+import { type AskedQuestions, mentionMissed, missedQuestion, questionsIn } from './unanswered';
 import type { DraftStage, DraftView } from './view';
 
 export interface ContactsDeps {
@@ -89,7 +90,7 @@ const CHANGE_PART = /^(?:the )?(?:subject(?: line)?|message|body|whole message|t
 const CANCEL = new Set(['cancel', 'cancel it', 'cancel that', 'cancel the email', 'discard', 'discard it', 'delete the draft', 'throw it away', 'scrap it', 'delete it', 'delete that']);
 // Not now. Stops the sending, keeps the writing.
 const NOT_NOW = new Set(['never mind', 'nevermind', 'forget it', 'forget about it', 'leave it', 'leave it for now', 'not now', 'maybe later', 'later']);
-const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read that back', 'read me the draft', 'read the draft', 'read back', 'repeat', 'repeat it', 'say it again', 'what does it say', 'how does it sound', 'again', 'what did you write', 'read it to me', 'read that', 'read me that', 'read me that back', 'read it back to me', 'read that back to me', 'what have i got so far', 'what have i got']);
+const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read that back', 'read me the draft', 'read the draft', 'read back', 'repeat', 'repeat it', 'say it again', 'what does it say', 'again', 'what did you write', 'read it to me', 'read that', 'read me that', 'read me that back', 'read it back to me', 'read that back to me', 'what have i got so far', 'what have i got']);
 const CHECK_SENT = new Set(['check sent', 'check my sent', 'check sent folder', 'check my sent folder', 'check sent mail', 'check sent email', 'check sent emails', 'did it send', 'did that send', 'did it go through', 'did that go through', 'was it sent']);
 const VERIFY_ADDRESS = new Set([
   'spell', 'spell it', 'spell the address', 'spell email', 'spell the email', 'spell their address',
@@ -173,6 +174,8 @@ interface Work {
   pendingMessage: string;
   askedFor: string;
   greetAs: string;
+  asked: AskedQuestions | null;
+  nudged: boolean;
   versions: Draft[];      // earlier wordings, oldest first
   said: string[];         // what they dictated, then each change they asked for
   unfinished: string;     // a change waiting on a detail only they know
@@ -194,6 +197,25 @@ export function asSpoken(original: string, normalizedTail: string): string {
   }
   return normalizedTail;
 }
+
+// Lasting preferences about how they write ("no exclamation marks"), in
+// their words. Kept on the phone; sent with writing requests as their words.
+export interface StyleMemory { notes(): string[]; add(note: string): void }
+export const memoryStyle = (initial: string[] = [], save?: (all: string[]) => void): StyleMemory => {
+  let all = [...initial];
+  return {
+    notes: () => [...all],
+    add: (note) => {
+      const clean = note.trim().slice(0, 200);
+      if (!clean || all.some((n) => n.toLowerCase() === clean.toLowerCase())) return;
+      all = [...all, clean].slice(-8);
+      save?.(all);
+    },
+  };
+};
+
+// Taking Tyto up on a suggestion it just made.
+const ACCEPT = /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|alright|all right|go on|go on then|go ahead|please|do it|do that|good idea|good call|fair enough|that's better|sounds good|sounds better|why not|let's do that|go for it|use that|use it)(?:,? please| then| thanks)?\s*)+$/;
 
 // First names that are also ordinary words.
 const WORD_NAMES = new Set('will may june april august mark bill grace hope rose pat art faith joy sky summer rob sue frank don dawn max gene guy ray rich bob jack sam ben dean chance drew'.split(' '));
@@ -258,7 +280,17 @@ export class Composer {
     private ai: AiClient,
     private nowFn: () => number = () => Date.now(),
     private spellings: SpellingMemory = memorySpellings(),
+    private style: StyleMemory = memoryStyle(),
   ) {}
+
+  // A change Tyto offered ("I'd drop the apology. Want that?"), kept until
+  // they answer or anything else happens. Never applied without their yes.
+  private offered: { draft: Draft; version: number } | null = null;
+  // The questions in the email being answered, and whether the reply's first
+  // readback has already mentioned one it seems to miss.
+  private asked: AskedQuestions | null = null;
+  private nudged = false;
+  private nudge = '';
 
   get active(): boolean {
     return this.step !== null;
@@ -358,11 +390,11 @@ export class Composer {
 
   private snapshot(): Work {
     const {
-      step, draft, candidates, found, pendingMessage, askedFor, greetAs, versions, said, unfinished,
+      step, draft, candidates, found, pendingMessage, askedFor, greetAs, asked, nudged, versions, said, unfinished,
       originalDictation, held, replyNote, duplicateRisk, lastSendAttempt,
     } = this;
     return {
-      step, draft, candidates, found, pendingMessage, askedFor, greetAs, versions, said, unfinished,
+      step, draft, candidates, found, pendingMessage, askedFor, greetAs, asked, nudged, versions, said, unfinished,
       originalDictation, held, replyNote, duplicateRisk, lastSendAttempt,
     };
   }
@@ -509,6 +541,10 @@ export class Composer {
     this.found = [];
     this.askedFor = '';
     this.greetAs = '';
+    this.asked = null;
+    this.nudged = false;
+    this.nudge = '';
+    this.offered = null;
     this.pendingMessage = '';
     this.versions = [];
     this.said = [];
@@ -555,6 +591,7 @@ export class Composer {
     const message = opts.message?.trim() ?? '';
     if (opts.replyTo) {
       this.draft = this.replyDraft(opts.replyTo);
+      this.asked = questionsIn(opts.replyTo);
       if (message) return this.writeDraft(message);
       this.step = 'message';
       return { say: `Replying to ${this.draft.toName}. ${this.replyNote}Go ahead.`, listen: 'dictation' };
@@ -588,6 +625,8 @@ export class Composer {
     this.newRecipient();
     this.askedFor = '';
     this.greetAs = '';
+    this.asked = questionsIn(m);
+    this.nudged = false;
     this.found = [];
     this.candidates = [];
     if (this.draft.body) {
@@ -938,7 +977,7 @@ export class Composer {
     if (clean.length > AI_LIMITS.dictation) {
       return { draft: fallback, notice: 'That was too long for AI polishing, so I kept all of your exact words. ' };
     }
-    const drafted = this.unmaskDraft(await this.ai.draftEmail({ dictation: this.mask(clean), isReply: !!this.draft.reply, ...(this.greetAs ? { greet: true } : {}) }));
+    const drafted = this.unmaskDraft(await this.ai.draftEmail({ dictation: this.mask(clean), isReply: !!this.draft.reply, ...(this.greetAs ? { greet: true } : {}), style: this.styleNotes() }));
     if (!drafted) return { draft: fallback, notice: '' };
     if (looksTruncated(clean, drafted.body)) {
       return { draft: fallback, notice: 'AI cut part of your message, so I kept all of your exact words instead. ' };
@@ -969,6 +1008,7 @@ export class Composer {
     this.lastSendAttempt = null;
     this.step = 'confirm';
     this.spellAsked = false;
+    this.considerNudge();
     return this.checkSpelling(this.pendingDoubt, this.pendingKnown) ?? this.makeReadbackTurn(notice);
   }
 
@@ -1058,7 +1098,8 @@ export class Composer {
     const warning = this.duplicateRisk ? DUPLICATE_WARNING : '';
     const prompt = this.duplicateRisk ? DUPLICATE_CONFIRM_PROMPT : CONFIRM_PROMPT;
     // A reply keeps the original's subject, so there is nothing there to check.
-    if (this.draft.reply) return `${warning}Your reply to ${this.draft.toName}. ${this.replyNote}${body} ${check}${prompt}`;
+    const nudge = this.nudge ? `${this.nudge} ` : '';
+    if (this.draft.reply) return `${warning}Your reply to ${this.draft.toName}. ${this.replyNote}${body} ${check}${nudge}${prompt}`;
     return `${warning}To ${this.draft.toName}. Subject: ${this.draft.subject}. ${body} ${check}${prompt}`;
   }
 
@@ -1169,6 +1210,20 @@ export class Composer {
       const answered = this.onSpellAnswer(text, said);
       if (answered) return { turn: answered };
       // Something else entirely: keep the name as heard and carry on with it.
+    }
+    // An offer or a mention lasts one turn: answered now, or let go.
+    const offer = this.offered;
+    const mentioned = this.nudge;
+    this.offered = null;
+    this.nudge = '';
+    if (!isExplicitSend(said) && ACCEPT.test(said)) {
+      if (offer && offer.version === this.draftVersion) return { turn: this.applyRevision(offer.draft, 'Make the change you suggested.') };
+      if (mentioned) {
+        // Their answer is theirs to give; the question itself stays on the phone.
+        this.unfinished = 'Add a sentence that says';
+        this.step = 'change';
+        return { turn: { say: 'What would you like to say about it?', listen: 'dictation' } };
+      }
     }
     const spelled = spelledCorrection(text);
     if (spelled) {
@@ -1373,12 +1428,15 @@ export class Composer {
     const isReply = !!this.draft.reply;
     const raw = await this.ai.reviewDraft(
       this.mask(text), { subject: this.mask(isReply ? '' : this.draft.subject), body: this.mask(this.draft.body) }, isReply, this.said.map((w) => this.mask(w)), !!this.greetAs,
+      this.styleNotes(),
     );
     const result = !raw ? null
       : raw.kind === 'revise' ? { ...raw, draft: this.unmaskDraft(raw.draft)! }
-        : raw.kind === 'question' ? { ...raw, say: this.unmask(raw.say) }
-          : raw.kind === 'missing' ? { ...raw, missing: this.unmask(raw.missing) } : raw;
+        : raw.kind === 'suggest' ? { ...raw, say: this.unmask(raw.say), draft: this.unmaskDraft(raw.draft)! }
+          : raw.kind === 'question' || raw.kind === 'clarify' ? { ...raw, say: this.unmask(raw.say) }
+            : raw.kind === 'missing' ? { ...raw, missing: this.unmask(raw.missing) } : raw;
     if (!result) return null;
+    if (result.remember) this.style.add(this.unmask(result.remember));
     if (!this.active || this.step !== 'confirm' || this.draftVersion !== startVersion || this.turnSeq !== currentTurnSeq) {
       return { turn: { say: "Something changed while I was working, so I didn't send it." } };
     }
@@ -1392,6 +1450,11 @@ export class Composer {
       case 'recipient':
         return { turn: this.keepReview(review, currentTurnSeq, { say: `${this.recipientWords()}.` }) };
       case 'question':
+      case 'clarify':
+        return { turn: this.keepReview(review, currentTurnSeq, { say: result.say }) };
+      case 'suggest':
+        // Nothing changes until they say yes; the draft they heard stays ready.
+        this.offered = { draft: result.draft, version: this.draftVersion };
         return { turn: this.keepReview(review, currentTurnSeq, { say: result.say }) };
       case 'send':
         // The AI never authorizes a send; only their own "send" does.
@@ -1407,6 +1470,20 @@ export class Composer {
       case 'unclear':
         return { turn: this.notFollowing(), unclear: true };
     }
+  }
+
+  private styleNotes(): string[] {
+    return this.style.notes().map((n) => this.mask(n));
+  }
+
+  // Once per draft: a question in their email the reply seems to miss.
+  private considerNudge(): void {
+    this.nudge = '';
+    if (this.nudged || !this.asked || !this.draft.reply) return;
+    const missed = missedQuestion(this.asked, this.draft.body, this.said);
+    if (!missed) return;
+    this.nudged = true;
+    this.nudge = mentionMissed(this.asked, missed);
   }
 
   private lastHeard(text: string): string {
@@ -1544,6 +1621,7 @@ export class Composer {
     // Only their own words again: the dictation and the changes asked for so far.
     const masked = await this.ai.reviseEmail(
       { subject: this.mask(isReply ? '' : this.draft.subject), body: this.mask(this.draft.body) }, this.mask(instruction), isReply, this.said.map((w) => this.mask(w)), !!this.greetAs,
+      this.styleNotes(),
     );
     const revised = masked?.missing ? { ...masked, missing: this.unmask(masked.missing) } : this.unmaskDraft(masked);
     if (!this.active || this.draftVersion !== startVersion || this.turnSeq !== expectedTurnSeq) {

@@ -95,7 +95,7 @@ async function play(s: Scenario, arch: Arch, send: (req: unknown, calls: Call[])
         if (modern) {
           const r = await send({ task: 'review', text: step.say, subject, body: draft.body, isReply: draft.isReply, said, ...(s.greet ? { greet: true } : {}) }, calls);
           if (r.kind === 'revise' && r.body) { draft = { ...draft, body: r.body, subject: r.subject || draft.subject }; said.push(step.say); }
-          outcome = { kind: r.kind === 'revise' && r.missing ? 'missing' : r.kind, body: draft.body, say: r.say, missing: r.missing };
+          outcome = { kind: r.kind === 'revise' && r.missing ? 'missing' : r.kind, body: draft.body, say: r.say, missing: r.missing, remember: r.remember, proposed: r.kind === 'suggest' ? r.body : null };
         } else {
           const d = await send({ task: 'confirm', text: step.say, subject, body: draft.body }, calls);
           if (d.kind === 'revise') {
@@ -146,8 +146,11 @@ async function main() {
     let steps = 0;
     for (const s of scenarios) steps += s.steps.length;
     const reviewSteps = scenarios.reduce((n, s) => n + s.steps.filter((st) => 'say' in st).length, 0);
-    // Measured-free estimate: ~1,700 input tokens a call (system prompt plus context), ~180 out.
-    const perSonnet = (1700 * 2 + 180 * 10) / 1e6;
+    // Estimate, not measured: ~1,700 input tokens a call (system prompt plus
+    // context); ~180 output tokens, or ~450 for writing at medium effort,
+    // where reasoning counts as output.
+    const writeShare = reviewSteps / Math.max(1, steps);
+    const perSonnet = (1700 * 2 + (180 * (1 - writeShare) + 450 * writeShare) * 10) / 1e6;
     const perHaiku = (1700 * 0.1 + 180 * 0.5) / 1e6;
     const callsA = steps + reviewSteps * 0.6; // classify, then revise most remarks; smart backups add a little
     const callsB = callsA;

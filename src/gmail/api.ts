@@ -31,6 +31,7 @@ export interface MailSummary extends MessageRef {
 export interface MailMessage extends MailSummary {
   replyTo: Address | null;
   to: Address[];
+  cc?: Address[];
   messageId: string;  // RFC 822 Message-ID, for threading replies
   references: string;
   body: string;       // cleaned plain text (quotes + signature removed)
@@ -158,6 +159,7 @@ function toMessage(msg: any): MailMessage {
     ...toSummary(msg),
     replyTo: parseAddress(header(headers, 'Reply-To')),
     to: parseAddressList(header(headers, 'To')),
+    cc: parseAddressList(header(headers, 'Cc')),
     messageId: header(headers, 'Message-ID') || header(headers, 'Message-Id'),
     references: header(headers, 'References'),
     body: cleanBody(extractBody(msg.payload as GmailPart)),

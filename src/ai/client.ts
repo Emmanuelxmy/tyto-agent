@@ -136,6 +136,8 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
       return { command: { kind: 'wrong', ...(name || text ? { instead: (name ?? text)!.toLowerCase() } : {}) } };
     case 'shorter':
       return { command: { kind: 'shorter' } };
+    case 'included':
+      return { command: { kind: 'included' } };
     case 'when': case 'need': case 'who':
       return { command: { kind: 'ask', aspect: raw.kind } };
     case 'read_in_full': case 'main_point_first':
@@ -214,36 +216,50 @@ function toDraft(raw: Draft | null, isReply: boolean): Draft | null {
 
 // `greet`: the user named the person, so the writer may open with "[name]".
 // The name itself never leaves the phone; the composer fills it in.
-export async function draftEmail(opts: { dictation: string; isReply: boolean; greet?: boolean }): Promise<Draft | null> {
+export async function draftEmail(opts: { dictation: string; isReply: boolean; greet?: boolean; style?: string[] }): Promise<Draft | null> {
   const clean = opts.dictation.trim();
   // Never silently truncate long dictation; let the composer preserve every word locally.
   if (!clean || clean.length > AI_LIMITS.dictation) return null;
   if (writer === 'new') {
-    const raw = await call<Draft>({ task: 'draft', v: 2, dictation: clean, isReply: opts.isReply, ...(opts.greet ? { greet: true } : {}) });
+    const raw = await call<Draft>({ task: 'draft', v: 2, dictation: clean, isReply: opts.isReply, ...(opts.greet ? { greet: true } : {}), ...styleOf(opts.style) });
     if (raw || writer === 'new') return toDraft(raw, opts.isReply);
   }
   return toDraft(await call<Draft>({ task: 'draft', dictation: clean, isReply: opts.isReply }), opts.isReply);
 }
 
-export type Review =
+export type Review = (
   | { kind: 'send' | 'cancel' | 'read_back' | 'start_over' | 'recipient' | 'elsewhere' | 'unclear' }
-  | { kind: 'question'; say: string }
+  | { kind: 'question' | 'clarify'; say: string }
+  | { kind: 'suggest'; say: string; draft: Draft }
   | { kind: 'missing'; missing: string }
-  | { kind: 'revise'; draft: Draft };
+  | { kind: 'revise'; draft: Draft }
+) & { remember?: string };
+
+// Lasting writing preferences they've stated, in their own words.
+const styleOf = (style?: string[]) => {
+  const notes = (style ?? []).map((x) => x.trim().slice(0, 200)).filter(Boolean).slice(-8);
+  return notes.length ? { style: notes } : {};
+};
+const history = (said: string[]) => [...said.slice(0, 1), ...said.slice(1).slice(-15)].map((x) => x.slice(0, 1500));
 
 // Anything said about a draft that has been read back, decided and (for a
 // change) carried out in one call. Null when the server is older or
 // unreachable; the caller then uses decideOnDraft and reviseEmail.
 // Only the user's own words and their own draft are sent.
-export async function reviewDraft(text: string, draft: Draft, isReply: boolean, said: string[] = [], greet?: boolean): Promise<Review | null> {
+export async function reviewDraft(text: string, draft: Draft, isReply: boolean, said: string[] = [], greet?: boolean, style?: string[]): Promise<Review | null> {
   const clean = text.trim();
   if (writer === 'old' || !clean || clean.length > AI_LIMITS.interpretText || draft.body.length > AI_LIMITS.body || draft.subject.length > AI_LIMITS.subject) return null;
-  const raw = await call<{ kind: string; subject: string | null; body: string | null; missing: string | null; say: string | null }>({
-    task: 'review', text: clean, subject: draft.subject, body: draft.body, isReply,
-    said: [...said.slice(0, 1), ...said.slice(1).slice(-7)].map((s) => s.slice(0, 1500)),
-    ...(greet ? { greet: true } : {}),
+  const raw = await call<{ kind: string; subject: string | null; body: string | null; missing: string | null; say: string | null; remember?: string | null }>({
+    task: 'review', text: clean, subject: draft.subject, body: draft.body, isReply, said: history(said),
+    ...(greet ? { greet: true } : {}), ...styleOf(style),
   });
   if (!raw || typeof raw.kind !== 'string') return null;
+  const remember = str(raw.remember, 200);
+  const decided = readReview(raw, draft, isReply);
+  return decided && remember ? { ...decided, remember } : decided;
+}
+
+function readReview(raw: { kind: string; subject: string | null; body: string | null; missing: string | null; say: string | null }, draft: Draft, isReply: boolean): Review | null {
   switch (raw.kind) {
     case 'revise': {
       const missing = str(raw.missing, 80)?.replace(/[.?!\s]+$/, '');
@@ -251,8 +267,14 @@ export async function reviewDraft(text: string, draft: Draft, isReply: boolean, 
       const next = toDraft({ subject: raw.subject ?? (isReply ? '' : draft.subject), body: raw.body ?? '' }, isReply);
       return next ? { kind: 'revise', draft: next } : null;
     }
-    case 'question': {
-      const say = str(raw.say, 300);
+    case 'question': case 'clarify': {
+      const say = str(raw.say, 400);
+      return say ? { kind: raw.kind, say } : { kind: 'unclear' };
+    }
+    case 'suggest': {
+      const say = str(raw.say, 400);
+      const next = toDraft({ subject: raw.subject ?? (isReply ? '' : draft.subject), body: raw.body ?? '' }, isReply);
+      if (say && next) return { kind: 'suggest', say, draft: next };
       return say ? { kind: 'question', say } : { kind: 'unclear' };
     }
     case 'send': case 'cancel': case 'read_back': case 'start_over': case 'recipient': case 'elsewhere': case 'unclear':
@@ -263,7 +285,7 @@ export async function reviewDraft(text: string, draft: Draft, isReply: boolean, 
 }
 
 // `said`: what they dictated and the changes they've asked for, in their words.
-export async function reviseEmail(draft: Draft, instruction: string, isReply: boolean, said: string[] = [], greet?: boolean): Promise<Draft | null> {
+export async function reviseEmail(draft: Draft, instruction: string, isReply: boolean, said: string[] = [], greet?: boolean, style?: string[]): Promise<Draft | null> {
   const cleanInstruction = instruction.trim();
   // Never silently truncate long drafts or instructions.
   if (
@@ -277,8 +299,8 @@ export async function reviseEmail(draft: Draft, instruction: string, isReply: bo
   const raw = await call<Draft>({
     task: 'revise', v: 2, subject: draft.subject, body: draft.body, instruction: cleanInstruction, isReply,
     // Background only, so shortening it loses nothing from the draft.
-    said: [...said.slice(0, 1), ...said.slice(1).slice(-7)].map((s) => s.slice(0, 1500)),
-    ...(greet ? { greet: true } : {}),
+    said: history(said),
+    ...(greet ? { greet: true } : {}), ...styleOf(style),
   });
   const missing = str(raw?.missing, 80)?.replace(/[.?!\s]+$/, '');
   return missing ? { subject: draft.subject, body: draft.body, missing } : toDraft(raw, isReply);

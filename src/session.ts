@@ -8,6 +8,7 @@ import { secureDraftStore } from './brain/draftStore';
 import { securePendingSendStore } from './brain/pendingSend';
 import { SendSignal } from './brain/sendSignal';
 import { memorySpellings, type SpellingMemory } from './brain/spelling';
+import { memoryStyle, type StyleMemory } from './brain/compose';
 import { gmail } from './gmail/api';
 import { cachedContact, findContacts, knownNames, rememberContact, selfNameHints } from './gmail/contacts';
 import { resetOnboarded } from './lib/onboarding';
@@ -51,9 +52,22 @@ const spellings: SpellingMemory = {
   words: () => spellingStore.words(),
 };
 
+// How they've told Tyto they like to write, in their words. Kept in the
+// keychain and erased by "delete my data" (KEYS.writingStyle).
+const saveStyle = (all: string[]) => { void writeKey(KEYS.writingStyle, JSON.stringify(all)); };
+let styleStore: StyleMemory = memoryStyle([], saveStyle);
+readKey(KEYS.writingStyle)
+  .then((v) => {
+    const notes = v ? JSON.parse(v) : [];
+    if (Array.isArray(notes)) styleStore = memoryStyle(notes.filter((n): n is string => typeof n === 'string'), saveStyle);
+  })
+  .catch(() => {});
+const style: StyleMemory = { notes: () => styleStore.notes(), add: (n) => styleStore.add(n) };
+
 function makeAssistant(): Assistant {
   const next = new Assistant({
     spellings,
+    style,
     mail: gmail,
     ai,
     contacts: {
@@ -83,6 +97,7 @@ function makeAssistant(): Assistant {
         await wipeAll();
         readInFull = false;
         spellingStore = memorySpellings({}, saveSpellings);
+        styleStore = memoryStyle([], saveStyle);
         await loadVoiceSettings();
         await resetOnboarded();
         resetSession();

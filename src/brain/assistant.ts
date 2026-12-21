@@ -9,7 +9,7 @@ import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from '.
 import { Command, isPauseRequest, matchCommand, normalize } from './commands';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
-import { asSpoken, Composer, ContactsDeps, ReadyDraft, SavedDraft, SendIdentifiers } from './compose';
+import { asSpoken, Composer, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
 import { differentSenders, isFrom, pick, pickByText } from './references';
 import { bare, eitherOr, isComplaint, isWrong, JUST_ACKNOWLEDGING, lookFor, meantInstead, mentions, pastComplaint, TOO_LONG, understand, WANTS_LESS_TALK } from './speech';
@@ -27,6 +27,7 @@ export interface AssistantDeps {
   mail: Pick<Gmail, 'unread' | 'unreadInTab' | 'unreadAnywhere' | 'search' | 'summaries' | 'message' | 'send' | 'markRead' | 'archive' | 'unarchive' | 'trash' | 'untrash'> & {
     headers?: Gmail['headers'];
     thread?: Gmail['thread'];
+    myAddress?: Gmail['myAddress'];
   };
   ai: AiClient;
   contacts: ContactsDeps;
@@ -50,6 +51,8 @@ export interface AssistantDeps {
   drafts?: DraftStore;
   // Spellings of names they've given, kept between launches.
   spellings?: SpellingMemory;
+  // How they've said they like to write, kept between launches.
+  style?: StyleMemory;
   version?: () => string;
   onSendAccepted?: () => void;
   // Facts about each send attempt, for the screen and the haptics. Raised at
@@ -142,6 +145,7 @@ const ASKED_FOR: Partial<Record<Command['kind'], RegExp>> = {
 // The AI can't see the inbox or do anything, so it must never sound as though it did.
 const CLAIMS = /\b(?:sent|archived|deleted|trashed|moved|forwarded|replied|scheduled|saved|marked|i(?:'ve| have) (?:just )?\w+ed)\b|\byou(?:'ve| have) (?:got )?(?:\d+|an?|one|two|three|no|new|unread)\b|\b(?:your|the) (?:e-?mail|message|inbox) (?:says|is from|has)\b/i;
 
+const THEIR_WORDS = /\b(?:he|she|they|\w+) (?:actually|exactly|really) (?:say|said|write|wrote|ask|asked)\b|\bexact words\b|\bword for word\b/;
 const READ_ORIGINAL = /^(?:read|hear|play)(?: me)? (?:his|her|their|the|that|the original|\S+'s|\S+ \S+'s) (?:original )?(?:e-?mail|message)(?: again| back)?(?: to me)?$/;
 const ASK_AGAIN = /^(?:wait |sorry |hang on |hold on )?(?:what did .+ (?:say|ask|want)(?: for)? again|what was the question(?: again)?|remind me what .+ (?:said|asked|wanted))$/;
 const INSTEAD = /^(?:(?:no|wait|actually|sorry|oh) )*(?:(?:reply|respond|answer)(?: to)?|(send|e-?mail|address)(?: (?:it|this|that))?(?: to)?) (.+?) instead$/;
@@ -291,7 +295,7 @@ export class Assistant {
   private inFull: boolean | null = null;
 
   constructor(private deps: AssistantDeps) {
-    this.composer = new Composer(deps.contacts, deps.ai, () => this.now, deps.spellings ?? memorySpellings());
+    this.composer = new Composer(deps.contacts, deps.ai, () => this.now, deps.spellings ?? memorySpellings(), deps.style ?? memoryStyle());
   }
 
   async loadPendingSend(): Promise<PendingSendRecord | null> {
@@ -1182,8 +1186,10 @@ export class Assistant {
     }
     if (this.replyingTo && this.composer.isReply && stage !== 'recipient' && !this.composer.owns(said)) {
       const cmd = stage === 'dictating' ? matchCommand(text) : this.match(text);
-      const wholeThing = READ_ORIGINAL.test(said);
+      // "What did she actually say?", "her exact words": the email, not the draft.
+      const wholeThing = READ_ORIGINAL.test(said) || (cmd?.kind === 'reread' && THEIR_WORDS.test(said));
       const about = cmd && (cmd.kind === 'meaning' || cmd.kind === 'ask' || (cmd.kind === 'gist' && (!cmd.sender || isFrom(this.replyingTo, cmd.sender))));
+      if (cmd?.kind === 'included') return this.included(this.replyingTo);
       if (wholeThing || ASK_AGAIN.test(said) || (stage === 'review' && about)) return this.aboutOriginal(wholeThing ? { kind: 'reread' } : cmd ?? { kind: 'gist' });
     }
 
@@ -1213,6 +1219,25 @@ export class Assistant {
       return ai.command.kind === 'delete_data' ? turn : { ...turn, say: `${turn.say}${this.draftStillHere()}` };
     }
     if (ai.command.kind === 'sign_out') return this.confirmFirst('sign_out');
+    // "What was the original time?", "what did she actually say?", "who else
+    // was on it?": about the email being answered. Answered, draft kept.
+    const c = ai.command;
+    if (this.replyingTo && this.composer.isReply) {
+      if (c.kind === 'included') return this.included(this.replyingTo);
+      if (c.kind === 'ask' || c.kind === 'meaning' || c.kind === 'open_current' || c.kind === 'reread' || (c.kind === 'gist' && (!c.sender || isFrom(this.replyingTo, c.sender)))) {
+        return this.aboutOriginal(c.kind === 'open_current' ? { kind: 'reread' } : c);
+      }
+      if (c.kind === 'which' || c.kind === 'look') {
+        this.composer.invalidateReview();
+        const n = note(this.replyingTo);
+        return c.kind === 'which' ? this.between(n, c.a, c.b) : this.lookUp(n, c.text);
+      }
+    }
+    if (c.kind === 'previous') {
+      this.composer.park();
+      const name = this.composer.parkedName;
+      return after(`I'll keep your draft to ${name}.`, await this.run(c, null, said));
+    }
     if (!LEAVES_DRAFT.has(ai.command.kind)) return null;
     this.composer.park();
     const name = this.composer.parkedName;
@@ -1253,6 +1278,27 @@ export class Assistant {
     // Other words have been spoken since the draft was: read it again first.
     this.composer.invalidateReview();
     return { say: `${answer} ${dictating ? 'Go ahead.' : ''}`, listen: dictating ? 'dictation' : 'command' };
+  }
+
+  // "Who else was on it?" Names from the To and Cc lines, without the person
+  // themselves. Read from the email on the phone; nothing is guessed.
+  private async included(m: MailMessage): Promise<Turn> {
+    const me = (await this.deps.mail.myAddress?.().catch(() => '') ?? '').toLowerCase();
+    const mine = (a: { email: string }) => !!me && a.email.toLowerCase() === me;
+    const sender = m.from?.email.toLowerCase();
+    const others = (xs: { name: string; email: string }[]) => xs.filter((a) => !mine(a) && a.email.toLowerCase() !== sender);
+    const to = others(m.to);
+    const cc = others(m.cc ?? []);
+    const list = (xs: { name: string; email: string }[]) => {
+      const names = xs.map((a) => spokenName(a));
+      const shown = names.length > 5 ? [...names.slice(0, 4), `${names.length - 4} others`] : names;
+      return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : shown[0];
+    };
+    if (this.composer.active) this.composer.invalidateReview();
+    if (!to.length && !cc.length) return { say: 'Just you.' };
+    const toPart = to.length ? `It went to you and ${list(to)}` : 'It went to you';
+    const ccPart = cc.length ? `, with ${list(cc)} copied` : '';
+    return { say: `${toPart}${ccPart}.` };
   }
 
   private mentionParked(turn: Turn): Turn {
@@ -1327,6 +1373,7 @@ export class Assistant {
       case 'undo': return this.undo();
       case 'repeat': return { say: this.lastSaid || "I haven't said anything yet." };
       case 'help': return this.help();
+      case 'included': return this.replyingTo && this.composer.active ? this.included(this.replyingTo) : this.withFocus((n) => this.included(n.message));
       case 'identity': return { say: "I'm Tyto. I read your Gmail to you and write what you tell me." };
       case 'faster': {
         const speed = await this.deps.voice.faster();

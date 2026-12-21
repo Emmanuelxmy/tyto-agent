@@ -12,6 +12,7 @@ export interface FakeEmail {
   id: string;
   from: string;
   to?: string;
+  cc?: string;
   subject: string;
   body: string;
   minutesAgo: number;
@@ -43,7 +44,8 @@ export function makeMail(emails: FakeEmail[]) {
     date: NOW - e.minutesAgo * 60000,
     unread: e.unread ?? true,
     replyTo: e.replyTo ? parseAddress(e.replyTo) : null,
-    to: [parseAddress(e.to ?? 'Me <me@example.com>') ?? { name: 'Me', email: 'me@example.com' }],
+    to: (e.to ?? 'Me <me@example.com>').split(/,(?=[^,]*<)/).map((a) => parseAddress(a.trim())).filter((a): a is NonNullable<typeof a> => !!a),
+    ...(e.cc ? { cc: e.cc.split(/,(?=[^,]*<)/).map((a) => parseAddress(a.trim())).filter((a): a is NonNullable<typeof a> => !!a) } : {}),
     messageId: e.messageId ?? `<${e.id}@mail.example.com>`,
     references: '',
     body: e.body,

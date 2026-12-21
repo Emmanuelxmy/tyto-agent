@@ -39,7 +39,8 @@ export type Command =
   | { kind: 'undo' }
   | { kind: 'repeat' }
   | { kind: 'help' }
-  | { kind: 'identity' }                   // "who are you"
+  | { kind: 'identity' }
+  | { kind: 'included' }                   // "who else was on it?"                   // "who are you"
   | { kind: 'faster' }
   | { kind: 'slower' }
   | { kind: 'change_voice' }
@@ -267,6 +268,7 @@ const rules: Rule[] = [
   // ── conversation ──
   [/^(?:pause|pause (?:tyto|listening|reading|it|that|for (?:a|one) (?:moment|minute|second|bit))|(?:stop|wait)(?: (?:stop|wait))+|stop|stop listening|stop talking|stop reading|be quiet|quiet|shut up|wait|wait a (?:minute|moment|second|sec)|hold on|hang on|(?:give me )?(?:a|one|just a) (?:minute|moment|second|sec)|give me a bit|let me think(?: about it)?|i need a (?:moment|second|minute)|i'?ll think about it|not yet i'?m thinking|be right back|i'?ll be right back)$/, () => ({ kind: 'pause' })],
   [/^how many (?:new |unread )?(?:e-?mails?|messages?|mails?)(?: (?:do i have|have i got|are there|is there))?(?: left| now| today)?$/, () => ({ kind: 'check_inbox' })],
+  [/^(?:who else (?:was|is|got|gets|has been)?\s*(?:on|in|included|copied|cc'?d|in on)?\s*(?:it|this|that|the (?:email|thread|message))?(?: on it)?(?: as well| too)?|(?:was|is) (?:anyone|anybody|someone) (?:else )?(?:copied|cc'?d|included|on it|on this)|who (?:did|was) (?:it|this|that) (?:go|sent|addressed) to|who(?:'s| is| was) (?:it|this|that) (?:to|addressed to))$/, () => ({ kind: 'included' })],
   [/^(?:who are you|what are you|what is this|what is tyto|what's tyto|who is this|who am i talking to)$/, () => ({ kind: 'identity' })],
   [/^(?:help|help me|what can (?:you do|i say|i ask)|what do i say|what should i say|how does this work|how do i use this|how do i use you|what are my options|options|commands|i'?m lost|i'?m stuck|i'?m confused|i don'?t know|i don'?t know what to say)$/, () => ({ kind: 'help' })],
   [/^(?:repeat|repeat that|repeat it|say (?:that|it) again|again|what did you say|pardon|pardon me|sorry|come again|what|huh|one more time|can you repeat(?: that)?|i didn'?t catch that|say again)$/, () => ({ kind: 'repeat' })],
