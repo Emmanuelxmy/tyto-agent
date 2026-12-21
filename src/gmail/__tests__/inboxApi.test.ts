@@ -58,6 +58,18 @@ describe('what a failed send is known to mean', () => {
   });
 });
 
+describe('single messages only', () => {
+  it('trashes and restores one message, never a whole conversation, and never deletes', async () => {
+    fetchMock.mockResolvedValue(reply(200, { id: 'm1' }));
+    await gmail.trash('m1');
+    await gmail.untrash('m1');
+    expect(fetchMock.mock.calls.map(([url, init]) => `${init.method} ${new URL(url).pathname}`)).toEqual([
+      'POST /gmail/v1/users/me/messages/m1/trash',
+      'POST /gmail/v1/users/me/messages/m1/untrash',
+    ]);
+  });
+});
+
 describe('an unreadable answer', () => {
   it('for one email is a connection problem, not a crash', async () => {
     fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => { throw new Error('cut off'); } });

@@ -52,6 +52,7 @@ export function makeMail(emails: FakeEmail[]) {
     ...(e.attachments?.length ? { attachments: e.attachments } : {}),
   });
   const ref = (e: FakeEmail): MessageRef => ({ id: e.id, threadId: e.threadId ?? `t-${e.id}` });
+  const threadOf = (id: string) => ref(allEmails().find((e) => e.id === id)!).threadId;
   const isUnread = (e: FakeEmail) => (e.unread ?? true) && !actions.includes(`read:${e.id}`);
   // One per conversation, the newest, as Gmail's list is used in the app.
   const perThread = (list: FakeEmail[]) => list.filter((e, i) => !e.threadId || list.findIndex((o) => o.threadId === e.threadId) === i);
@@ -141,8 +142,9 @@ export function makeMail(emails: FakeEmail[]) {
     async markRead(id: string) { actions.push(`read:${id}`); },
     async archive(threadId: string) { actions.push(`archive:${threadId}`); },
     async unarchive(threadId: string) { actions.push(`unarchive:${threadId}`); },
-    async trash(threadId: string) { actions.push(`trash:${threadId}`); },
-    async untrash(threadId: string) { actions.push(`untrash:${threadId}`); },
+    // One message at a time. Recorded by its conversation so tests can name it.
+    async trash(id: string) { actions.push(`trash:${threadOf(id)}`); },
+    async untrash(id: string) { actions.push(`untrash:${threadOf(id)}`); },
   };
   return {
     mail,

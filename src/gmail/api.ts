@@ -286,12 +286,13 @@ export const gmail = {
     await request(`/threads/${threadId}/modify`, { method: 'POST', body: JSON.stringify({ addLabelIds: ['INBOX'] }) });
   },
 
-  async trash(threadId: string): Promise<void> {
-    await request(`/threads/${threadId}/trash`, { method: 'POST' });
+  // The one email they heard named, not the rest of its conversation.
+  async trash(id: string): Promise<void> {
+    await request(`/messages/${id}/trash`, { method: 'POST' });
   },
 
-  async untrash(threadId: string): Promise<void> {
-    await request(`/threads/${threadId}/untrash`, { method: 'POST' });
+  async untrash(id: string): Promise<void> {
+    await request(`/messages/${id}/untrash`, { method: 'POST' });
   },
 
   async myAddress(): Promise<string> {

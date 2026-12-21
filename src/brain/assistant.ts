@@ -2584,7 +2584,7 @@ export class Assistant {
     const moved = this.movedOn();
     try {
       if (kind === 'archive') await this.deps.mail.archive(threadId);
-      else await this.deps.mail.trash(threadId);
+      else await this.deps.mail.trash(id);
     } catch (e) {
       // Both can be repeated or undone safely, so offer that rather than guess.
       const unsure = mayHaveHappened(e);
@@ -2619,7 +2619,7 @@ export class Assistant {
     let say: string;
     try {
       if (action.kind === 'archive') await this.deps.mail.unarchive(action.threadId);
-      else await this.deps.mail.untrash(action.threadId);
+      else await this.deps.mail.untrash(action.id);
       if (this.lastAction === action) this.lastAction = null;
       say = action.kind === 'trash' ? `${capital(action.whose)} is out of the trash and back in your inbox.` : "It's back in your inbox.";
       if (moved()) this.lateNews = `${capital(action.whose)} is back in your inbox.`;
