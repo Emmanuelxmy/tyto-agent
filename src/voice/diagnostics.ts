@@ -23,6 +23,10 @@ export type DiagnosticEventKind =
   | 'audio_interrupted'
   | 'audio_restored'
   | 'voiceover_wait'
+  // One per listening turn: where its time went.
+  | 'listen_timing'
+  // A later step of the same turn (see stage()).
+  | 'turn_stage'
   | 'error';
 
 export interface DiagnosticEvent {
@@ -40,7 +44,24 @@ export interface DiagnosticEvent {
   mode?: string;
   reason?: string;
   restartCount?: number;
+  // listen_timing: milliseconds from the turn's start, levels on the meter's
+  // -2..10 scale, and why it ended.
+  sessionId?: number;
+  trigger?: string;
+  profile?: string;
+  settledBy?: string;
+  readyMs?: number;
+  lastWordMs?: number;
+  lastSoundMs?: number;
+  decisionMs?: number;
+  wordToDecisionMs?: number;
+  stopToResultMs?: number;
+  noiseFloor?: number;
+  peakLevel?: number;
+  unchangedResults?: number;
 }
+
+export type TurnStage = 'brain_start' | 'brain_end' | 'network_start' | 'network_end' | 'speech_requested' | 'speech_started';
 
 const MAX_EVENTS = 250;
 
@@ -63,6 +84,23 @@ class DiagnosticsLog {
       this.events.splice(0, this.events.length - MAX_EVENTS);
     }
     return entry;
+  }
+
+  // `sessionId` is the listen result's, so a stage lines up with its turn.
+  stage(stage: TurnStage, sessionId?: number, turnId?: number): void {
+    this.record({ kind: 'turn_stage', code: stage, sessionId, turnId });
+  }
+
+  // The listen timings and later stages, one short line each, for reading off
+  // a phone.
+  timingReport(limit = 60): string {
+    return this.events
+      .filter((e) => e.kind === 'listen_timing' || e.kind === 'turn_stage')
+      .slice(-limit)
+      .map(({ kind, caseId, ...fields }) => [kind, ...Object.entries(fields)
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => `${k}=${v}`)].join(' '))
+      .join('\n');
   }
 
   recent(limit = 50): DiagnosticEvent[] {
