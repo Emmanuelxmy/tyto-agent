@@ -182,6 +182,11 @@ const SIDE_QUESTIONS = new Set<Command['kind']>(['repeat', 'faster', 'slower', '
 const LEAVES_DRAFT = new Set<Command['kind']>(['check_inbox', 'list_inbox', 'find', 'gist', 'open_latest', 'next', 'other', 'check_tabs', 'compose']);
 const NUMBERS = ['One', 'Two', 'Three', 'Four'];
 
+// Gmail may have done it: the request left and no clear answer came back.
+const mayHaveHappened = (e: unknown) => e instanceof GmailError && !e.notSent && ['network', 'server', 'unknown'].includes(e.code);
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const signedOut = (e: unknown) => e instanceof GmailError && (e.code === 'signed_out' || e.code === 'auth') && !e.renewable;
+
 // "Alex Chen or Alex Rivera?" Subjects only when the names don't settle it.
 function whichQuestion(options: MailSummary[]): string {
   const names = options.map((m) => spokenName(m.from));
@@ -231,6 +236,7 @@ function describedIn(plain: string): { what: string; read: boolean } | null {
   if (!what || NOT_A_DESCRIPTION.test(what) || /^(?:one|email|message|it|this|that)$/.test(what)) return null;
   return { what, read: !!m[1] && /^(?:read|open|play|hear)$/.test(m[1]) };
 }
+const SEVERAL = /\b(?:all|every|everything|these|those|them|both|the rest)\b/;
 // A sentence that stops on a word that needs another after it.
 const DANGLING = /\s+(?:to|the|a|an|for|with|saying|that says|my|and|of)$/;
 
@@ -276,9 +282,9 @@ export class Assistant {
   private draftWrites: Promise<void> = Promise.resolve();
   private homeEpoch = 0;
 
-  private lastAction: { kind: 'archive' | 'trash'; threadId: string; whose: string } | null = null;
-  // The email "yes" would move to the trash, fixed when Tyto asked.
-  private trashAsked: { threadId: string } | null = null;
+  private lastAction: { kind: 'archive' | 'trash'; id: string; threadId: string; whose: string } | null = null;
+  // The email "yes" would archive or trash, fixed when Tyto asked.
+  private asked: { kind: 'archive' | 'trash'; id: string } | null = null;
   private misses = 0;      // in a row
   private draftMisses = 0; // draft turns in a row that went nowhere
   private lastDraftSay = '';
@@ -311,8 +317,98 @@ export class Assistant {
 
   private inFull: boolean | null = null;
 
-  constructor(private deps: AssistantDeps) {
+  // Which turn is current. Mail and AI answers meant for an earlier one are
+  // never delivered to the code that asked.
+  private generation = 0;
+  private releaseTurn: (() => void) | null = null;
+  private signal: AbortSignal | undefined;
+  private sessionEnds = 0;
+  // An archive or trash that finished after they had moved on.
+  private lateNews = '';
+  private deps: AssistantDeps;
+
+  constructor(deps: AssistantDeps) {
+    this.deps = this.guarded(deps);
     this.composer = new Composer(deps.contacts, deps.ai, () => this.now, deps.spellings ?? memorySpellings(), deps.style ?? memoryStyle());
+  }
+
+  // Reads only. A write must always report back, and the composer guards its own.
+  private guarded(deps: AssistantDeps): AssistantDeps {
+    const { mail, ai, contacts } = deps;
+    const reads: Pick<AssistantDeps, 'contacts' | 'ai' | 'mail'> = {
+      contacts: { ...contacts, find: (name, hint) => this.live(contacts.find(name, hint)) },
+      // A pause lets mail finish loading, to keep their place, but the AI's
+      // idea of what to do is dropped.
+      ai: { ...ai, interpret: (text, asked, situation, recent) => this.live(ai.interpret(text, asked, situation, recent), true) },
+      mail: {
+        unread: (max) => this.live(mail.unread(max)),
+        unreadInTab: (tab, max) => this.live(mail.unreadInTab(tab, max)),
+        unreadAnywhere: (max) => this.live(mail.unreadAnywhere(max)),
+        search: (query, max) => this.live(mail.search(query, max)),
+        summaries: (refs) => this.live(mail.summaries(refs)),
+        message: (id) => this.live(mail.message(id)),
+        headers: mail.headers && ((id, names) => this.live(mail.headers!(id, names))),
+        thread: mail.thread && ((id) => this.live(mail.thread!(id))),
+        myAddress: mail.myAddress && (() => this.live(mail.myAddress!())),
+        send: (msg, threadId) => mail.send(msg, threadId),
+        markRead: (id) => mail.markRead(id),
+        archive: (id) => mail.archive(id),
+        unarchive: (id) => mail.unarchive(id),
+        trash: (id) => mail.trash(id),
+        untrash: (id) => mail.untrash(id),
+      },
+    };
+    // Delegates to `deps` for everything else.
+    return Object.assign(Object.create(deps) as AssistantDeps, reads);
+  }
+
+  // Never settles once a newer turn has begun, so nothing after the `await`
+  // can change the open email, the list or the question being asked.
+  private async live<T>(work: Promise<T>, unlessStopped = false): Promise<T> {
+    const turn = this.generation;
+    const release = this.releaseTurn;
+    const signal = this.signal;
+    const wanted = () => turn === this.generation && !(unlessStopped && signal?.aborted);
+    try {
+      const value = await work;
+      if (wanted()) return value;
+    } catch (e) {
+      if (wanted()) throw e;
+    }
+    release?.();
+    return new Promise<T>(() => {});
+  }
+
+  // A send is never abandoned: its outcome has to be recorded.
+  private supersede(): void {
+    if (this.sendInFlight || this.composer.sending) return;
+    this.generation += 1;
+  }
+
+  // Given up on now: nothing more it finds is used, and its caller is let go.
+  private abandon(): void {
+    const turn = this.generation;
+    this.supersede();
+    if (turn !== this.generation) this.releaseTurn?.();
+  }
+
+  // Runs one turn's work, giving up on it (null) as soon as it is overtaken.
+  private async current<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T | null> {
+    this.supersede();
+    const released = new Promise<null>((done) => { this.releaseTurn = () => done(null); });
+    this.signal = signal;
+    // Tapping to say something else aborts. So does pausing, which also ends the
+    // session straight away and keeps what was on its way.
+    const stop = () => {
+      const ends = this.sessionEnds;
+      queueMicrotask(() => { if (ends === this.sessionEnds) this.abandon(); });
+    };
+    signal?.addEventListener('abort', stop);
+    try {
+      return await Promise.race([work(), released]);
+    } finally {
+      signal?.removeEventListener('abort', stop);
+    }
   }
 
   async loadPendingSend(): Promise<PendingSendRecord | null> {
@@ -332,8 +428,10 @@ export class Assistant {
     if (!saved || this.composer.active) return;
     const pending = this.unresolvedPendingSend;
     if (pending) {
+      // A draft edited after the attempt is not what may be in Sent.
+      const attempted = saved.duplicateRisk || pending.state === 'in_flight';
       saved.duplicateRisk = true;
-      if (pending.clientMessageId && pending.sendAttemptId) {
+      if (attempted && pending.clientMessageId && pending.sendAttemptId) {
         saved.attempt = { clientMessageId: pending.clientMessageId, sendAttemptId: pending.sendAttemptId };
       }
     }
@@ -468,6 +566,7 @@ export class Assistant {
   }
 
   onSessionEnd(): void {
+    this.sessionEnds += 1;
     this.composer.invalidateReview();
     this.nonStop = false;
     this.heldStream = false;
@@ -484,6 +583,7 @@ export class Assistant {
   }
 
   private resetToNeutralHome(): void {
+    this.abandon();
     this.open = null;
     this.openIndex = -1;
     this.parts = [];
@@ -656,14 +756,22 @@ export class Assistant {
     if (this.nonStop) this.heldStream = true;
     this.nonStop = false;
     // Keeps the place, and any question Tyto was asking.
-    if (isPauseRequest(text)) return this.pauseTurn();
+    if (isPauseRequest(text)) {
+      this.supersede();
+      return this.pauseTurn();
+    }
+    // Words from before the current question can't answer it or act on mail.
+    if (meta?.stale && !this.composer.active) return { say: '' };
     this.turnCount += 1;
     this.justMissed = false;
-    const turn = await this.guard(() => this.route(text, meta));
-    if (meta?.signal?.aborted || this.homeEpoch !== startHomeEpoch) return { say: '', quiet: true };
-    if (!this.justMissed) this.misses = 0;
+    const news = this.lateNews;
+    const turn = await this.current(() => this.guard(() => this.route(text, meta)), meta?.signal);
     this.keepDraft();
-    return turn;
+    if (!turn || meta?.signal?.aborted || this.homeEpoch !== startHomeEpoch) return { say: '', quiet: true };
+    if (!this.justMissed) this.misses = 0;
+    if (!news) return turn;
+    if (this.lateNews === news) this.lateNews = '';
+    return after(news, turn);
   }
 
   // The next email in non-stop reading, or the end of it. Null, with nothing
@@ -671,7 +779,7 @@ export class Assistant {
   async advance(wanted: () => boolean = () => true): Promise<Turn | null> {
     if (!this.nonStop) return null;
     let dropped = false;
-    const turn = await this.guard(async () => {
+    const turn = await this.current(() => this.guard(async () => {
       if (this.open && this.partIndex < this.parts.length - 1) return this.readOpen(this.partIndex + 1);
       const ref = this.list[this.openIndex + 1];
       if (ref) {
@@ -688,7 +796,7 @@ export class Assistant {
       }
       dropped = true;
       return { say: '' };
-    });
+    }));
     return dropped ? null : turn;
   }
 
@@ -738,7 +846,11 @@ export class Assistant {
       if (aside) return aside;
       const parkedBefore = this.composer.parkedName;
       const hadDuplicateRisk = this.composer.hasDuplicateRisk;
+      const started = this.generation;
       const outcome = await this.composer.handle(text, meta?.doubt ? { ...meta, known: this.hints() } : meta);
+      // Overtaken while it was writing: the composer's answer stands, and
+      // nothing else is looked up or done with it.
+      if (started !== this.generation && !('send' in outcome)) return 'turn' in outcome ? outcome.turn : { say: '' };
       if ('checkSent' in outcome) return this.checkSent(outcome.checkSent.draft, outcome.checkSent.identifiers);
       // Not about the draft as far as anyone can tell: perhaps it's about
       // something else. The draft waits where it is unless it clearly is.
@@ -911,11 +1023,17 @@ export class Assistant {
     if (ai.command.kind === 'unknown') {
       if (!ai.say || CLAIMS.test(ai.say) || ai.say === this.lastSaid) return this.miss();
       if (!ai.chat) this.noteMiss();
+      // Tyto has now said something else, so a later "yes" isn't about this.
+      if (this.expect && NEEDS_FRESH_YES.has(this.expect)) this.expect = null;
       return { say: ai.say };
     }
     if (!SIDE_QUESTIONS.has(ai.command.kind)) {
       this.expect = null;
       this.choice = null;
+    }
+    // "Archive all of these" must not quietly become the one that's open.
+    if ((ai.command.kind === 'archive' || ai.command.kind === 'trash') && SEVERAL.test(said)) {
+      return { say: `I can only ${ai.command.kind === 'trash' ? 'move one email at a time to the trash' : 'archive one email at a time'}.` };
     }
     let turn = await this.run(ai.command, expected, said);
     for (const next of ai.more ?? []) {
@@ -962,8 +1080,8 @@ export class Assistant {
   // candidate; asks only if there's a real choice.
   private async wrong(): Promise<Turn> {
     if (this.acted.turn === this.turnCount - 1 && this.lastAction) {
-      await this.undo();
-      return { say: "Sorry. It's back in your inbox." };
+      const turn = await this.undo();
+      return this.lastAction ? after('Sorry.', turn) : { say: "Sorry. It's back in your inbox." };
     }
     const current = this.open?.id;
     const pool = this.rivals.length ? this.rivals : this.mentioned.map((id) => this.summaryOf(id)).filter((m): m is MailSummary => !!m);
@@ -1462,7 +1580,7 @@ export class Assistant {
     switch (expected) {
       case 'read_full': return this.open ? this.readOpen(0) : this.checkInbox();
       case 'reply_open': return this.reply();
-      case 'archive': return this.archiveOrTrash('archive');
+      case 'archive': return this.archiveOrTrash('archive', true);
       case 'trash': return this.archiveOrTrash('trash', true);
       case 'sign_out': return this.run({ kind: 'sign_out' }, null);
       case 'read_first': return this.openAt(this.openIndex >= 0 ? this.openIndex + 1 : 0);
@@ -1586,8 +1704,8 @@ export class Assistant {
     this.expect = kind;
     if (kind === 'sign_out') return { say: 'Do you want me to sign you out of Gmail?' };
     const whose = `${spokenName(this.open!.from)}'s email`;
+    this.asked = { kind, id: this.open!.id };
     if (kind === 'trash') {
-      this.trashAsked = { threadId: this.open!.threadId };
       const about = shortSubject(this.open!.subject);
       return { say: `Move ${whose}${about ? `, ${about},` : ''} to the trash?` };
     }
@@ -1777,6 +1895,8 @@ export class Assistant {
   // The newest emails that arrive in time, with no gaps, so "the newest five"
   // is true. One that fails to load shortens the briefing; it doesn't end it.
   private async newest(refs: MessageRef[]): Promise<{ messages: MailMessage[]; looked: number }> {
+    const turn = this.generation;
+    const release = this.releaseTurn;
     const out: (MailMessage | null | undefined)[] = refs.map(() => undefined);
     let failure: unknown;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1785,6 +1905,10 @@ export class Assistant {
       new Promise<void>((done) => { timer = setTimeout(done, BRIEF_PATIENCE_MS); }),
     ]);
     clearTimeout(timer);
+    if (turn !== this.generation) {
+      release?.();
+      await new Promise(() => {});
+    }
     if (failure instanceof GmailError && (failure.code === 'signed_out' || failure.code === 'auth')) throw failure;
     const gap = out.indexOf(undefined);
     const loaded = gap < 0 ? out : out.slice(0, gap);
@@ -2171,8 +2295,9 @@ export class Assistant {
     if (!this.deps.account.canModify()) {
       return { say: "I don't have permission to change your inbox yet. Sign out and sign back in to allow Gmail changes." };
     }
-    await this.deps.mail.markRead(this.open.id);
-    this.openMarkedRead = true;
+    const { id } = this.open;
+    await this.deps.mail.markRead(id);
+    if (this.open?.id === id) this.openMarkedRead = true;
     return { say: 'Marked as read.' };
   }
 
@@ -2283,6 +2408,11 @@ export class Assistant {
         : null);
 
       if (draft) {
+        // Changed since the attempt: what's in Sent is the earlier email, not this.
+        if (!identifiers && targetIds?.clientMessageId && (await this.findExactSentMatch(targetIds))) {
+          await this.clearPendingSend();
+          return { say: `Your earlier email is in your Sent folder. This draft to ${draft.toName} has changed since, and it hasn't been sent.` };
+        }
         if (targetIds?.clientMessageId) {
           const matched = await this.findExactSentMatch(targetIds);
           if (matched) {
@@ -2347,6 +2477,14 @@ export class Assistant {
       return { say: "I'm still sending your email. Please wait a moment." };
     }
     this.sendInFlight = true;
+    try {
+      return await this.deliver(draft, identifiers);
+    } finally {
+      this.sendInFlight = false;
+    }
+  }
+
+  private async deliver(draft: ReadyDraft, identifiers: SendIdentifiers): Promise<Turn> {
     await this.recordPendingSend('in_flight', !!draft.reply, identifiers);
     this.emitSend('pending', draft, identifiers);
     try {
@@ -2362,19 +2500,15 @@ export class Assistant {
         },
         draft.reply?.threadId,
       );
-      this.composer.markSent();
-      // Before the pending record goes: if Tyto dies between the two, the worst
-      // case is an extra "check sent", never a sent draft offered again.
-      await this.keepDraft();
-      await this.clearPendingSend();
-      this.deps.onSendAccepted?.();
-      this.emitSend('accepted', draft, identifiers);
     } catch (e) {
-      if (e instanceof GmailError && (e.code === 'signed_out' || e.code === 'auth')) {
+      if (e instanceof GmailError && (e.code === 'signed_out' || e.code === 'auth' || e.notSent)) {
         this.composer.markSendFailed({ ambiguous: false });
+        await this.keepDraft();
         await this.clearPendingSend();
         this.emitSend('rejected', draft, identifiers);
-        return { say: `${e.spoken} I've kept your draft.`, then: 'end' };
+        if (signedOut(e)) return { say: `${e.spoken} I've kept your draft.`, then: 'end' };
+        const why = e.renewable ? "Gmail didn't accept my sign-in that time." : e.spoken;
+        return { say: `${why} Nothing was sent, and your draft is safe. Say "read it back" to try again.` };
       }
       if (e instanceof GmailError && e.code === 'in_flight') {
         this.composer.markSendFailed({ ambiguous: true, identifiers });
@@ -2387,6 +2521,7 @@ export class Assistant {
       const ambiguous = !(e instanceof GmailError) || e.code === 'network' || e.code === 'server' || e.code === 'unknown';
       this.composer.markSendFailed({ ambiguous, identifiers });
       if (ambiguous) {
+        await this.keepDraft();
         await this.recordPendingSend('uncertain', !!draft.reply, identifiers);
         this.emitSend('unknown', draft, identifiers);
         if (e instanceof GmailError && e.code === 'network') {
@@ -2401,10 +2536,27 @@ export class Assistant {
       await this.clearPendingSend();
       this.emitSend('rejected', draft, identifiers);
       return { say: `${e.spoken} Your draft is safe. Say "read it back", "edit", or "cancel".` };
-    } finally {
-      this.sendInFlight = false;
     }
+    // Gmail has it. Nothing from here on may turn that into a failure.
+    this.composer.markSent();
+    // Before the pending record goes: if Tyto dies between the two, the worst
+    // case is an extra "check sent", never a sent draft offered again.
+    await this.keepDraft();
+    await this.clearPendingSend();
+    try {
+      this.deps.onSendAccepted?.();
+    } catch (e) {
+      console.warn('[assistant] after send', e);
+    }
+    this.emitSend('accepted', draft, identifiers);
     return this.receipt(draft.reply ? `Sent your reply to ${draft.toName}.` : `Sent to ${draft.toName}.`);
+  }
+
+  // For after a write: will this turn's words still be heard?
+  private movedOn(): () => boolean {
+    const turn = this.generation;
+    const signal = this.signal;
+    return () => turn !== this.generation || !!signal?.aborted;
   }
 
   // Archive happens at once (it only leaves the inbox). Trash is asked first,
@@ -2417,22 +2569,40 @@ export class Assistant {
     if (!this.deps.account.canModify()) {
       return { say: "I don't have permission to change your inbox yet. Say 'sign out', then sign back in and allow Tyto to manage your email." };
     }
-    const { threadId } = this.open;
-    if (kind === 'trash') {
-      const asked = this.trashAsked;
-      this.trashAsked = null;
-      if (!confirmed || asked?.threadId !== threadId) return this.confirmFirst('trash');
+    const { id, threadId } = this.open;
+    // A "yes" only ever acts on the email the question named. Trash is always
+    // asked first; archive only when the AI wasn't sure they meant it.
+    const asked = this.asked;
+    this.asked = null;
+    if (kind === 'trash' ? !confirmed || asked?.kind !== kind || asked.id !== id : confirmed && asked?.id !== id) {
+      return this.confirmFirst(kind);
     }
+    // Paused or stopped while the email was loading.
+    if (this.signal?.aborted) return { say: '', quiet: true };
     const whose = `${spokenName(this.open.from)}'s email`;
+    const action = { kind, id, threadId, whose };
+    const moved = this.movedOn();
     try {
       if (kind === 'archive') await this.deps.mail.archive(threadId);
       else await this.deps.mail.trash(threadId);
     } catch (e) {
-      const why = e instanceof GmailError ? `${e.spoken} ` : '';
-      return { say: `${why}I couldn't ${kind === 'archive' ? 'archive' : 'move'} ${whose}${kind === 'trash' ? ' to the trash' : ''}. Nothing changed.` };
+      // Both can be repeated or undone safely, so offer that rather than guess.
+      const unsure = mayHaveHappened(e);
+      if (unsure) this.lastAction = action;
+      const failed = unsure
+        ? `I can't tell whether ${whose} was ${kind === 'archive' ? 'archived' : 'moved to the trash'}. Say ${kind === 'archive' ? '"archive"' : '"delete"'} to try again, or "undo" to keep it in your inbox.`
+        : `I couldn't ${kind === 'archive' ? 'archive' : 'move'} ${whose}${kind === 'trash' ? ' to the trash' : ''}. Nothing changed.`;
+      const say = e instanceof GmailError ? `${e.spoken} ${failed}` : failed;
+      if (moved()) this.lateNews = say;
+      return { say, ...(signedOut(e) ? { then: 'end' as const } : {}) };
     }
-    this.lastAction = { kind, threadId, whose };
+    this.lastAction = action;
     this.composer.forgetThrown();
+    // They've moved on: say it next time, and leave their new question alone.
+    if (moved()) {
+      this.lateNews = `${capital(whose)} was ${kind === 'archive' ? 'archived' : 'moved to the trash'}.`;
+      return { say: '' };
+    }
     const done = kind === 'archive' ? 'Archived.' : 'Moved to the trash. Say undo to bring it back.';
     const hasNext = this.openIndex >= 0 && this.openIndex < this.list.length - 1;
     if (hasNext) this.expect = 'read_first';
@@ -2445,15 +2615,23 @@ export class Assistant {
     if (draft) return draft;
     const action = this.lastAction;
     if (!action) return { say: "There's nothing to undo." };
+    const moved = this.movedOn();
+    let say: string;
     try {
       if (action.kind === 'archive') await this.deps.mail.unarchive(action.threadId);
       else await this.deps.mail.untrash(action.threadId);
+      if (this.lastAction === action) this.lastAction = null;
+      say = action.kind === 'trash' ? `${capital(action.whose)} is out of the trash and back in your inbox.` : "It's back in your inbox.";
+      if (moved()) this.lateNews = `${capital(action.whose)} is back in your inbox.`;
     } catch (e) {
-      const why = e instanceof GmailError ? `${e.spoken} ` : '';
-      return { say: `${why}I couldn't bring ${action.whose} back yet. Say undo to try again.` };
+      const failed = mayHaveHappened(e)
+        ? `I can't tell whether ${action.whose} is back. Say undo to try again.`
+        : `I couldn't bring ${action.whose} back yet. Say undo to try again.`;
+      say = e instanceof GmailError ? `${e.spoken} ${failed}` : failed;
+      if (moved()) this.lateNews = say;
+      return { say, ...(signedOut(e) ? { then: 'end' as const } : {}) };
     }
-    this.lastAction = null;
-    return { say: action.kind === 'trash' ? `${action.whose[0].toUpperCase()}${action.whose.slice(1)} is out of the trash and back in your inbox.` : "It's back in your inbox." };
+    return { say };
   }
 
   // For the recognizer: words it should expect next.
