@@ -87,7 +87,7 @@ describe('MainScreen without graphics', () => {
     const done = r.root.find((n) => n.props.accessibilityLabel === 'Done' && !!n.props.onPress);
     expect(done.props.accessibilityRole).toBe('button');
     await act(async () => { done.props.onPress(); });
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Home']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Settings', 'Home']);
   });
 
   it('the VoiceOver escape gesture stops Tyto mid-conversation, and does nothing at rest', () => {
@@ -105,7 +105,7 @@ describe('MainScreen without graphics', () => {
     let r!: ReactTestRenderer;
     act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
     expect(texts(r.root)).toEqual(expect.arrayContaining(['Ready', 'Tap to start', 'Home']));
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Home']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Settings', 'Home']);
     const homeBtn = r.root.find((n) => n.props.accessibilityLabel === 'Home' && !!n.props.onPress);
     expect(homeBtn.props.accessibilityRole).toBe('button');
     expect(homeBtn.props.accessibilityHint).toBe('Saves your draft and returns to the home screen.');
@@ -117,11 +117,11 @@ describe('MainScreen without graphics', () => {
     expect(session.calls).not.toContain('tap');
 
     setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'speaking' });
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Home']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Settings', 'Home']);
     setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'listening', micReady: true });
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Home']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Settings', 'Home']);
     setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'idle', paused: true });
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Home']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Settings', 'Home']);
     act(() => r.unmount());
   });
 
@@ -242,7 +242,7 @@ describe('recovery', () => {
     expect(labelled(r.root)).not.toContain('Options');
     setTask(unknownWithDraft);
     expect(texts(r.root)).toContain('Send unconfirmed');
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Options', 'Home']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Settings', 'Options', 'Home']);
     act(() => r.unmount());
   });
 

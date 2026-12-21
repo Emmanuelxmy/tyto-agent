@@ -1,32 +1,48 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { chooseVoice, currentVoiceId, installedVoices } from '../voice/settings';
+import { chooseVoice, installedVoices, useVoiceSettings } from '../voice/settings';
 import { speaker } from '../voice/speaker';
-import { focusForVoiceOver } from '../voice/voiceover';
+import { focusForVoiceOver, letVoiceOverFinish } from '../voice/voiceover';
+import HomeBar from './HomeBar';
 import type { Insets } from './layout';
 import { colors, space, type } from './theme';
 import { describeVoice, WHERE_VOICES_ARE } from '../voice/voices';
 
 // The installed English voices as a plain list of buttons, best first. A
 // double-tap picks a voice and plays a short sample in it, so choosing and
-// hearing are one gesture. VoiceOver order: heading, the voices, Done.
+// hearing are one gesture. VoiceOver order: heading, the voices, Done, Home.
 // Listening is paused while this is open; the two-finger scrub closes it.
-export default function VoicePicker(props: { insets: Insets; onDone: () => void }) {
-  const { insets, onDone } = props;
+// Home lives in here because a modal view hides everything outside it.
+export default function VoicePicker(props: { insets: Insets; onDone: () => void; onHome?: () => void }) {
+  const { insets, onDone, onHome } = props;
   const headingRef = useRef<Text>(null);
-  const [chosen, setChosen] = useState(currentVoiceId());
+  const chosen = useVoiceSettings().voiceId;
   const voices = installedVoices();
+  // Counts picks, so only the last one is heard and none after the list closes.
+  const picks = useRef(0);
+  const sampled = useRef(false);
 
   useEffect(() => {
     const t = setTimeout(() => focusForVoiceOver(headingRef), 60);
-    return () => { clearTimeout(t); speaker.cancel(); };
+    return () => {
+      clearTimeout(t);
+      picks.current++;
+      // Only our own sample: Tyto may be saying something that isn't ours to cut.
+      if (sampled.current) speaker.cancel();
+    };
   }, []);
 
-  const pick = (id: string, name: string) => {
-    setChosen(id);
-    chooseVoice(id).catch(() => {});
-    speaker.speak(`Hi, I'm ${name}. This is how I'll read your email.`).catch(() => {});
+  const pick = (v: (typeof voices)[number]) => {
+    const mine = ++picks.current;
+    if (sampled.current) speaker.cancel();
+    chooseVoice(v.id).catch(() => {});
+    // VoiceOver says which row is now selected; the sample comes after it.
+    letVoiceOverFinish({ spokenLabel: `Selected, ${describeVoice(v)}` }).then(() => {
+      if (mine !== picks.current || AppState.currentState === 'background' || AppState.currentState === 'inactive') return;
+      sampled.current = true;
+      speaker.speak(`Hi, I'm ${v.name}. This is how I'll read your email.`).catch(() => {});
+    });
   };
 
   return (
@@ -43,16 +59,16 @@ export default function VoicePicker(props: { insets: Insets; onDone: () => void 
             return (
               <Pressable
                 key={v.id}
-                onPress={() => pick(v.id, v.name)}
+                onPress={() => pick(v)}
                 style={({ pressed }) => [styles.row, selected && styles.rowSelected, pressed && styles.rowPressed]}
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
                 accessibilityLabel={describeVoice(v)}
                 accessibilityHint="Uses this voice and plays a sample."
               >
-                <Text style={[type.action, selected ? styles.onInk : styles.ink]}>{v.name}</Text>
+                <Text style={[type.action, selected ? styles.onInk : styles.ink]}>{selected ? `✓ ${v.name}` : v.name}</Text>
                 <Text style={[type.caption, selected ? styles.onInkSoft : styles.inkSoft]}>
-                  {[v.quality === 'standard' ? '' : v.quality[0].toUpperCase() + v.quality.slice(1), v.accent].filter(Boolean).join(' · ')}
+                  {[selected ? 'Selected' : '', v.quality === 'standard' ? '' : v.quality[0].toUpperCase() + v.quality.slice(1), v.accent].filter(Boolean).join(' · ')}
                 </Text>
               </Pressable>
             );
@@ -64,13 +80,14 @@ export default function VoicePicker(props: { insets: Insets; onDone: () => void 
       </ScrollView>
       <Pressable
         onPress={onDone}
-        style={({ pressed }) => [styles.footer, { paddingBottom: insets.bottom + 16 }, pressed && styles.rowPressed]}
+        style={({ pressed }) => [styles.footer, { paddingBottom: onHome ? 16 : insets.bottom + 16 }, pressed && styles.rowPressed]}
         accessibilityRole="button"
         accessibilityLabel="Done"
         accessibilityHint="Back to Tyto."
       >
         <Text style={[type.action, styles.ink, styles.center]}>Done</Text>
       </Pressable>
+      {onHome && <HomeBar onPress={onHome} />}
     </View>
   );
 }

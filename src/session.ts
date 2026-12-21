@@ -13,6 +13,7 @@ import { gmail } from './gmail/api';
 import { cachedContact, findContacts, knownNames, rememberContact, selfNameHints } from './gmail/contacts';
 import { resetOnboarded } from './lib/onboarding';
 import { deleteKey, KEYS, readKey, wipeAll, writeKey } from './lib/secure';
+import { createStore } from './lib/store';
 import { spokenVersion } from './lib/version';
 import { releaseAudioSessionSoon, restoreAudioSessionAfterInterruption } from './voice/audioSession';
 import { cues } from './voice/cues';
@@ -24,8 +25,20 @@ import { isVoiceOverEnabled, waitForVoiceOverSilence } from './voice/voiceover';
 // Wires the real Gmail, AI, voice and storage into the assistant and the
 // conversation loop. Tests build the same objects with fakes instead.
 
-let readInFull = false;
-readKey(KEYS.readInFull).then((v) => { readInFull = v === 'yes'; }).catch(() => {});
+// One copy of "read in full or main point first", for voice and the screen.
+export const readInFullStore = createStore(false);
+readKey(KEYS.readInFull).then((v) => { readInFullStore.set(v === 'yes'); }).catch(() => {});
+function saveReadInFull(full: boolean): Promise<void> {
+  readInFullStore.set(full);
+  return writeKey(KEYS.readInFull, full ? 'yes' : 'no').then(() => {});
+}
+
+// The choice made on screen. The assistant remembers what it was last told out
+// loud and would prefer that to the stored value, so make it forget.
+export function setReadInFull(full: boolean): Promise<void> {
+  (assistant as unknown as { inFull: boolean | null }).inFull = null;
+  return saveReadInFull(full);
+}
 
 // The only owner of send haptics. The spoken receipt comes from the same
 // accepted event, through the assistant's turn.
@@ -93,6 +106,30 @@ function scopedStores(mine: Scope): { drafts: DraftStore; pendingSend: PendingSe
   };
 }
 
+// Leaving an account, the same way whether it was said or pressed. The scope is
+// closed first so a late reply can't write the old draft back.
+async function signOutScope(mine: Scope): Promise<void> {
+  mine.live = false;
+  await signOut();
+  resetSession();
+}
+
+async function eraseScope(mine: Scope): Promise<void> {
+  mine.live = false;
+  await signOut();
+  await wipeAll();
+  readInFullStore.set(false);
+  forgetPersonal();
+  await loadVoiceSettings();
+  await resetOnboarded();
+  resetSession();
+}
+
+export const signOutOfGmail = () => signOutScope(scope);
+export const deleteMyData = () => eraseScope(scope);
+// Empty when Gmail can't be asked, so the screen shows nothing rather than a guess.
+export const connectedAddress = () => gmail.myAddress().catch(() => '');
+
 function makeAssistant(): Assistant {
   scope.live = false;
   const mine: Scope = { live: true };
@@ -109,32 +146,16 @@ function makeAssistant(): Assistant {
     },
     voice: { faster, slower, nextVoice, installed: installedVoices, current: currentVoiceId, preview: previewVoice, choose: chooseVoice },
     reading: {
-      inFull: () => readInFull,
-      setInFull: (full) => {
-        readInFull = full;
-        return writeKey(KEYS.readInFull, full ? 'yes' : 'no').then(() => {});
-      },
+      inFull: () => readInFullStore.get(),
+      setInFull: saveReadInFull,
     },
     account: {
       canModify: () => authStore.get().canModify,
       id: getAccountId,
-      signOut: async () => {
-        mine.live = false;
-        await signOut();
-        resetSession();
-      },
+      signOut: () => signOutScope(mine),
       manageSubscription,
       subscriptionsOn: () => PAYWALL_ENABLED,
-      deleteEverything: async () => {
-        mine.live = false;
-        await signOut();
-        await wipeAll();
-        readInFull = false;
-        forgetPersonal();
-        await loadVoiceSettings();
-        await resetOnboarded();
-        resetSession();
-      },
+      deleteEverything: () => eraseScope(mine),
     },
     ...scopedStores(mine),
     version: spokenVersion,
