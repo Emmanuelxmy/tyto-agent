@@ -9,8 +9,10 @@ import { listener } from '../voice/listener';
 import { speaker } from '../voice/speaker';
 import { focusForVoiceOver, isVoiceOverEnabled, letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
 import Dust, { Tap } from './Dust';
+import FitOrScroll from './FitOrScroll';
 import HomeBar from './HomeBar';
 import { homeBarMetrics, insetsFor, planHorizon } from './layout';
+import { magicTap } from './magicTap';
 import { colors, space, type } from './theme';
 import { useReduceMotion, useScreenReader } from './useAccessibility';
 
@@ -81,15 +83,15 @@ const SCRIPT: Record<Step, StepCopy> = {
   },
   google_retry: {
     title: 'Sign-in didn’t finish.',
-    subtitle: 'Nothing was connected.',
-    say: (g) => `Sign-in didn't finish, so nothing was connected. ${g} to try again.`,
+    subtitle: 'Nothing was connected. Check your internet connection.',
+    say: (g) => `Sign-in didn't finish, so nothing was connected. Check that you're online. ${g} to try again.`,
     action: 'Try again',
     hintAction: 'to try again',
   },
   google_permission: {
     title: 'Gmail access is off.',
-    subtitle: 'Tyto can’t read or send without it.',
-    say: (g) => `You signed in, but Gmail access wasn't granted. ${g} to try again and review the permissions.`,
+    subtitle: 'On Google’s page, tick the Gmail box.',
+    say: (g) => `You signed in, but Gmail access wasn't granted. ${g} to try again, then tick the Gmail box on Google's page.`,
     action: 'Try again',
     hintAction: 'to try again',
   },
@@ -107,6 +109,11 @@ const SCRIPT: Record<Step, StepCopy> = {
 const RECONNECT_SUBTITLE = "You're signed out of Gmail.";
 const reconnectSay = (g: 'Tap' | 'Double-tap') =>
   `You're signed out of Gmail. Connect your Gmail so I can read and send emails when you ask. ${GOOGLE_DISCLOSURE} ${g} to connect Gmail.`;
+
+// Two activations closer than this are one gesture, as on the main screen.
+const SAME_GESTURE_MS = 350;
+// A step's label and hint can take this long under VoiceOver.
+const LABEL_WAIT_MS = 8000;
 
 // 'unknown' (before the first iOS AppState event on cold launch) is on screen.
 const isOnScreen = () => AppState.currentState !== 'inactive' && AppState.currentState !== 'background';
@@ -126,7 +133,11 @@ function accessibilityFor(step: Step, reconnect: boolean): { label: string; hint
     return { label: `${copy.title} ${copy.subtitle}`, hint: '' };
   }
   const action = copy.action ? `${copy.action}.` : '';
-  const parts = [stepPrefix, copy.title, action].filter(Boolean);
+  // Where the title and button alone don't say what to do, the label carries
+  // the line shown under the title, so touching it again is enough.
+  const detail = step === 'mic_denied' || step === 'google_permission' ? copy.subtitle
+    : step === 'google' && reconnect ? RECONNECT_SUBTITLE : '';
+  const parts = [stepPrefix, copy.title, detail, action].filter(Boolean);
   const hint = copy.hintAction ? `Double-tap anywhere ${copy.hintAction}.` : '';
   return { label: parts.join(' '), hint };
 }
@@ -141,6 +152,9 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
   const busy = useRef(false);
   const speaking = useRef(false);
   const finished = useRef(false);
+  const lastActivation = useRef(0);
+  const sentToSettings = useRef(false);
+  const hushed = useRef(false);
   const buttonRef = useRef<View>(null);
   const voiceOver = useScreenReader();
   const reduceMotion = useReduceMotion();
@@ -173,6 +187,7 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
     focusForVoiceOver(buttonRef);
     const hasSpeech = step !== 'signing_in';
     narrated.current = !hasSpeech;
+    hushed.current = false;
     if (!hasSpeech) return;
     let cancelled = false;
     const a11y = accessibilityFor(step, reconnect);
@@ -182,8 +197,8 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
       const voOn = await isVoiceOverEnabled();
       if (cancelled || !isOnScreen()) return;
       if (voOn) {
-        await letVoiceOverFinish({ spokenLabel, waitForAnnouncement: true });
-        if (cancelled || !isOnScreen()) return;
+        await letVoiceOverFinish({ spokenLabel, waitForAnnouncement: true, maxMs: LABEL_WAIT_MS });
+        if (cancelled || hushed.current || !isOnScreen()) return;
       }
       const gesture = voOn ? 'Double-tap' : 'Tap';
       const line = step === 'google' && reconnect ? reconnectSay(gesture) : SCRIPT[step].say(gesture);
@@ -195,9 +210,10 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
         speaking.current = false;
       }
       if (!cancelled && isOnScreen()) narrated.current = true;
-      if (!cancelled && isOnScreen() && step === 'done' && outcome === 'done') {
-        finish();
-      }
+      // Move on unless the voice was cut off. iOS sometimes can't confirm a
+      // line finished, and nothing on this last screen says what to do next.
+      const cutOff = outcome === 'stopped' || outcome === 'cancelled' || outcome === 'interrupted';
+      if (!cancelled && isOnScreen() && step === 'done' && !cutOff) finish();
     })();
 
     return () => {
@@ -215,8 +231,18 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
         return;
       }
       focusForVoiceOver(buttonRef);
-      if (step === 'mic_denied' && (await listener.hasPermission())) setStep('google');
-      else if (!narrated.current && !speaking.current && !busy.current) setReplay((n) => n + 1);
+      if (step === 'mic_denied') {
+        if (await listener.hasPermission()) {
+          setStep('google');
+          return;
+        }
+        // Back from Settings with it still off: say again what to do.
+        if (sentToSettings.current) {
+          sentToSettings.current = false;
+          narrated.current = false;
+        }
+      }
+      if (!narrated.current && !speaking.current && !busy.current) setReplay((n) => n + 1);
     });
     return () => sub.remove();
   }, [step]);
@@ -228,7 +254,9 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
   };
 
   const advance = useCallback(async () => {
-    if (busy.current) return;
+    const now = Date.now();
+    if (busy.current || now - lastActivation.current < SAME_GESTURE_MS) return;
+    lastActivation.current = now;
     busy.current = true;
     cues.tap();
     speaker.stop();
@@ -242,7 +270,10 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
           break;
         case 'mic_denied':
           if (await listener.hasPermission()) setStep('google');
-          else Linking.openSettings();
+          else {
+            sentToSettings.current = true;
+            Linking.openSettings();
+          }
           break;
         case 'google':
         case 'google_permission':
@@ -287,6 +318,14 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
     }
   }, [step, reconnect, finish]);
 
+  // VoiceOver's two-finger scrub and double-tap stop Tyto talking. They never
+  // move on, go back or finish.
+  const hush = () => {
+    hushed.current = true;
+    narrated.current = true;
+    speaker.stop();
+  };
+
   const copy = SCRIPT[step];
   const subtitle = step === 'google' && reconnect ? RECONNECT_SUBTITLE : copy.subtitle;
   const busyNow = step === 'signing_in';
@@ -308,7 +347,7 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
   const plan = planHorizon({ width, height: mainHeight, textBottom, actionTop: effectiveActionTop, gap: space.horizonGap });
 
   return (
-    <View style={styles.root}>
+    <View style={styles.root} onAccessibilityEscape={hush} {...magicTap(hush)}>
       <View style={styles.main} onLayout={onMainLayout}>
         <Pressable
           ref={buttonRef}
@@ -360,12 +399,14 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
               importantForAccessibility="no-hide-descendants"
               accessibilityElementsHidden
             >
-              <View style={styles.actionPlate}>
-                <Text style={[type.action, styles.ink, styles.center]}>{copy.action}</Text>
-                {!!gestureHint && (
-                  <Text style={[type.state, styles.inkSoft, styles.center]}>{gestureHint}</Text>
-                )}
-              </View>
+              <FitOrScroll>
+                <View style={styles.actionPlate}>
+                  <Text style={[type.action, styles.ink, styles.center]}>{copy.action}</Text>
+                  {!!gestureHint && (
+                    <Text style={[type.state, styles.inkSoft, styles.center]}>{gestureHint}</Text>
+                  )}
+                </View>
+              </FitOrScroll>
             </View>
           )}
         </Pressable>
@@ -391,7 +432,8 @@ const styles = StyleSheet.create({
   textBlock: { paddingBottom: 4 },
   detail: { marginTop: space.textGap },
   disclosure: { marginTop: 16, fontWeight: '400' },
-  lower: { paddingHorizontal: space.edge },
+  // The words above keep at least this much room at large text sizes.
+  lower: { paddingHorizontal: space.edge, maxHeight: '60%' },
   actionPlate: { backgroundColor: colors.paper, paddingVertical: 14, paddingHorizontal: 16, gap: 2 },
   ink: { color: colors.ink },
   inkSoft: { color: colors.inkSoft },

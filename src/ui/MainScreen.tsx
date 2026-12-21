@@ -8,8 +8,10 @@ import { conversation, sendSignal } from '../session';
 import { spokenLineStore, wordBeatStore } from '../voice/speaker';
 import { announceForVoiceOver, focusForVoiceOver, letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
 import Dust, { DustSend, Tap } from './Dust';
+import FitOrScroll from './FitOrScroll';
 import HomeBar from './HomeBar';
 import { homeBarMetrics, insetsFor, planHorizon, receiptRing } from './layout';
+import { magicTap } from './magicTap';
 import Recovery from './Recovery';
 import VoicePicker from './VoicePicker';
 import { currentSentence, screenModel, STILL_SENDING_MS } from './screenModel';
@@ -22,21 +24,24 @@ const MAIN_LABEL = 'Tyto. Tap to talk';
 // Under VoiceOver a single tap only reads the label; someone still learning
 // VoiceOver would tap once and wait. Fixed per session, like the label above.
 const MAIN_LABEL_VOICEOVER = 'Tyto. Double-tap to talk';
-const MAIN_HINT = 'Double-tap to start talking, interrupt Tyto, or finish speaking. Double-tap with two fingers to pause or resume.';
+// Short, because Tyto waits for VoiceOver to read it before starting.
+const MAIN_HINT = 'Double-tap to talk, interrupt, or finish. Two-finger double-tap pauses or resumes. Swipe up or down for Help.';
+const HINT_WAIT_MS = 6000;
 // How long the black field takes to grow after Gmail accepts.
 const INK_MS = 420;
 // How long a press counts as holding. Long enough for a slow or unsteady tap.
 const HOLD_MS = 800;
-// Also in VoiceOver's Actions rotor alongside standard visible buttons.
-const MAIN_ACTIONS = [
-  { name: 'activate' },
-  { name: 'pause', label: 'Pause or resume' },
-  { name: 'done', label: 'Done speaking' },
-  { name: 'help', label: 'Help' },
-  { name: 'voice', label: 'Choose voice' },
+// VoiceOver's Actions rotor. The new architecture reads `name` aloud and
+// ignores `label`, so both are the spoken words.
+const ACTION = {
+  pause: 'Pause or resume',
+  done: 'Done speaking',
+  help: 'Help',
+  voice: 'Choose voice',
   // The way out without speaking: same as the Home bar, keeps any draft.
-  { name: 'home', label: 'Home, keeps your draft' },
-];
+  home: 'Home, keeps your draft',
+};
+const MAIN_ACTIONS = Object.values(ACTION).map((words) => ({ name: words, label: words }));
 // Two activations closer than this are one gesture.
 const SAME_GESTURE_MS = 350;
 const NO_STRETCH = { top: 0, bottom: 0, left: 0, right: 0 };
@@ -70,6 +75,9 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   const buttonRef = useRef<View>(null);
   const fingerDown = useRef(false);
   const lastActivation = useRef(0);
+  // Bumped by anything the user does, so that something still waiting for
+  // VoiceOver can't start Tyto behind their back.
+  const waiting = useRef(0);
 
   // Captions page by real sentences, following the words iOS has started.
   const chunkBase = useRef({ chunk: '', base: 0 });
@@ -129,15 +137,11 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   }, [model.options, conv.phase]);
 
   useEffect(() => {
-    let left = false;
     focusForVoiceOver(buttonRef);
+    // Wait for VoiceOver to finish reading the focused control before
+    // starting so the chime and microphone never overlap system speech.
     if (autoStart) {
-      // Wait for VoiceOver to finish reading the focused control before
-      // starting so the chime and microphone never overlap system speech.
-      letVoiceOverFinish({ spokenLabel: `${MAIN_LABEL}. ${MAIN_HINT}`, waitForAnnouncement: true }).then(() => {
-        const onScreen = AppState.currentState !== 'inactive' && AppState.currentState !== 'background';
-        if (!left && onScreen) conversation.start();
-      });
+      afterVoiceOver({ spokenLabel: `${MAIN_LABEL}. ${MAIN_HINT}`, maxMs: HINT_WAIT_MS }, () => conversation.start());
     }
     // Leaving the app (home, app switcher, phone call, Siri) turns the voice
     // and the microphone off and keeps the place. Returning
@@ -147,13 +151,14 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
         conversation.pause({ quiet: true });
         sendSignal.quiet();
         if (s === 'background') {
+          waiting.current++;
           sendSignal.acknowledge();
           setRecovery(false);
         }
       } else focusForVoiceOver(buttonRef);
     });
     return () => {
-      left = true;
+      waiting.current++;
       sub.remove();
       sendSignal.quiet();
       conversation.end();
@@ -169,11 +174,20 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     fingerDown.current = false;
     if (model.options) setOptionsShown(true);
   };
+  const afterVoiceOver = (opts: { spokenLabel: string; maxMs?: number }, start: () => void) => {
+    const mine = ++waiting.current;
+    letVoiceOverFinish({ ...opts, waitForAnnouncement: true }).then(() => {
+      const onScreen = AppState.currentState !== 'inactive' && AppState.currentState !== 'background';
+      if (mine === waiting.current && onScreen) start();
+    });
+  };
+
   // Touch and VoiceOver activation both arrive here, once per gesture.
   const activate = () => {
     const t = Date.now();
     if (t - lastActivation.current < SAME_GESTURE_MS) return;
     lastActivation.current = t;
+    waiting.current++;
     conversation.tap();
   };
 
@@ -182,6 +196,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     const t = Date.now();
     if (t - lastActivation.current < SAME_GESTURE_MS) return;
     lastActivation.current = t;
+    waiting.current++;
     const pausing = conversation.active;
     conversation.togglePause();
     // Safe to speak: Tyto has just gone silent and the mic is off.
@@ -193,6 +208,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     const t = Date.now();
     if (t - lastActivation.current < SAME_GESTURE_MS) return;
     lastActivation.current = t;
+    waiting.current++;
     conversation.done?.();
   };
 
@@ -201,10 +217,12 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     const t = Date.now();
     if (t - lastActivation.current < SAME_GESTURE_MS) return;
     lastActivation.current = t;
+    waiting.current++;
     conversation.help?.();
   };
 
   const openOptions = useCallback(() => {
+    waiting.current++;
     // Recognition pauses while the choices own the screen and VoiceOver.
     conversation.pause({ quiet: true });
     sendSignal.quiet();
@@ -212,12 +230,20 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   }, []);
   const closeOptions = useCallback((command?: 'check sent' | 'read it back') => {
     setRecovery(false);
-    if (command) conversation.perform(command);
-    else requestAnimationFrame(() => focusForVoiceOver(buttonRef));
-  }, []);
+    if (command && !voiceOver) {
+      conversation.perform(command);
+      return;
+    }
+    requestAnimationFrame(() => {
+      focusForVoiceOver(buttonRef);
+      // VoiceOver reads the control it lands on; Tyto answers after it.
+      if (command) afterVoiceOver({ spokenLabel: MAIN_LABEL_VOICEOVER }, () => conversation.perform(command));
+    });
+  }, [voiceOver]);
 
   const openVoices = useCallback(() => {
     // Like Options: the list owns the screen and VoiceOver; listening pauses.
+    waiting.current++;
     conversation.pause({ quiet: true });
     setVoicePicker(true);
   }, []);
@@ -227,6 +253,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   }, []);
 
   const goHome = useCallback(() => {
+    waiting.current++;
     setRecovery(false);
     sendSignal.acknowledge();
     conversation.goHome().catch((e) => console.warn('[home]', e));
@@ -266,11 +293,13 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   // VoiceOver's "go back" (two-finger scrub) is the first escape people learn.
   // Here it stops Tyto talking or listening; nothing is lost and a tap resumes.
   const escape = () => {
+    waiting.current++;
     if (conversation.active) pauseOrResume();
   };
 
   return (
-    <View style={styles.root} onAccessibilityEscape={escape}>
+    // The two-finger gestures work wherever VoiceOver's focus is, Home included.
+    <View style={styles.root} onAccessibilityEscape={escape} {...magicTap(pauseOrResume)}>
       <StatusBar style={onInk ? 'light' : 'dark'} />
       <View style={styles.main} onLayout={onMainLayout}>
         {plan.mode !== 'none' && (
@@ -299,15 +328,15 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
           // At rest a long press is just a slow tap, so it still starts Tyto.
           onLongPress={() => (conversation.active ? pauseOrResume() : activate())}
           delayLongPress={HOLD_MS}
-          onMagicTap={pauseOrResume}
+          {...magicTap(pauseOrResume)}
           accessibilityActions={MAIN_ACTIONS}
           onAccessibilityAction={(e) => {
             const action = e.nativeEvent.actionName;
-            if (action === 'pause') pauseOrResume();
-            else if (action === 'done') finishListening();
-            else if (action === 'help') askHelp();
-            else if (action === 'home') goHome();
-            else if (action === 'voice') openVoices();
+            if (action === ACTION.pause) pauseOrResume();
+            else if (action === ACTION.done) finishListening();
+            else if (action === ACTION.help) askHelp();
+            else if (action === ACTION.home) goHome();
+            else if (action === ACTION.voice) openVoices();
             else activate();
           }}
           accessible
@@ -347,10 +376,12 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
             importantForAccessibility="no-hide-descendants"
             accessibilityElementsHidden
           >
-            <View style={styles.actionPlate}>
-              {!!model.state && <Text style={[type.state, styles.inkSoft, styles.center]}>{model.state}</Text>}
-              <Text style={[type.action, styles.ink, styles.center]}>{model.action}</Text>
-            </View>
+            <FitOrScroll>
+              <View style={styles.actionPlate}>
+                {!!model.state && <Text style={[type.state, styles.inkSoft, styles.center]}>{model.state}</Text>}
+                <Text style={[type.action, styles.ink, styles.center]}>{model.action}</Text>
+              </View>
+            </FitOrScroll>
           </View>
         </Pressable>
         {optionsShown && !private_ && (
@@ -387,7 +418,8 @@ const styles = StyleSheet.create({
   onInk: { color: colors.paper },
   onInkSoft: { color: colors.paperSoft },
   center: { textAlign: 'center' },
-  lower: { paddingHorizontal: space.edge, paddingTop: 12 },
+  // The words above keep at least this much room at large text sizes.
+  lower: { paddingHorizontal: space.edge, paddingTop: 12, maxHeight: '60%' },
   // Opaque and untextured: grains never pass behind the instruction.
   actionPlate: { backgroundColor: colors.paper, paddingVertical: 14, paddingHorizontal: 16, gap: 2, alignSelf: 'stretch' },
   options: {

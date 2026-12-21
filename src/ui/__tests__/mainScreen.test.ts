@@ -72,8 +72,8 @@ describe('MainScreen without graphics', () => {
     let r!: ReactTestRenderer;
     act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
     const main = r.root.find((n) => n.props.accessibilityLabel === 'Tyto. Tap to talk' && !!n.props.onAccessibilityAction);
-    expect(main.props.accessibilityActions).toEqual(expect.arrayContaining([{ name: 'home', label: 'Home, keeps your draft' }]));
-    await act(async () => { main.props.onAccessibilityAction({ nativeEvent: { actionName: 'home' } }); });
+    expect(main.props.accessibilityActions).toEqual(expect.arrayContaining([{ name: 'Home, keeps your draft', label: 'Home, keeps your draft' }]));
+    await act(async () => { main.props.onAccessibilityAction({ nativeEvent: { actionName: 'Home, keeps your draft' } }); });
     expect(session.calls).toContain('goHome');
   });
 
@@ -81,8 +81,8 @@ describe('MainScreen without graphics', () => {
     let r!: ReactTestRenderer;
     act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
     const main = r.root.find((n) => n.props.accessibilityLabel === 'Tyto. Tap to talk' && !!n.props.onAccessibilityAction);
-    expect(main.props.accessibilityActions).toEqual(expect.arrayContaining([{ name: 'voice', label: 'Choose voice' }]));
-    await act(async () => { main.props.onAccessibilityAction({ nativeEvent: { actionName: 'voice' } }); });
+    expect(main.props.accessibilityActions).toEqual(expect.arrayContaining([{ name: 'Choose voice', label: 'Choose voice' }]));
+    await act(async () => { main.props.onAccessibilityAction({ nativeEvent: { actionName: 'Choose voice' } }); });
     expect(session.calls).toContain('pause:quiet');
     const done = r.root.find((n) => n.props.accessibilityLabel === 'Done' && !!n.props.onPress);
     expect(done.props.accessibilityRole).toBe('button');
@@ -199,7 +199,7 @@ describe('pausing from the screen', () => {
     const { r, button } = render(phase);
     act(() => button().props.onLongPress());
     act(() => button().props.onMagicTap());
-    act(() => button().props.onAccessibilityAction({ nativeEvent: { actionName: 'pause' } }));
+    act(() => button().props.onAccessibilityAction({ nativeEvent: { actionName: 'Pause or resume' } }));
     expect(session.calls).toEqual(['togglePause', 'togglePause', 'togglePause']);
     expect(announceForVoiceOver).toHaveBeenCalledTimes(3);
     act(() => r.unmount());
@@ -295,6 +295,96 @@ describe('recovery', () => {
     const surfaces = r.root.findAll((n) => !!n.props.pressRetentionOffset && !!n.props.onPress && typeof n.type !== 'string');
     expect(surfaces.length).toBeGreaterThanOrEqual(2);
     for (const s of surfaces) expect(s.props.pressRetentionOffset).toEqual({ top: 0, bottom: 0, left: 0, right: 0 });
+    act(() => r.unmount());
+  });
+});
+
+const main = (r: ReactTestRenderer) => r.root.find((n) => n.props.accessibilityLabel === 'Tyto. Tap to talk' && !!n.props.onAccessibilityAction);
+const render = () => {
+  let r!: ReactTestRenderer;
+  act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
+  return r;
+};
+
+describe('VoiceOver on the new architecture', () => {
+  it('names every action the way it should be heard: Fabric reads the name and ignores the label', () => {
+    const r = render();
+    const actions = main(r).props.accessibilityActions as { name: string; label?: string }[];
+    expect(actions.map((a) => a.name)).toEqual([
+      'Pause or resume', 'Done speaking', 'Help', 'Choose voice', 'Home, keeps your draft',
+    ]);
+    for (const a of actions) expect(a.label).toBe(a.name);
+    act(() => r.unmount());
+  });
+
+  it('delivers the two-finger double-tap: iOS only asks for onAccessibilityMagicTap', () => {
+    const { create } = require('react-native/Libraries/ReactNative/ReactFabricPublicInstance/ReactNativeAttributePayload');
+    const base = require('react-native/Libraries/NativeComponent/PlatformBaseViewConfig').default;
+    const r = render();
+    const views = r.root.findAll((n) => typeof n.type === 'string' && !!n.props.onMagicTap);
+    // The main control, and the screen itself for when focus is on Home.
+    expect(views.length).toBe(2);
+    for (const v of views) {
+      expect(create({ onAccessibilityMagicTap: v.props.onAccessibilityMagicTap }, base.validAttributes))
+        .toEqual({ onAccessibilityMagicTap: true });
+    }
+    act(() => r.unmount());
+  });
+
+  it('the hint tells someone who does not know the Actions rotor where Help is', () => {
+    const r = render();
+    expect(main(r).props.accessibilityHint).toContain('Swipe up or down for Help');
+    act(() => r.unmount());
+  });
+});
+
+describe('nothing starts behind the user', () => {
+  const vo = jest.requireMock('../../voice/voiceover');
+  const { AppState } = require('react-native');
+  let release: () => void;
+  let prev: string;
+  let real: any;
+  beforeEach(() => {
+    prev = AppState.currentState;
+    AppState.currentState = 'active';
+    real = vo.letVoiceOverFinish;
+    vo.letVoiceOverFinish = () => new Promise<void>((resolve) => { release = resolve; });
+  });
+  afterEach(() => { vo.letVoiceOverFinish = real; AppState.currentState = prev; });
+
+  it.each(['Home, keeps your draft', 'Choose voice'])('"%s" while VoiceOver is still reading cancels the automatic start', async (name) => {
+    let r!: ReactTestRenderer;
+    act(() => { r = TestRenderer.create(React.createElement(MainScreen, { autoStart: true })); });
+    await act(async () => { main(r).props.onAccessibilityAction({ nativeEvent: { actionName: name } }); });
+    await act(async () => { release(); });
+    expect(session.calls).not.toContain('start');
+    act(() => r.unmount());
+  });
+
+  it('under VoiceOver a recovery choice waits for VoiceOver before Tyto answers', async () => {
+    const { AccessibilityInfo } = require('react-native');
+    const readScreenReader = AccessibilityInfo.isScreenReaderEnabled;
+    AccessibilityInfo.isScreenReaderEnabled = async () => true;
+    let r!: ReactTestRenderer;
+    await act(async () => { r = TestRenderer.create(React.createElement(MainScreen)); });
+    setTask({ kind: 'none', unresolvedSend: true });
+    act(() => r.root.find((n) => n.props.accessibilityLabel === 'Options' && !!n.props.onPress).props.onPress());
+    act(() => r.root.find((n) => n.props.accessibilityLabel === 'Check sent' && !!n.props.onPress).props.onPress());
+    await act(async () => { await new Promise((res) => setTimeout(res, 40)); });
+    expect(session.calls).not.toContain('perform:check sent');
+    await act(async () => { release(); });
+    expect(session.calls).toContain('perform:check sent');
+    AccessibilityInfo.isScreenReaderEnabled = readScreenReader;
+    act(() => r.unmount());
+  });
+});
+
+describe('largest text sizes', () => {
+  it('bounds the lower field and lets it scroll, so it never pushes off screen', () => {
+    const r = render();
+    const scroller = r.root.findAll((n) => (n.type as any) === 'RCTScrollView')
+      .filter((s) => s.findAll((n) => (n.type as any) === 'Text' && n.props.children === 'Tap to start').length);
+    expect(scroller).toHaveLength(1);
     act(() => r.unmount());
   });
 });
