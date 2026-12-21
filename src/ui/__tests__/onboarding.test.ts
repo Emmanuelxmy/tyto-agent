@@ -111,8 +111,8 @@ it('walks through the concise 4-step flow and auto-transitions after ready narra
   expect(mockSaid[0]).toBe("Hi, I'm Tyto. I can read and reply to your emails by voice. Tap to get started.");
 
   await tap();
-  expect(words()).toBe("Let's hear you. | Microphone and speech recognition. | Continue | Tap anywhere");
-  expect(mockSaid[1]).toBe('I need to hear you. Please allow microphone and speech recognition when your iPhone asks. Tap to continue.');
+  expect(words()).toBe("Let's hear you. | Uses Apple speech recognition. | Continue | Tap anywhere");
+  expect(mockSaid[1]).toBe("I need to hear you. Tyto uses Apple speech recognition, which may process your voice on Apple's servers. Please allow microphone and speech recognition when your iPhone asks. Tap to continue.");
 
   await tap();
   expect(words()).toContain('Connect your Gmail.');
@@ -163,7 +163,7 @@ it('communicates step and action to VoiceOver, waits for VoiceOver before speaki
   await tap();
   expect(pressable().props.accessibilityLabel).toBe("Step 2 of 4. Let's hear you. Continue.");
   expect(pressable().props.accessibilityHint).toBe('Double-tap anywhere to continue.');
-  expect(mockSaid[1]).toBe('I need to hear you. Please allow microphone and speech recognition when your iPhone asks. Double-tap to continue.');
+  expect(mockSaid[1]).toBe("I need to hear you. Tyto uses Apple speech recognition, which may process your voice on Apple's servers. Please allow microphone and speech recognition when your iPhone asks. Double-tap to continue.");
 
   await tap();
   expect(pressable().props.accessibilityLabel).toBe('Step 3 of 4. Connect your Gmail. Connect Gmail.');

@@ -1360,7 +1360,7 @@ export class Assistant {
           after: () => this.deps.account.manageSubscription(),
         };
       case 'privacy':
-        return { say: "Your email never leaves this phone. Tyto reads it only when you ask, and sends only after you say send. To understand you and tidy up what you dictate, only your own words go to Anthropic's Claude, which doesn't train on them. An email you haven't finished is kept on this phone until you send or cancel it. Nothing is sold or shared. Say 'delete my data' anytime to erase what Tyto keeps here." };
+        return { say: "Tyto talks to Gmail directly from your iPhone, reads mail only when you ask, and sends only after you say send. Incoming email bodies and original reply subjects are kept out of Tyto's server and AI. Only your spoken requests and outgoing drafts go through Tyto's service to Anthropic's Claude. Apple speech recognition turns your speech into text and may process audio and short name hints on Apple's servers. Nothing is sold or used for ads. Leave any draft and say 'delete my data' anytime to sign out and erase Tyto's Keychain data on this phone. Full details are at tyto dot celyct dot com slash privacy." };
       case 'yes': return this.yes(expected);
       case 'no':
         if (expected === 'delete_data') return { say: 'Okay, nothing was deleted.' };

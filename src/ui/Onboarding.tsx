@@ -51,8 +51,8 @@ const SCRIPT: Record<Step, StepCopy> = {
   mic: {
     stepNumber: 2,
     title: "Let's hear you.",
-    subtitle: 'Microphone and speech recognition.',
-    say: (g) => `I need to hear you. Please allow microphone and speech recognition when your iPhone asks. ${g} to continue.`,
+    subtitle: 'Uses Apple speech recognition.',
+    say: (g) => `I need to hear you. Tyto uses Apple speech recognition, which may process your voice on Apple's servers. Please allow microphone and speech recognition when your iPhone asks. ${g} to continue.`,
     action: 'Continue',
     hintAction: 'to continue',
   },
