@@ -801,3 +801,53 @@ describe('send safety: accessible voice recovery, address verification & privacy
     expect(pick.say).toContain('sarah dot lee at gmail');
   });
 });
+
+describe('what must have been heard, and warned about, before a send', () => {
+  const start = async () => {
+    const made = makeDeps({ people: { sarah: [SARAH] }, ai: { reviseEmail: async (d) => ({ subject: d.subject, body: `${d.body} Thanks.` }) } });
+    const a = new Assistant(made.deps);
+    await a.handle('email sarah');
+    return { ...made, a, readback: await a.handle('hello there') };
+  };
+
+  it('a readback cut off before the recipient was spoken does not count', async () => {
+    const { a, mail, readback } = await start();
+    readback.onSpoken?.('stopped', 1); // "To…"
+    const again = await a.handle('send');
+    expect(mail.sent).toHaveLength(0);
+    expect(again.say).toMatch(/hasn't gone.*Sarah Jones/);
+    again.onSpoken?.('stopped', 40);
+    expect((await a.handle('send')).say).toBe('Sent to Sarah Jones.');
+    expect(mail.sent).toHaveLength(1);
+  });
+
+  it('cut off after the recipient, "send" still works', async () => {
+    const { a, mail, readback } = await start();
+    readback.onSpoken?.('stopped', 4);
+    await a.handle('send');
+    expect(mail.sent).toHaveLength(1);
+  });
+
+  it.each([
+    [['make it shorter']], [['make it shorter', 'undo']], [['use my original words']],
+    [['change hello to hi']], [['write exactly: hello there']], [['start over', 'hello there']],
+  ])('after a send that may have gone, %j does not remove the duplicate warning', async (edits) => {
+    const { a, mail, readback } = await start();
+    readback.onSpoken?.('done');
+    mail.failSendOnce(new GmailError('network', 0));
+    expect((await a.handle('send')).say).toMatch(/can't tell if that sent/);
+    (await a.handle('read it back')).onSpoken?.('done');
+    let last = '';
+    for (const e of edits) {
+      const t = await a.handle(e);
+      last = t.say;
+      t.onSpoken?.('done');
+    }
+    expect(last).toMatch(/may already have sent/);
+    expect((await a.handle('send')).say).toMatch(/duplicate/);
+    expect(mail.sent).toHaveLength(0);
+    (await a.handle('read it back')).onSpoken?.('done');
+    await a.handle('send anyway');
+    expect(mail.sent).toHaveLength(1);
+  });
+});

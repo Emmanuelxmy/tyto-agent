@@ -234,7 +234,7 @@ export async function simulate(c: Conversation): Promise<Result> {
     said.push(last.say);
     problems.push(...manners(last.say, step));
     await last.after?.();
-    last.onSpoken?.(cutNext ? 'stopped' : 'done', cutNext ? 3 : undefined);
+    last.onSpoken?.(cutNext ? 'stopped' : 'done', cutNext ? 6 : undefined);
     // Tyto may carry on by itself (reading on); a person hears it.
     if (!cutNext && last.then === 'advance') {
       const more = await a.advance();

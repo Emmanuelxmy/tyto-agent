@@ -130,6 +130,8 @@ export const LEAVE_HINT = 'To step away, say "leave the draft" or tap Home at th
 const DUPLICATE_CONFIRM_PROMPT = 'Say "check sent", "send anyway", "change it", or "cancel".';
 const DUPLICATE_WARNING = 'Warning: your last attempt may already have sent, so sending again could send a duplicate. ';
 
+const countWords = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
 function draftSnapshot(d: ReadyDraft): string {
   return JSON.stringify([
     d.to,
@@ -278,6 +280,8 @@ export class Composer {
   private lastReadbackOutcome: SpeakOutcome | 'pending' | null = null;
   private lastListenId: number | null = null;
   private affirmed = false;
+  // An earlier attempt may have gone. Rewording the draft doesn't change that, so
+  // only a different recipient, a confirmed send or giving the draft up ends it.
   private duplicateRisk = false;
   private lastSendAttempt: SendIdentifiers | null = null;
 
@@ -807,8 +811,6 @@ export class Composer {
         this.said.push(text);
         this.draft.subject = capitalizeSentence(text).replace(/[.]$/, '');
         this.draftVersion += 1;
-        this.duplicateRisk = false;
-        this.lastSendAttempt = null;
         this.step = 'confirm';
         return { turn: this.makeReadbackTurn('Okay. ') };
       case 'body':
@@ -979,11 +981,14 @@ export class Composer {
 
   private async setRecipient(contact: Contact, spoken: string, expectedTurnSeq = this.turnSeq): Promise<Turn> {
     if (spoken && !looksLikeEmail(spoken)) this.contacts.remember(spoken, contact).catch(() => {});
+    const previous = this.draft.to;
     this.draft.to = contact.email;
     this.draft.toName = callThem(contact, this.found);
     this.draftVersion += 1;
-    this.duplicateRisk = false;
-    this.lastSendAttempt = null;
+    if (contact.email !== previous) {
+      this.duplicateRisk = false;
+      this.lastSendAttempt = null;
+    }
     this.invalidateReview();
     this.candidates = [];
     if (this.pendingMessage) {
@@ -1041,8 +1046,6 @@ export class Composer {
     this.draft.body = drafted.body;
     this.draft.subject = this.draft.reply ? replySubject(this.draft.reply.originalSubject) : drafted.subject;
     this.draftVersion += 1;
-    this.duplicateRisk = false;
-    this.lastSendAttempt = null;
     this.step = 'confirm';
     this.spellAsked = false;
     if (lostNegation(dictation, drafted.body)) this.lostNot = this.draftVersion;
@@ -1121,8 +1124,6 @@ export class Composer {
     this.originalDictation = text.trim();
     this.draft.body = polished.body;
     this.draftVersion += 1;
-    this.duplicateRisk = false;
-    this.lastSendAttempt = null;
     this.step = 'confirm';
     this.spellAsked = false;
     return this.checkSpelling(this.pendingDoubt, this.pendingKnown) ?? this.makeReadbackTurn(notice || 'Okay. ');
@@ -1174,8 +1175,6 @@ export class Composer {
     this.draft.body = version.body;
     if (!this.draft.reply) this.draft.subject = version.subject;
     this.draftVersion += 1;
-    this.duplicateRisk = false;
-    this.lastSendAttempt = null;
     this.step = 'confirm';
   }
 
@@ -1188,11 +1187,16 @@ export class Composer {
     const issuedTurnSeq = this.turnSeq;
     this.pendingReadback = { token, draftVersion: version, snapshot };
     this.lastReadbackOutcome = 'pending';
+    const say = `${prefix}${this.readback()}`;
+    // Everything up to who it goes to (and where, if replies go elsewhere).
+    const who = this.replyNote || this.draft.toName;
+    const mustHear = countWords(say.slice(0, say.indexOf(who, prefix.length) + who.length));
     return {
-      say: `${prefix}${this.readback()}`,
+      say,
       allowVoiceBargeIn: false,
-      onSpoken: (outcome: SpeakOutcome) => {
-        this.recordReadbackOutcome(token, version, snapshot, issuedTurnSeq, outcome);
+      onSpoken: (outcome: SpeakOutcome, words?: number) => {
+        const heardWho = outcome === 'done' || words === undefined || words >= mustHear;
+        this.recordReadbackOutcome(token, version, snapshot, issuedTurnSeq, outcome, heardWho);
       },
     };
   }
@@ -1203,6 +1207,7 @@ export class Composer {
     snapshot: string,
     issuedTurnSeq: number,
     outcome: SpeakOutcome,
+    heardWho: boolean,
   ): void {
     if (!this.pendingReadback || this.pendingReadback.token !== token) return;
     if (this.step !== 'confirm' || this.draftVersion !== version || draftSnapshot(this.draft) !== snapshot) return;
@@ -1210,8 +1215,9 @@ export class Composer {
     this.pendingReadback = null;
     this.lastReadbackOutcome = outcome;
     // Once the draft has been read out, "send" works, even if they cut the
-    // reading short. Only a reading that never played at all doesn't count.
-    if (outcome !== 'failed') {
+    // reading short. A reading that never played, or stopped before saying who
+    // it goes to, doesn't count.
+    if (outcome !== 'failed' && heardWho) {
       this.completedReadback = {
         token,
         draftVersion: version,
@@ -1334,8 +1340,6 @@ export class Composer {
       this.keepVersion();
       this.draft.body = capitalizeSentence(this.originalDictation);
       this.draftVersion += 1;
-      this.duplicateRisk = false;
-      this.lastSendAttempt = null;
       return { turn: this.makeReadbackTurn('Restored your original words. ') };
     }
     if (RESEND_ANYWAY.has(said)) {
@@ -1374,8 +1378,6 @@ export class Composer {
       }
       this.step = 'to';
       this.draftVersion += 1;
-      this.duplicateRisk = false;
-      this.lastSendAttempt = null;
       this.invalidateReview();
       return { turn: { say: 'Who should it go to instead?' } };
     }
@@ -1577,8 +1579,6 @@ export class Composer {
     if (!isReply && next.subject) this.draft.subject = next.subject;
     this.draftVersion += 1;
     if (lost) this.lostNot = this.draftVersion;
-    this.duplicateRisk = false;
-    this.lastSendAttempt = null;
     this.step = 'confirm';
     return this.makeReadbackTurn('Okay. ');
   }
@@ -1611,8 +1611,6 @@ export class Composer {
     this.draft.body = '';
     this.originalDictation = '';
     this.draftVersion += 1;
-    this.duplicateRisk = false;
-    this.lastSendAttempt = null;
     this.invalidateReview();
     return { say: 'Okay, say the message again.', listen: 'dictation' };
   }
@@ -1639,8 +1637,6 @@ export class Composer {
     if (CHANGE_RECIPIENT.has(said) && !this.draft.reply) {
       this.step = 'to';
       this.draftVersion += 1;
-      this.duplicateRisk = false;
-      this.lastSendAttempt = null;
       this.invalidateReview();
       return { say: 'Who should it go to instead?' };
     }
@@ -1671,8 +1667,6 @@ export class Composer {
     this.said.push(text);
     this.draft.body = capitalizeSentence(words);
     this.draftVersion += 1;
-    this.duplicateRisk = false;
-    this.lastSendAttempt = null;
     this.step = 'confirm';
     return this.makeReadbackTurn('Okay, word for word. ');
   }
@@ -1697,8 +1691,6 @@ export class Composer {
     if (body !== null) this.draft.body = body;
     if (subject !== null) this.draft.subject = subject;
     this.draftVersion += 1;
-    this.duplicateRisk = false;
-    this.lastSendAttempt = null;
     this.step = 'confirm';
     return this.makeReadbackTurn(times > 1 ? `Okay, I changed ${times === 2 ? 'both' : `all ${times}`}. ` : 'Okay. ');
   }
@@ -1752,8 +1744,6 @@ export class Composer {
     if (!this.draft.reply) this.draft.subject = revised.subject;
     this.draftVersion += 1;
     if (lost) this.lostNot = this.draftVersion;
-    this.duplicateRisk = false;
-    this.lastSendAttempt = null;
     return this.makeReadbackTurn('Okay. ');
   }
 }

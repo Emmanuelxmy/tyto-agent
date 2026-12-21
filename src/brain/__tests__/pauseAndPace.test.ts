@@ -346,6 +346,7 @@ describe('sending and pausing', () => {
     r.convo.pause(); await settle();
     await r.tap();
     expect(r.last()).toMatch(/^Here's your draft/);
+    r.cutAfter(9); // "Here's your draft. Your reply to Sarah Jones. …"
     await r.tap(); // cut the readback short
     await r.hear('send');
     expect(r.mail.sent).toHaveLength(1);
