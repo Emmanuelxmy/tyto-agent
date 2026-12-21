@@ -104,21 +104,54 @@ const anyOf = (word: string) => new RegExp(`\\b(?:${spellings(word).map(escape).
 
 export interface Swap { from: string; to: string }
 
+// Numbers, times, days and months: words that can only mean themselves.
+export function isLiteral(word: string): boolean {
+  const w = word.toLowerCase();
+  return /^\d{1,4}(?::\d\d)?(?: ?[ap]m)?$/.test(w) || ONES.includes(w) || (w !== '' && TENS.includes(w))
+    || /^(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|noon|midday|midnight|january|february|march|april|may|june|july|august|september|october|november|december)$/.test(w);
+}
+
+// Two requests in one breath, or a description of the change rather than the
+// words to put in. Those need the editor, not a find-and-replace.
+const SECOND_REQUEST = /\b(?:and|then|but|also)\b.*\b(?:drop|remove|delete|cut|take|add|change|make|say|mention|tell|ask|move|put|swap|replace|leave|include|fix|sign)\b/;
+const DESCRIBES = /^(?:a|an|something|somewhere|be|more|less|sound|say|include|mention)\b/;
+// "tell her it's not urgent", "i'm not coming": a sentence with a "not" in it.
+const NOT_A_CORRECTION = /^(?:say|tell|ask|add|mention|please)\b|\b(?:i|i'm|i'll|i've|i'd|it's|that's|we|we're|you|you're|he|he's|she|she's|they|they're|is|am|are|was|were|do|does|did|will|would|can|could|should|may|might|must|have|has|had|be|or)$/;
+
 // "I said fifteen, not fifty", "change Friday to Monday", "Monday instead of Friday"
 export function swapIn(said: string): Swap | null {
   const s = said.replace(/^(?:(?:no+|yes|yeah|ok|okay|wait|sorry|but|actually|hang on|please|can you|could you|just) )+/, '');
-  let m = s.match(/^(?:change|make|switch|swap) (?:the |that )?(.{1,40}?) (?:to|into|for|with) (.{1,60})$/);
-  if (m && !/^(?:it|that|this|subject|tone|the subject)$/.test(m[1])) return { from: m[1], to: m[2] };
-  m = s.match(/^(?:i (?:said|meant|mean)|it'?s|it should be|that should be|say|make (?:it|that)|should say)? ?(.{1,40}?),? (?:not|instead of|rather than) (.{1,40})$/);
-  return m && m[1].split(' ').length <= 4 && m[2].split(' ').length <= 4 ? { from: m[2], to: m[1] } : null;
+  if (SECOND_REQUEST.test(s)) return null;
+  let m = s.match(/^(change|make|switch|swap) (the |that )?(.{1,40}?) (?:to|into|for|with) (.{1,60})$/);
+  if (m) {
+    const [, verb, article, from, to] = m;
+    // "change the meeting to Friday" moves the meeting; "make sure to…" isn't a swap.
+    const literal = isLiteral(from);
+    if (/^(?:it|that|this|subject|tone|the subject)$/.test(from) || ((article || verb === 'make') && !literal) || DESCRIBES.test(to)) return null;
+    return { from, to };
+  }
+  const cued = /^(?:no|nope)\b/.test(said) || /\b(?:instead of|rather than)\b/.test(s);
+  m = s.match(/^(i (?:said|meant|mean) |it's |it should be |that should be |should say |say |make (?:it|that) )?(.{1,40}?),? (?:not|instead of|rather than) (.{1,40})$/);
+  if (!m) return null;
+  const [, cue, to, from] = m;
+  if (to.split(' ').length > 4 || from.split(' ').length > 4 || NOT_A_CORRECTION.test(to)) return null;
+  // Without "I said" or "no", only like-for-like counts: "Monday not Friday".
+  return cue || cued || (isLiteral(to) && isLiteral(from)) ? { from, to } : null;
 }
 
 // The message with that one thing changed, or null if it isn't there to change.
 export function applySwap(body: string, { from, to }: Swap): string | null {
   const re = anyOf(from);
   if (!re.test(body)) return null;
-  return body.replace(anyOf(from), (found) => (/^[A-Z]/.test(found) || /^(?:mon|tues|wednes|thurs|fri|satur|sun)day$/.test(to) ? to.charAt(0).toUpperCase() + to.slice(1) : to));
+  const figures = spellings(to).find((w) => /^\d+$/.test(w));
+  return body.replace(anyOf(from), (found, at: number) => {
+    // Inside a time or a price, figures stay figures: 4:50 becomes 4:15.
+    if (figures && /^\d/.test(found) && /[:$£€.]$/.test(body.slice(0, at))) return figures;
+    return /^[A-Z]/.test(found) || /^(?:mon|tues|wednes|thurs|fri|satur|sun)day$/.test(to) ? to.charAt(0).toUpperCase() + to.slice(1) : to;
+  });
 }
+
+export const countOf = (text: string, word: string) => text.match(anyOf(word))?.length ?? 0;
 
 // Dictation that corrects itself ("four works, actually make that four
 // fifteen"), for when the AI that normally tidies it can't be reached. Only a

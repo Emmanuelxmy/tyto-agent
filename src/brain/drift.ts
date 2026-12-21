@@ -9,6 +9,10 @@ const UNITS: Record<string, number> = {
 };
 const TENS: Record<string, number> = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
 const DAYS = /\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\b(?:today|tonight|tomorrow|yesterday)\b/g;
+// "may" and "march" are too often ordinary words.
+const MONTHS = /\b(?:january|february|april|june|july|august|september|october|november|december)\b/g;
+// Numbers written out. "one" and "first" turn up in ordinary sentences.
+const WRITTEN = /\b(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b/g;
 // Things people say that a tidy draft writes as figures.
 const IMPLIED: [RegExp, number[]][] = [[/\bhalf\b/, [30, 50]], [/\bquarter\b/, [15, 45, 25]], [/\bnoon\b|\bmidday\b|\bmidnight\b/, [12]], [/\bcouple\b/, [2]], [/\bdozen\b/, [12]], [/\bhundred\b/, [100]], [/\bthousand\b/, [1000]]];
 
@@ -50,14 +54,59 @@ export function unsaid(draft: string, said: string): string[] {
     if (n === 0 || heard.has(n) || (m[0].length > 2 && digits.includes(m[0].replace(/,/g, '')))) continue;
     found.push(m[0]);
   }
+  for (const m of plain.matchAll(WRITTEN)) if (![...numbersIn(m[0])].some((n) => heard.has(n))) found.push(m[0]);
+  for (const m of plain.matchAll(MONTHS)) if (!spoken.includes(m[0])) found.push(m[0][0].toUpperCase() + m[0].slice(1));
   for (const m of plain.matchAll(DAYS)) if (!spoken.includes(m[0])) found.push(m[0].replace(/^(?:mon|tues|wednes|thurs|fri|satur|sun)/, (d) => d[0].toUpperCase() + d.slice(1)));
   return Array.from(new Set(found));
 }
 
+// Promises that would bind them: only theirs to make.
+const PROMISE = /\b(?:i|we)(?:'ll| will| can| promise to| am going to|'m going to) (?:also |definitely )?(pay|send|call|bring|buy|cover|promise|guarantee|book|pick up|drop off|let you know|follow up|get back to you|be there|join)\b/g;
+const PROMISED: Record<string, RegExp> = {
+  pay: /\b(?:pay|paid|paying|payment|on me|treat)/, send: /\b(?:send|sent)/, buy: /\b(?:buy|bought|get)/, bring: /\b(?:bring|brought)/,
+  book: /\bbook/, 'let you know': /\blet (?:you|him|her|them) know|\btell (?:you|him|her|them)/, 'get back to you': /\bget(?:ting)? back/,
+  'follow up': /\bfollow(?:ing)? up/, 'be there': /\bthere\b|\bcoming\b|\bmake it\b/, join: /\bjoin|\bcoming\b|\bcome\b/,
+};
+
+function promisesNobodyMade(draft: string, said: string): string[] {
+  return Array.from(draft.toLowerCase().matchAll(PROMISE))
+    .filter((m) => !(PROMISED[m[1]] ?? new RegExp(`\\b${m[1].split(' ')[0]}`)).test(said))
+    .map((m) => `“${m[0].replace(/^i\b/, 'I')}”`);
+}
+
+// "my car" turned into "your car", or back. "her gift" → "your gift" is fine:
+// it only counts when they used the opposite word for the same thing.
+function swappedOwners(draft: string, said: string): string[] {
+  return Array.from(draft.toLowerCase().matchAll(/\b(my|your) ([a-z]{3,})\b/g)).flatMap(([phrase, mine, thing]) => {
+    const other = `${mine === 'my' ? 'your' : 'my'} ${thing}`;
+    return said.includes(other) && !said.includes(phrase) ? [`“${phrase}” where you said “${other}”`] : [];
+  });
+}
+
+const NEGATION = /\b(?:not|no|never|nothing|nobody|none|neither|nor|cannot|without|unable)\b|n't\b/g;
+// Ordinary turns of phrase and self-corrections that a tidy draft rightly drops.
+const PASSING = /\b(?:no wait|wait no|no actually|actually no|no sorry|sorry no|why don't|don't forget|no problem|no worries)\b|^(?:no|nope)\b/g;
+const nots = (text: string) => text.toLowerCase().replace(/’/g, "'").replace(PASSING, ' ').match(NEGATION)?.length ?? 0;
+const ASKED_TO_REMOVE = /\b(?:remove|drop|delete|cut|take (?:it |that )?out|leave out|shorter|shorten|trim|brief|rewrite|instead|accept|i can\b|i will|i'll|say yes|don't (?:say|mention|include))/;
+
+// Did a "not" go missing? With no instruction this is the first write-up, where
+// only losing every one counts, as the writer may fold two into one.
+export function lostNegation(before: string, after: string, instruction?: string): boolean {
+  if (instruction === undefined) return nots(before) > 0 && nots(after) === 0;
+  return nots(after) < nots(before) && !ASKED_TO_REMOVE.test(instruction.toLowerCase().replace(/’/g, "'"));
+}
+export const takenOutNot = 'Please check this: that took out a “not” or “no”.';
+
+const list = (items: string[]) => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0]);
+
 // What Tyto adds to the readback, or ''.
 export function unsaidNote(draft: string, said: string): string {
-  const extra = unsaid(draft, said).slice(0, 3);
-  if (!extra.length) return '';
-  const list = extra.length > 1 ? `${extra.slice(0, -1).join(', ')} and ${extra[extra.length - 1]}` : extra[0];
-  return `Please check this: the draft says ${list}, and I didn't hear you say that.`;
+  const heard = said.toLowerCase().replace(/’/g, "'");
+  const text = draft.replace(/’/g, "'");
+  const extra = [...unsaid(draft, said), ...promisesNobodyMade(text, heard)].slice(0, 3);
+  const owners = swappedOwners(text, heard).slice(0, 1);
+  return [
+    extra.length ? `Please check this: the draft says ${list(extra)}, and I didn't hear you say that.` : '',
+    owners.length ? `Please check this: it says ${owners[0]}.` : '',
+  ].filter(Boolean).join(' ');
 }
