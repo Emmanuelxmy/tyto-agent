@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { focusForVoiceOver } from '../voice/voiceover';
+import HomeBar from './HomeBar';
 import type { Insets } from './layout';
 import { colors, space, type } from './theme';
 
@@ -21,8 +22,9 @@ export default function Recovery(props: {
   recipient: string;
   insets: Insets;
   onChoose: (choice?: RecoveryChoice) => void;
+  onHome?: () => void;
 }) {
-  const { draftKept, recipient, insets, onChoose } = props;
+  const { draftKept, recipient, insets, onChoose, onHome } = props;
   const headingRef = useRef<Text>(null);
 
   useEffect(() => {
@@ -75,7 +77,7 @@ export default function Recovery(props: {
       </ScrollView>
 
       <Pressable
-        style={({ pressed }) => [styles.footer, { paddingBottom: insets.bottom + 16 }, pressed && styles.footerPressed]}
+        style={({ pressed }) => [styles.footer, { paddingBottom: onHome ? 16 : insets.bottom + 16 }, pressed && styles.footerPressed]}
         pressRetentionOffset={NO_STRETCH}
         onPress={() => onChoose()}
         accessibilityRole="button"
@@ -84,6 +86,7 @@ export default function Recovery(props: {
       >
         <Text style={[type.action, styles.ink, styles.center]}>Back to conversation</Text>
       </Pressable>
+      {onHome && <HomeBar onPress={onHome} />}
     </View>
   );
 }

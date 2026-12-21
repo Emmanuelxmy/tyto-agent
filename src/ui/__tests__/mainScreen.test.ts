@@ -38,6 +38,7 @@ jest.mock('../../session', () => {
       help: () => { calls.push('help'); return true; },
       start: () => calls.push('start'),
       end: () => calls.push('end'),
+      goHome: async () => { calls.push('goHome'); return { draftSaved: false, sendingInFlight: false, say: 'Home.' }; },
       perform: (c: string) => { calls.push(`perform:${c}`); return true; },
     },
   };
@@ -67,17 +68,36 @@ beforeEach(() => {
 afterEach(async () => { await new Promise((r) => setTimeout(r, 120)); });
 
 describe('MainScreen without graphics', () => {
-  it('renders the words and a single full-screen control without bottom pill buttons', () => {
+  it('offers Home in the main control\'s actions, so a draft can always be left without voice', async () => {
     let r!: ReactTestRenderer;
     act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
-    expect(texts(r.root)).toEqual(expect.arrayContaining(['Ready', 'Tap to start']));
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk']);
+    const main = r.root.find((n) => n.props.accessibilityLabel === 'Tyto. Tap to talk' && !!n.props.onAccessibilityAction);
+    expect(main.props.accessibilityActions).toEqual(expect.arrayContaining([{ name: 'home', label: 'Home, keeps your draft' }]));
+    await act(async () => { main.props.onAccessibilityAction({ nativeEvent: { actionName: 'home' } }); });
+    expect(session.calls).toContain('goHome');
+  });
+
+  it('renders the words, single full-screen control, and persistent independent Home button', () => {
+    let r!: ReactTestRenderer;
+    act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
+    expect(texts(r.root)).toEqual(expect.arrayContaining(['Ready', 'Tap to start', 'Home']));
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Home']);
+    const homeBtn = r.root.find((n) => n.props.accessibilityLabel === 'Home' && !!n.props.onPress);
+    expect(homeBtn.props.accessibilityRole).toBe('button');
+    expect(homeBtn.props.accessibilityHint).toBe('Saves your draft and returns to the home screen.');
+    expect(homeBtn.props.pressRetentionOffset).toEqual({ top: 0, bottom: 0, left: 0, right: 0 });
+
+    // Activating Home calls goHome and never triggers the main screen tap gesture.
+    act(() => { homeBtn.props.onPress(); });
+    expect(session.calls).toEqual(['goHome']);
+    expect(session.calls).not.toContain('tap');
+
     setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'speaking' });
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Home']);
     setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'listening', micReady: true });
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Home']);
     setTask({ kind: 'message', from: 'Maya Chen', subject: 'Studio visit', unresolvedSend: false }, { phase: 'idle', paused: true });
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Home']);
     act(() => r.unmount());
   });
 
@@ -198,7 +218,7 @@ describe('recovery', () => {
     expect(labelled(r.root)).not.toContain('Options');
     setTask(unknownWithDraft);
     expect(texts(r.root)).toContain('Send unconfirmed');
-    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Options']);
+    expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Options', 'Home']);
     act(() => r.unmount());
   });
 
@@ -211,7 +231,7 @@ describe('recovery', () => {
     expect(session.calls).toContain('pause:quiet');
     const heading = r.root.find((n) => n.props.accessibilityRole === 'header' && typeof n.type === 'string');
     expect([].concat(heading.props.children).join('')).toBe('Send unconfirmed');
-    expect(labelled(r.root)).toEqual(['Check sent', 'Read draft', 'Back to conversation']);
+    expect(labelled(r.root)).toEqual(['Check sent', 'Read draft', 'Back to conversation', 'Home']);
     expect(texts(r.root).join(' ')).not.toMatch(/\bSend\b(?! unconfirmed)/);
     // Back restores the main control without starting anything.
     const back = r.root.find((n) => n.props.accessibilityLabel === 'Back to conversation' && !!n.props.onPress);
@@ -239,7 +259,7 @@ describe('recovery', () => {
     act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
     setTask({ kind: 'none', unresolvedSend: true });
     act(() => r.root.find((n) => n.props.accessibilityLabel === 'Options' && !!n.props.onPress).props.onPress());
-    expect(labelled(r.root)).toEqual(['Check sent', 'Back to conversation']);
+    expect(labelled(r.root)).toEqual(['Check sent', 'Back to conversation', 'Home']);
     act(() => r.unmount());
   });
 

@@ -8,13 +8,20 @@ import { shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } fro
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, isPauseRequest, matchCommand, normalize } from './commands';
 import type { DraftStore } from './draftStore';
-import { asSpoken, Composer, ContactsDeps, ReadyDraft, SendIdentifiers } from './compose';
+import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
+import { asSpoken, Composer, ContactsDeps, ReadyDraft, SavedDraft, SendIdentifiers } from './compose';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
 import { differentSenders, isFrom, pick, pickByText } from './references';
 import { bare, eitherOr, isComplaint, isWrong, JUST_ACKNOWLEDGING, lookFor, meantInstead, mentions, pastComplaint, TOO_LONG, understand, WANTS_LESS_TALK } from './speech';
 import { memorySpellings, type SpellingMemory } from './spelling';
 import type { InputMeta, Turn } from './types';
 import type { SendEvent, TaskView } from './view';
+
+export interface HomeResult {
+  draftSaved: boolean;
+  sendingInFlight: boolean;
+  say: string;
+}
 
 export interface AssistantDeps {
   mail: Pick<Gmail, 'unread' | 'unreadInTab' | 'unreadAnywhere' | 'search' | 'summaries' | 'message' | 'send' | 'markRead' | 'archive' | 'unarchive' | 'trash' | 'untrash'> & {
@@ -77,7 +84,7 @@ const BRIEF_PATIENCE_MS = 4000;
 // Short enough that the gist of an email is the email.
 const SHORT_EMAIL = 110;
 
-type Expectation = 'read_first' | 'read_full' | 'reply_open' | 'sign_out' | 'archive' | 'trash' | 'read_tabs' | 'keep_reading' | 'delete_data' | 'check_inbox' | 'whose' | 'topic' | 'offer_help' | null;
+type Expectation = 'read_first' | 'read_full' | 'reply_open' | 'sign_out' | 'archive' | 'trash' | 'read_tabs' | 'keep_reading' | 'delete_data' | 'check_inbox' | 'whose' | 'topic' | 'offer_help' | 'leave_draft' | null;
 
 interface TabUnread {
   tab: Tab;
@@ -249,9 +256,13 @@ export class Assistant {
   private unheardReceipt = '';
   private savedDraft = ''; // what the draft store holds, as JSON
   private draftWrites: Promise<void> = Promise.resolve();
+  private homeEpoch = 0;
 
   private lastAction: { kind: 'archive' | 'trash'; threadId: string } | null = null;
   private misses = 0;      // in a row
+  private draftMisses = 0; // draft turns in a row that went nowhere
+  private lastDraftSay = '';
+  private offeredLeave = false;
   private justMissed = false;
   private hadChoice = false;
   private heardNow = '';
@@ -322,6 +333,23 @@ export class Assistant {
       else await store.clear();
     }).catch(() => {});
     return this.draftWrites;
+  }
+
+  // Persist a draft right now and report whether persistence actually succeeded,
+  // so Home never falsely announces "Draft saved." if storage failed.
+  private async persistDraftNow(saved: SavedDraft): Promise<boolean> {
+    const store = this.deps.drafts;
+    if (!store) return true;
+    await this.draftWrites.catch(() => {});
+    try {
+      const accountId = await this.currentAccountId();
+      if (!accountId) return false;
+      await store.set(accountId, saved);
+      this.savedDraft = JSON.stringify(saved);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async currentAccountId(): Promise<string | null> {
@@ -434,6 +462,78 @@ export class Assistant {
     this.keepDraft();
   }
 
+  private resetToNeutralHome(): void {
+    this.open = null;
+    this.openIndex = -1;
+    this.parts = [];
+    this.partIndex = 0;
+    this.openHasReadableText = false;
+    this.openMarkedRead = false;
+    this.openInterrupted = false;
+    this.openResumePart = 0;
+    this.openResumeWord = 0;
+    this.openUnheard = false;
+    this.openPaused = false;
+    this.list = [];
+    this.listHasMore = false;
+    this.listedUpTo = 0;
+    this.mentioned = [];
+    this.visited = [];
+    this.gistOf = null;
+    this.rivals = [];
+    this.expect = null;
+    this.choice = null;
+    this.replyingTo = null;
+    this.fragment = '';
+    this.nonStop = false;
+    this.heldStream = false;
+    this.leadIn = '';
+    this.misses = 0;
+    this.justMissed = false;
+    this.hadChoice = false;
+    this.heardNow = '';
+  }
+
+  // Return immediately to a neutral Home state from any conversation, draft,
+  // reading, confirmation, or error state. Never sends or discards a draft,
+  // never falsely claims a draft was saved, and never implies an already
+  // submitted Gmail send was cancelled.
+  async goHome(partial = ''): Promise<HomeResult> {
+    this.homeEpoch += 1;
+    this.resetToNeutralHome();
+
+    if (this.sendInFlight || this.composer.sending) {
+      return {
+        draftSaved: false,
+        sendingInFlight: true,
+        say: 'Home. Your email is still sending.',
+      };
+    }
+
+    let draftSaved = false;
+    if (this.composer.active) {
+      const trimmed = partial.trim();
+      if (trimmed && !isPauseRequest(trimmed)) {
+        this.composer.hold(trimmed);
+      }
+      const toSave = this.composer.hasUnsavedContent() ? this.composer.save() : null;
+      if (toSave) {
+        this.composer.park();
+        draftSaved = await this.persistDraftNow(toSave);
+      } else {
+        this.composer.cancel();
+      }
+    } else {
+      this.composer.invalidateReview();
+    }
+
+    return {
+      draftSaved,
+      sendingInFlight: false,
+      say: draftSaved ? 'Home. Draft saved.' : 'Home.',
+    };
+  }
+
   private greeting(): string {
     const hour = new Date(this.now).getHours();
     return hour < 5 ? 'Hello' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
@@ -523,6 +623,7 @@ export class Assistant {
     whose: 'Tyto asked whose email they mean.',
     topic: 'Tyto asked what the email is about.',
     offer_help: 'Tyto asked whether they want to hear what it can do.',
+    leave_draft: 'Tyto asked whether to set the draft email aside and leave it.',
   };
 
   async handle(text: string, meta?: InputMeta): Promise<Turn> {
@@ -530,6 +631,7 @@ export class Assistant {
     if (this.sendInFlight) {
       return { say: "I'm still sending your email. Please wait a moment." };
     }
+    const startHomeEpoch = this.homeEpoch;
     if (this.nonStop) this.heldStream = true;
     this.nonStop = false;
     // Keeps the place, and any question Tyto was asking.
@@ -537,7 +639,7 @@ export class Assistant {
     this.turnCount += 1;
     this.justMissed = false;
     const turn = await this.guard(() => this.route(text, meta));
-    if (meta?.signal?.aborted) return { say: '', quiet: true };
+    if (meta?.signal?.aborted || this.homeEpoch !== startHomeEpoch) return { say: '', quiet: true };
     if (!this.justMissed) this.misses = 0;
     this.keepDraft();
     return turn;
@@ -603,7 +705,10 @@ export class Assistant {
     this.heardNow = said;
     if (this.composer.active) {
       // "Stop" and "wait" stop Tyto. They never cost anyone their email.
-      if (matchCommand(text)?.kind === 'pause') return this.pauseTurn();
+      if (matchCommand(text)?.kind === 'pause' || isRepeatedStop(text)) return this.pauseTurn();
+      // Account, privacy and the way out work from anywhere in a draft.
+      const global = await this.globalInDraft(text);
+      if (global) return this.noteDraftTurn(global, false);
       const aside = await this.aside(text, said);
       if (aside) return aside;
       const parkedBefore = this.composer.parkedName;
@@ -614,12 +719,21 @@ export class Assistant {
       // something else. The draft waits where it is unless it clearly is.
       if ('unclear' in outcome) {
         const other = await this.elsewhere(text, said);
-        if (other) return other;
+        if (other) return this.noteDraftTurn(other, false);
+        const stuck = this.stuckInDraft();
+        if (stuck) return stuck;
         // Venting isn't a request to change anything. Say only what matters.
         const vent = understand(text);
-        if (isComplaint(vent.said) || (vent.upset && !bare(vent.said))) return { say: 'Not sent.' };
-        return outcome.turn;
+        if (isComplaint(vent.said) || (vent.upset && !bare(vent.said))) return this.noteDraftTurn({ say: 'Not sent.' }, true);
+        return this.noteDraftTurn(outcome.turn, true);
       }
+      // The same answer twice running is no answer at all.
+      const repeated = 'turn' in outcome && this.composer.active && !!outcome.turn.say && outcome.turn.say === this.lastDraftSay;
+      if (repeated) {
+        const stuck = this.stuckInDraft();
+        if (stuck) return stuck;
+      }
+      if ('turn' in outcome) this.noteDraftTurn(outcome.turn, repeated);
       const turn = 'send' in outcome ? await this.send(outcome.send, outcome.identifiers) : outcome.turn;
       if (this.composer.active) return turn;
       const kept = this.composer.parkedName !== parkedBefore;
@@ -938,6 +1052,103 @@ export class Assistant {
     return this.reply(m[1], asSpoken(text, m[2]));
   }
 
+  // ─── Never trapped in a draft ──────────────────────────────────────────────
+
+  // Remembers what the draft last said, and how many turns in a row went nowhere.
+  private noteDraftTurn(turn: Turn, missed: boolean): Turn {
+    this.draftMisses = missed ? this.draftMisses + 1 : 0;
+    if (!missed) this.offeredLeave = false;
+    this.lastDraftSay = turn.say;
+    return turn;
+  }
+
+  // Two misses: offer the way out. More: set the draft aside and give them
+  // back control. Null while it's still worth another try.
+  private stuckInDraft(): Turn | null {
+    const misses = this.draftMisses + 1;
+    if (misses < 2) return null;
+    if (!this.offeredLeave) {
+      this.offeredLeave = true;
+      this.draftMisses = misses;
+      this.expect = 'leave_draft';
+      this.lastDraftSay = '';
+      const unsent = this.composer.stage === 'review' ? 'Not sent. ' : '';
+      return { say: `${unsent}You're editing a draft. Would you like to leave it? Your draft will be kept.` };
+    }
+    this.expect = null;
+    return this.leaveDraft("I'm not following, so I've stepped out of the draft.");
+  }
+
+  // Sets the draft aside, kept, and hands control back.
+  private leaveDraft(lead = 'Okay.'): Turn {
+    const worth = !!this.composer.draftName;
+    const name = this.composer.draftName;
+    this.composer.invalidateReview();
+    this.draftMisses = 0;
+    this.offeredLeave = false;
+    this.lastDraftSay = '';
+    if (!worth) {
+      this.composer.cancel();
+      return { say: lead === 'Okay.' ? "Okay, I've stepped out of that email." : lead };
+    }
+    this.composer.park();
+    return { say: `${lead} I've kept your draft to ${name || 'them'}. Say "my draft" to go back to it.` };
+  }
+
+  private draftStillHere(): string {
+    const name = this.composer.draftName;
+    return this.composer.active ? ` Your draft${name ? ` to ${name}` : ''} is still here.` : '';
+  }
+
+  // What has to work in every state of a draft: data deletion, signing out,
+  // privacy, subscription, leaving, and answers to those questions.
+  private async globalInDraft(text: string): Promise<Turn | null> {
+    const expected = this.expect;
+    if (expected === 'delete_data' || expected === 'sign_out' || expected === 'leave_draft') {
+      this.expect = null;
+      const yes = isPlainYes(text) || (expected !== 'delete_data' && matchCommand(text)?.kind === 'yes');
+      if (expected === 'delete_data') {
+        if (yes) return this.yes('delete_data');
+        if (this.globalKind(text) === 'delete_data') {
+          // Asked again: they want it, so say plainly how to confirm.
+          this.expect = 'delete_data';
+          const a = "I'm ready to erase it all. To confirm, say yes. Anything else keeps everything.";
+          const b = 'Nothing is erased until you say yes. Say yes to erase it, or anything else to keep it.';
+          return { say: this.lastDraftSay === a ? b : a };
+        }
+        if (!isLeaveDraft(text) && !this.globalKind(text)) {
+          return { say: `Okay, nothing was deleted.${this.draftStillHere()}` };
+        }
+      } else if (expected === 'sign_out') {
+        if (yes) return this.run({ kind: 'sign_out' }, null);
+        if (!isLeaveDraft(text) && !this.globalKind(text)) return { say: `Okay, you're still signed in.${this.draftStillHere()}` };
+      } else {
+        if (yes || isLeaveDraft(text)) return this.leaveDraft();
+        if (matchCommand(text)?.kind === 'no') {
+          this.draftMisses = 0;
+          return this.composer.resumePrompt() ?? { say: 'Okay.' };
+        }
+      }
+    }
+    if (isLeaveDraft(text) && !(isBareBack(text) && this.composer.canGoBack)) {
+      const toInbox = /\b(?:inbox|e-?mails?|mail)\b/.test(core(text));
+      const left = this.leaveDraft();
+      if (!toInbox) return left;
+      const inbox = await this.checkInbox();
+      return { ...inbox, say: `${left.say} ${inbox.say}` };
+    }
+    const kind = this.globalKind(text);
+    if (!kind) return null;
+    const turn = await this.run({ kind } as Command, null);
+    if (kind === 'delete_data' || kind === 'sign_out') return turn;
+    return turn.then === 'end' ? turn : { ...turn, say: `${turn.say}${this.draftStillHere()}` };
+  }
+
+  private globalKind(text: string): 'delete_data' | 'sign_out' | 'privacy' | 'subscription' | null {
+    const kind = matchCommand(text)?.kind;
+    return kind === 'delete_data' || kind === 'sign_out' || kind === 'privacy' || kind === 'subscription' ? kind : null;
+  }
+
   // ─── While a draft is open ─────────────────────────────────────────────────
 
   // Some remarks aren't about the draft's wording: a question about the email
@@ -992,6 +1203,13 @@ export class Assistant {
     const ai = await this.deps.ai.interpret(text, 'Tyto read a draft back and asked whether to send or change it.', this.situation(), this.recent);
     if (!ai) return null;
     if (ai.command.kind === 'unknown') return ai.say && ai.chat && !CLAIMS.test(ai.say) ? { say: ai.say } : null;
+    // Account and privacy requests are answered with the draft left open; the
+    // AI's reading can only ever lead to a question, never to the act.
+    if (ai.command.kind === 'delete_data' || ai.command.kind === 'privacy' || ai.command.kind === 'subscription') {
+      const turn = await this.run(ai.command, null, text);
+      return ai.command.kind === 'delete_data' ? turn : { ...turn, say: `${turn.say}${this.draftStillHere()}` };
+    }
+    if (ai.command.kind === 'sign_out') return this.confirmFirst('sign_out');
     if (!LEAVES_DRAFT.has(ai.command.kind)) return null;
     this.composer.park();
     const name = this.composer.parkedName;
@@ -1131,7 +1349,7 @@ export class Assistant {
         };
       case 'delete_data':
         this.expect = 'delete_data';
-        return { say: "This signs you out and erases everything Tyto keeps on this phone: your sign-in, your settings, and the names it remembers. Your emails aren't touched. Should I go ahead?" };
+        return { say: `This signs you out and erases everything Tyto keeps on this phone: your sign-in, your settings, and the names it remembers.${this.composer.active || this.composer.parkedName ? ' Your unsent draft would be erased too.' : ''} Your emails aren't touched. Should I go ahead?` };
       case 'subscription':
         if (!(this.deps.account.subscriptionsOn?.() ?? PAYWALL_ENABLED)) {
           return { say: "Tyto is currently free, so there's nothing to pay or cancel. If you subscribed before, you'll find it in iPhone Settings, under your name, in Subscriptions." };
@@ -1173,6 +1391,7 @@ export class Assistant {
       case 'keep_reading': return this.continue();
       case 'check_inbox': return this.checkInbox();
       case 'delete_data':
+        this.composer.forgetAll();
         return {
           say: "Done. I've signed you out and erased everything Tyto stored on this phone.",
           then: 'end',
@@ -1196,7 +1415,7 @@ export class Assistant {
   private help(): Turn {
     if (this.open) return { say: `Ask me anything about ${spokenName(this.open.from)}'s email, tell me what to write back, or ask for the exact words. I can file it, bin it, or move on too.` };
     if (this.list.length) return { say: 'Give me a name or a number and I\'ll tell you what it says. Or ask for all of them, or your other tabs.' };
-    return { say: "Just talk to me. Ask what's new, or what someone said. Tell me what to write and who to, and I'll read it back before it goes. I can file things away and find old ones too." };
+    return { say: "Just talk to me. Ask what's new, or what someone said. Tell me what to write and who to, and I'll read it back before it goes. I can file things away and find old ones too. Say pause to stop me, or tap Home at the bottom to start fresh." };
   }
 
   // ─── Reading ───────────────────────────────────────────────────────────────

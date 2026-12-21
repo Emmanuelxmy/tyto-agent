@@ -26,7 +26,7 @@ jest.mock('../useAccessibility', () => ({
 }));
 jest.mock('../../auth/google', () => ({ signIn: async () => mockState.signIn }));
 jest.mock('../../lib/onboarding', () => ({ markOnboarded: jest.fn(async () => {}) }));
-jest.mock('../../voice/cues', () => ({ cues: { tap: jest.fn(), success: jest.fn() } }));
+jest.mock('../../voice/cues', () => ({ cues: { tap: jest.fn(), success: jest.fn(), home: jest.fn() } }));
 jest.mock('../../voice/listener', () => ({
   listener: {
     hasPermission: async () => mockState.mic,
@@ -61,12 +61,15 @@ async function mount(reconnect = false) {
     r = TestRenderer.create(React.createElement(Onboarding, { reconnect, onDone: done }));
   });
 }
-const pressable = () => r.root.findAll((n) => !!n.props.onPress)[0];
+const pressable = () => r.root.findAll((n) => !!n.props.onPress && n.props.accessibilityLabel !== 'Home')[0];
+const homeButton = () => r.root.findAll((n) => !!n.props.onPress && n.props.accessibilityLabel === 'Home')[0];
 const tap = () => act(async () => { await pressable().props.onPress(); });
+const tapHome = () => act(async () => { await homeButton().props.onPress(); });
 const words = () =>
   r.root
     .findAll((n) => (n.type as any) === 'Text')
     .map((n) => [].concat(n.props.children).join(''))
+    .filter((t) => t !== 'Home')
     .join(' | ');
 
 beforeEach(() => {
@@ -124,7 +127,9 @@ it('walks through the concise 4-step flow and auto-transitions after ready narra
   await tap();
   expect(markOnboarded).toHaveBeenCalledTimes(1);
   expect(words()).toBe("You're ready. | Try saying “Check my email.”");
-  expect(mockSaid[3]).toBe("You're all set. After the chime, try saying check my email.");
+  expect(mockSaid[3]).toBe(
+    "You're all set. Tap Home at the bottom anytime to save a draft and return here. After the chime, try saying check my email.",
+  );
   expect(done).toHaveBeenCalledTimes(1);
 });
 
@@ -169,8 +174,33 @@ it('communicates step and action to VoiceOver, waits for VoiceOver before speaki
   expect(pressable().props.accessibilityLabel).toBe("Step 4 of 4. You're ready.");
   expect(pressable().props.accessibilityHint).toBeUndefined();
   expect(mockLetVoFinish).toHaveBeenCalledTimes(4);
-  expect(mockSaid[3]).toBe("You're all set. After the chime, try saying check my email.");
+  expect(mockSaid[3]).toBe(
+    "You're all set. Double-tap Home at the bottom anytime to save a draft and return here. After the chime, try saying check my email.",
+  );
   expect(done).toHaveBeenCalledTimes(1);
+});
+
+it('provides Home navigation during incomplete setup without bypassing permissions or authentication', async () => {
+  await mount();
+  expect(homeButton().props.accessibilityRole).toBe('button');
+  expect(homeButton().props.accessibilityHint).toBe('Returns to the start of setup.');
+
+  await tap();
+  expect(words()).toContain("Let's hear you.");
+  await tapHome();
+  expect(words()).toContain("Hi, I'm Tyto.");
+  expect(markOnboarded).not.toHaveBeenCalled();
+  expect(done).not.toHaveBeenCalled();
+
+  // Once setup is complete on the final step, Home lands cleanly without auto-starting listening.
+  mockState.speakOutcome = 'stopped';
+  await tap();
+  await tap();
+  await tap();
+  expect(words()).toContain("You're ready.");
+  expect(homeButton().props.accessibilityHint).toBe('Saves your draft and returns to the home screen.');
+  await tapHome();
+  expect(done).toHaveBeenCalledWith({ autoStart: false });
 });
 
 it('respects Reduce Motion by keeping Dust calm and skipping tap ripples', async () => {

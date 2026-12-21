@@ -112,6 +112,13 @@ export const cues = {
     if (!cueSettingsStore.get().haptics) return;
     Haptics.selectionAsync().catch(() => {});
   },
+  // Distinct, subtle tactile anchor when returning Home.
+  home(): void {
+    hapticImpact(Haptics.ImpactFeedbackStyle.Medium);
+    setTimeout(() => {
+      hapticImpact(Haptics.ImpactFeedbackStyle.Soft);
+    }, 65);
+  },
   // Stop any queued buildup beats (fast acceptance, failure, backgrounding).
   sendCancel(): void {
     clearSendBuildup();

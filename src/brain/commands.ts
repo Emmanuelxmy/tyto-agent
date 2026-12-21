@@ -74,7 +74,7 @@ export function normalize(text: string): string {
 }
 
 const LEADING_FILLER =
-  /^(?:hey tyto|hi tyto|ok tyto|okay tyto|tyto|hey|hi|ok|okay|so|um|uh|er|and|please|can you|could you|would you|will you|i want to|i wanna|i'd like to|i would like to|let's|lets|go ahead and|just|now|then)\s+/;
+  /^(?:hey tyto|hi tyto|ok tyto|okay tyto|tyto|hey|hi|ok|okay|so|um|uh|er|and|please|can you|could you|would you|will you|i want you to|i'd like you to|i need you to|i want to|i wanna|i'd like to|i would like to|let's|lets|go ahead and|just|now|then)\s+/;
 const TRAILING_FILLER = /\s+(?:please|thanks|thank you|for me|now|tyto)$/;
 
 function stripFillers(s: string): string {
@@ -139,7 +139,7 @@ type Rule = [RegExp, (m: RegExpMatchArray) => Command | null];
 
 const rules: Rule[] = [
   // ── account + data (before generic "delete") ──
-  [/^(?:delete|erase|wipe|clear|remove) (?:all )?(?:of )?(?:my )?(?:data|everything|account|information|info)$|^forget (?:me|everything|about me|my data|everything about me)$/, () => ({ kind: 'delete_data' })],
+  [/^(?:delete|erase|wipe|clear|remove|reset) (?:out )?(?:all )?(?:of )?(?:my |the )?(?:(?:tyto|account|personal|saved|stored|user|app) )*(?:data|account|information|info|details)(?: (?:from|on|in) (?:tyto|this phone|my phone|the app|this app))?$|^(?:delete|erase|wipe) (?:out )?everything(?: (?:tyto|you) (?:knows?|has|have|keeps?|stores?|saved?)(?: about me| on me)?)?$|^forget (?:me|everything|about me|my data|everything about me)$/, () => ({ kind: 'delete_data' })],
   [/^(?:sign|log) (?:me )?out(?: of (?:gmail|google|my account|tyto|my email))?$|^disconnect(?: (?:my )?(?:gmail|google|account|email))?$|^switch accounts?$|^use (?:a )?different (?:gmail )?account$/, () => ({ kind: 'sign_out' })],
   [/^privacy(?: policy)?$|^(?:what|how) (?:do you|does tyto|will you) (?:do with|handle|use|store|keep) my (?:data|e-?mails?|information|info|stuff)$|^is (?:this|tyto|it|my (?:data|e-?mail|inbox|information)) (?:private|safe|secure)$|^what can you (?:see|read|access)$|^who can see my (?:e-?mails?|data)$/, () => ({ kind: 'privacy' })],
 
@@ -150,7 +150,8 @@ const rules: Rule[] = [
   [/^(?:read )?(?:them )?one (?:at a time|by one)$|^(?:stop|wait|pause) (?:after|between) (?:each|every|each one|every one|each e-?mail|every e-?mail|them|e-?mails)$|^(?:stop reading continuously|stop continuous reading)$/, () => ({ kind: 'one_at_a_time' })],
   [/^(?:always|from now on) read (?:me )?(?:them|it|everything|e-?mails?|the (?:full|whole) (?:e-?mail|message|thing)|(?:e-?mails? |messages? |them |everything )?(?:in full|word for word|verbatim))$|^(?:don't|do not|never|stop) (?:summari[sz]e|summari[sz]ing|shorten|shortening)(?: (?:them|my e-?mails?|anything|things|for me))?$|^no (?:more )?summaries$/, () => ({ kind: 'prefer', full: true })],
   [/^(?:always )?(?:give me|start with|just give me) (?:the )?(?:main points?|highlights|summaries|short versions?)(?: first)?$|^(?:from now on|always) (?:summari[sz]e|give me the (?:gist|short version|main point))(?: (?:them|first))?$/, () => ({ kind: 'prefer', full: false })],
-  [/^(?:(?:go |get )?back to|finish|resume|continue|open|read)(?: me)? (?:my|the|that) (?:draft|reply|e-?mail i was writing|message i was writing)$|^where'?s my draft$|^what about my draft$/, () => ({ kind: 'resume_draft' })],
+  [/^(?:(?:go |get )?back to|finish|resume|continue|open|read)(?: me)? (?:my|the|that) (?:draft|reply|e-?mail i was writing|message i was writing)$|^where'?s my draft$|^what about my draft$|^(?:my|the) draft$|^(?:go |take me |get )?back to (?:my |the )?draft$/, () => ({ kind: 'resume_draft' })],
+  [/^(?:go|take me|bring me|get me|back) (?:back )?to (?:my |the )?inbox$|^(?:my |the )?inbox please$/, () => ({ kind: 'check_inbox' })],
 
   // ── questions about an email ──
   [/^(?:so )?(?:what|whats|what's) (?:did|does|do) (?:that|it|they|he|she|this|you think they|you think he|you think she) mean(?: by (?:that|it|this))?$|^what (?:was|is) (?:that|this|it) supposed to mean$|^i don'?t (?:understand|get)(?: (?:it|that|this|what they mean))?$/, () => ({ kind: 'meaning' })],
@@ -264,7 +265,7 @@ const rules: Rule[] = [
   [/^(?:what|which) (?:version|build)(?: (?:is this|are you|am i (?:on|using)|of tyto(?: is this)?))?$|^(?:version|build)(?: number)?$/, () => ({ kind: 'version' })],
 
   // ── conversation ──
-  [/^(?:pause|pause (?:tyto|listening|reading|it|that|for (?:a|one) (?:moment|minute|second|bit))|stop|stop listening|stop talking|stop reading|be quiet|quiet|shut up|wait|wait a (?:minute|moment|second|sec)|hold on|hang on|(?:give me )?(?:a|one|just a) (?:minute|moment|second|sec)|give me a bit|let me think(?: about it)?|i need a (?:moment|second|minute)|i'?ll think about it|not yet i'?m thinking|be right back|i'?ll be right back)$/, () => ({ kind: 'pause' })],
+  [/^(?:pause|pause (?:tyto|listening|reading|it|that|for (?:a|one) (?:moment|minute|second|bit))|(?:stop|wait)(?: (?:stop|wait))+|stop|stop listening|stop talking|stop reading|be quiet|quiet|shut up|wait|wait a (?:minute|moment|second|sec)|hold on|hang on|(?:give me )?(?:a|one|just a) (?:minute|moment|second|sec)|give me a bit|let me think(?: about it)?|i need a (?:moment|second|minute)|i'?ll think about it|not yet i'?m thinking|be right back|i'?ll be right back)$/, () => ({ kind: 'pause' })],
   [/^how many (?:new |unread )?(?:e-?mails?|messages?|mails?)(?: (?:do i have|have i got|are there|is there))?(?: left| now| today)?$/, () => ({ kind: 'check_inbox' })],
   [/^(?:who are you|what are you|what is this|what is tyto|what's tyto|who is this|who am i talking to)$/, () => ({ kind: 'identity' })],
   [/^(?:help|help me|what can (?:you do|i say|i ask)|what do i say|what should i say|how does this work|how do i use this|how do i use you|what are my options|options|commands|i'?m lost|i'?m stuck|i'?m confused|i don'?t know|i don'?t know what to say)$/, () => ({ kind: 'help' })],
