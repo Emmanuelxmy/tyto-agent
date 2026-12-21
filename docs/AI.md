@@ -17,8 +17,17 @@ Default `AI_ROUTING=sonnet-first`:
 Stop, pause, repeat, interrupt, send and the other plain commands never reach
 the server: the phone matches them itself, instantly.
 
-Haiku is never run alongside Sonnet on the same request (the legacy
-`smartWithBackup` did that); it is called only when Sonnet fails.
+Under `sonnet-first`, Haiku is never run alongside Sonnet on the same request
+(the legacy `smartWithBackup` did that). If Haiku fails on a plain command,
+Sonnet answers instead.
+
+### Deadlines
+
+The phone gives up after 12 s. The server gives a request 10.5 s from its
+arrival, including the Google token check (3 s at most). Sonnet gets 8 s,
+Haiku 5 s when it goes first and whatever is left when it is the fallback. No
+call uses the SDK's own timeout or retry. A refused, cut-off or unreadable
+answer counts as a failure, and the model's words are never logged.
 
 ### Settings (Vercel environment, no app build)
 
@@ -29,7 +38,7 @@ Haiku is never run alongside Sonnet on the same request (the legacy
 | `AI_FAST_MODEL` | `claude-haiku-5-5` | plain commands and fallback |
 | `AI_SMART_EFFORT` | `low` (`medium` under legacy) | Sonnet's effort for understanding |
 | `AI_WRITE_EFFORT` | `medium` | Sonnet's effort for draft, review and revise |
-| `DAILY_REQUEST_LIMIT` | 400 | per person per day |
+| `DAILY_REQUEST_LIMIT` | 400 | per person per day, per server instance; blank or not a number means 400 |
 
 ## Talking about a draft
 
@@ -81,22 +90,28 @@ needs its own consent screen and privacy policy wording before it ships.
 ## Versions and compatibility
 
 New app builds send `interpret` v4, `draft` v2 and `review`. An older server
-answers 400; the app steps back (v4 → v3 → v2 for interpret; old `draft` and
-`confirm` + `revise` for writing) and remembers. Older apps keep getting the
+answers 400 to a version or task it does not know; the app steps back (v4 → v3
+→ v2 for interpret; old `draft` and `confirm` + `revise` for writing) and
+remembers. A server from before `draft` v2 may ignore the extra fields and
+answer with its old prompt, which also works. Older apps keep getting the
 prompts they were tested with. So server and app can be deployed or rolled
 back in either order.
 
 ## Privacy boundary (unchanged)
 
-Only the user's own words and their own draft go to the server; never email
-content, senders, addresses, subjects or contacts. The situation line is
+Only the user's own words and their own draft go to the server; the app never
+adds email content, senders, addresses, subjects or contacts from Gmail. The situation line is
 generic ("an email is open").
 
-The writer may greet the person by name, but the name never leaves the
-phone: the app sends `greet: true`, the model writes `[name]`, and the phone
-fills in the first name the user spoke. Any occurrence of that name in the
-draft or their words is sent as `[name]` too. A name that is also an ordinary
-word ("Will", "May") is masked only when capitalized.
+For greetings the app sends `greet: true`, the model writes `[name]`, and the
+phone fills in the first name the user spoke. In writing requests (`draft`,
+`review`, `revise`, `confirm`) that first name is sent as `[name]`; one that is
+also an ordinary word ("Will", "May") is masked only when capitalized. This is
+not a guarantee about names: `interpret` sends what they said as they said it
+("email Priya"), and surnames and other names they speak are not masked.
+
+Nothing filters what they say. If they hear an email
+and repeat its words or names, those are their words and are sent.
 
 Things that would make Tyto smarter but need a separate consent decision and
 a privacy policy change before anyone builds them:
