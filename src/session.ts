@@ -4,8 +4,8 @@ import { manageSubscription, PAYWALL_ENABLED } from './billing/subscription';
 import { authStore, getAccountId, signOut } from './auth/google';
 import { Assistant } from './brain/assistant';
 import { Conversation } from './brain/conversation';
-import { secureDraftStore } from './brain/draftStore';
-import { securePendingSendStore } from './brain/pendingSend';
+import { type DraftStore, secureDraftStore } from './brain/draftStore';
+import { type PendingSendStore, securePendingSendStore } from './brain/pendingSend';
 import { SendSignal } from './brain/sendSignal';
 import { memorySpellings, type SpellingMemory } from './brain/spelling';
 import { memoryStyle, type StyleMemory } from './brain/compose';
@@ -64,7 +64,39 @@ readKey(KEYS.writingStyle)
   .catch(() => {});
 const style: StyleMemory = { notes: () => styleStore.notes(), add: (n) => styleStore.add(n) };
 
+// Names they've spelled and how they like to write are one person's.
+function forgetPersonal(): void {
+  spellingStore = memorySpellings({}, saveSpellings);
+  styleStore = memoryStyle([], saveStyle);
+}
+
+// The keychain as one assistant may use it. A reply that arrives after someone
+// else has signed in belongs to nobody: it must not save the last person's
+// draft under the new account, or clear the new account's records.
+interface Scope { live: boolean }
+let scope: Scope = { live: true };
+function scopedStores(mine: Scope): { drafts: DraftStore; pendingSend: PendingSendStore } {
+  return {
+    drafts: {
+      get: async (id) => (mine.live ? secureDraftStore.get(id) : null),
+      set: async (id, draft) => {
+        if (!mine.live) throw new Error('signed out');
+        await secureDraftStore.set(id, draft);
+      },
+      clear: async () => { if (mine.live) await secureDraftStore.clear(); },
+    },
+    pendingSend: {
+      get: async (id) => (mine.live ? securePendingSendStore.get(id) : null),
+      set: async (record) => { if (mine.live) await securePendingSendStore.set(record); },
+      clear: async (id) => { if (mine.live) await securePendingSendStore.clear(id); },
+    },
+  };
+}
+
 function makeAssistant(): Assistant {
+  scope.live = false;
+  const mine: Scope = { live: true };
+  scope = mine;
   const next = new Assistant({
     spellings,
     style,
@@ -80,31 +112,31 @@ function makeAssistant(): Assistant {
       inFull: () => readInFull,
       setInFull: (full) => {
         readInFull = full;
-        return writeKey(KEYS.readInFull, full ? 'yes' : 'no');
+        return writeKey(KEYS.readInFull, full ? 'yes' : 'no').then(() => {});
       },
     },
     account: {
       canModify: () => authStore.get().canModify,
       id: getAccountId,
       signOut: async () => {
+        mine.live = false;
         await signOut();
         resetSession();
       },
       manageSubscription,
       subscriptionsOn: () => PAYWALL_ENABLED,
       deleteEverything: async () => {
+        mine.live = false;
         await signOut();
         await wipeAll();
         readInFull = false;
-        spellingStore = memorySpellings({}, saveSpellings);
-        styleStore = memoryStyle([], saveStyle);
+        forgetPersonal();
         await loadVoiceSettings();
         await resetOnboarded();
         resetSession();
       },
     },
-    pendingSend: securePendingSendStore,
-    drafts: secureDraftStore,
+    ...scopedStores(mine),
     version: spokenVersion,
     // A fresh scope per assistant: a late answer meant for a signed-out
     // account can't reach the screen or the haptics.
@@ -145,7 +177,8 @@ export async function adoptAccount(): Promise<void> {
   if (now === before) return;
   // Also when the last account is unknown: the names could be anyone's, and
   // they are looked up again when needed.
-  await deleteKey(KEYS.contacts);
+  forgetPersonal();
+  await Promise.all([KEYS.contacts, KEYS.spellings, KEYS.writingStyle].map(deleteKey));
   resetSession();
 }
 

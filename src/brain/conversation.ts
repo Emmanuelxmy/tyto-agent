@@ -144,6 +144,10 @@ export class Conversation {
   private screenCommand: ScreenCommand | null = null;
   private cutOff = false;
   private bargeInTriggered = false;
+  // Tapped after an answer was ready but before a word of it was spoken.
+  private skipSpeech = false;
+  // The one line Tyto says with no conversation running ("Home. Draft saved.").
+  private announcing = false;
   private speakingTurn: Turn | null = null;
   private dictating = false;
   private activeTurnAbort: AbortController | null = null;
@@ -205,7 +209,9 @@ export class Conversation {
 
   start(): void {
     if (this.running) return;
+    this.hushAnnouncement();
     this.running = true;
+    this.skipSpeech = false;
     const epoch = ++this.epoch;
     const resumed = this.state.get().paused;
     this.state.set((s) => ({ ...s, paused: false, status: statusFor(s.phase, false) }));
@@ -240,7 +246,10 @@ export class Conversation {
   // spoken "stop"/"wait"/"pause", Pause/Stop button, Magic Tap, and calls.
   // Returns false if nothing was running.
   pause(opts: { quiet?: boolean; detectedAt?: number } = {}): boolean {
-    if (!this.running) return false;
+    if (!this.running) {
+      this.hushAnnouncement();
+      return false;
+    }
     this.halt(true, opts.detectedAt);
     if (!opts.quiet) this.deps.cues.ended().catch(() => {});
     return true;
@@ -251,9 +260,18 @@ export class Conversation {
     if (!this.pause()) this.start();
   }
 
+  // The Home line belongs to no turn, so whatever happens next silences it.
+  // Left playing, it would go straight into the microphone of the new turn.
+  private hushAnnouncement(): void {
+    if (!this.announcing) return;
+    this.announcing = false;
+    this.deps.speaker.stop();
+  }
+
   // Stop immediately and silently, with nothing to come back to (signed out).
   end(): void {
     if (!this.running) {
+      this.hushAnnouncement();
       this.state.set((s) => (s.paused ? { ...s, paused: false, status: 'ready' } : s));
       return;
     }
@@ -278,7 +296,9 @@ export class Conversation {
 
   private async runGoHome(): Promise<HomeResult> {
     const detectedAt = Date.now();
-    const partial = this.deps.listener.partial?.() ?? '';
+    // Only words from an open dictation. Between turns the recognizer can still
+    // hold the last ones, which the draft already has.
+    const partial = this.dictating || this.bargeInTriggered ? this.deps.listener.partial?.() ?? '' : '';
     const prevStatus = this.state.get().status;
     this.deps.cues.home?.();
 
@@ -300,6 +320,9 @@ export class Conversation {
     this.deps.listener.cancel();
     this.deps.brain.onSessionEnd?.();
     this.deps.keepAwake.off();
+    // Before anything slow: a tap while the draft is being saved must count as
+    // a new start, not go to a turn that has already ended.
+    this.setPhase('idle', { paused: false, heard: '', listenMode: undefined });
 
     const result: HomeResult = this.deps.brain.goHome
       ? await this.deps.brain.goHome(partial)
@@ -322,10 +345,13 @@ export class Conversation {
         await this.deps.cues.beforeSpeak().catch(() => {});
         if (this.epoch !== homeEpoch) return result;
       }
+      this.announcing = true;
       try {
         await this.deps.speaker.speak(result.say);
       } catch (e) {
         console.warn('[conversation] home speak', e);
+      } finally {
+        if (this.epoch === homeEpoch) this.announcing = false;
       }
     }
 
@@ -342,7 +368,8 @@ export class Conversation {
     this.deps.speaker.stop(Date.now());
     const cancel = this.cancelThinking;
     this.cancelThinking = null;
-    cancel?.();
+    if (cancel) cancel();
+    else this.skipSpeech = true;
   }
 
   private abortActiveTurn(): void {
@@ -393,6 +420,16 @@ export class Conversation {
     const turn = this.speakingTurn;
     this.speakingTurn = null;
     turn?.onSpoken?.(outcome, this.deps.speaker.wordsSpoken?.());
+  }
+
+  // Whatever goes wrong inside the brain, the person hears about it.
+  private async ask(text: string, meta: InputMeta): Promise<Turn> {
+    try {
+      return await this.deps.brain.handle(text, meta);
+    } catch (e) {
+      console.warn('[conversation] brain', e);
+      return { say: 'Sorry, something went wrong on my end. Tap to try again.', then: 'end' };
+    }
   }
 
   // Wait for the brain, saying so once if it takes long, and allowing immediate
@@ -491,7 +528,7 @@ export class Conversation {
       this.activeTurnAbort = controller;
       const voiceOverRunning = await this.isVoiceOverOn();
       const thought = await this.think(
-        this.deps.brain.handle(chosen, {
+        this.ask(chosen, {
           startedAt: at,
           heardAt: at,
           turnId,
@@ -522,6 +559,7 @@ export class Conversation {
     let micRetried = false;
     try {
       while (this.alive(epoch)) {
+        let bargeInAllowed = false;
         if (turn.say && !turn.quiet) {
           if (this.deps.cues.beforeSpeak) {
             await this.deps.cues.beforeSpeak();
@@ -530,8 +568,16 @@ export class Conversation {
           this.cutOff = false;
           this.bargeInTriggered = false;
           this.speakingTurn = turn;
-          const bargeInAllowed = await this.canUseBargeIn(turn);
+          bargeInAllowed = await this.canUseBargeIn(turn);
           if (!this.alive(epoch)) return;
+        }
+        const skipped = this.skipSpeech;
+        this.skipSpeech = false;
+        if (turn.say && !turn.quiet && skipped) {
+          // Nothing was heard, so a readback here must not count as one.
+          this.cutOff = true;
+          this.reportSpoken('failed');
+        } else if (turn.say && !turn.quiet) {
           this.setPhase('speaking', {
             said: turn.say,
             listenMode: undefined,
@@ -622,6 +668,7 @@ export class Conversation {
           }
         }
 
+        this.finishedByTap = false;
         this.setPhase('listening', { heard: '', listenMode: nextMode });
         // Old order: chime, then start the mic. Starting the mic (audio mode
         // switch, engine, recognizer) takes a few hundred ms to over a second
@@ -640,7 +687,6 @@ export class Conversation {
           if (!this.alive(epoch)) return;
         }
 
-        this.finishedByTap = false;
         const listenId = ++this.listenSeq;
         const listenStartedAt = Date.now();
         this.dictating = nextMode === 'dictation';
@@ -670,7 +716,11 @@ export class Conversation {
         const promoted = fromBargeIn && this.deps.listener.promoteBargeInToListen
           ? this.deps.listener.promoteBargeInToListen(nextMode, this.deps.brain.hints(), onReady, listenOpts)
           : null;
-        const result = await (promoted ?? this.deps.listener.listen(nextMode, this.deps.brain.hints(), onReady, listenOpts));
+        // A tap while the mic was still being set up had nothing to finish yet.
+        // It means the same as a tap with nothing said.
+        const result: ListenResult = this.finishedByTap && !promoted
+          ? { kind: 'silence' }
+          : await (promoted ?? this.deps.listener.listen(nextMode, this.deps.brain.hints(), onReady, listenOpts));
         if (cueBackstop) clearTimeout(cueBackstop);
         if (!this.alive(epoch) || listenId !== this.listenSeq) return;
         this.dictating = false;
@@ -708,7 +758,7 @@ export class Conversation {
               ? { interruptedSpeech: true, bargeInMs: result.bargeInMs }
               : {}),
           };
-          const thought = await this.think(this.deps.brain.handle(result.text, meta), epoch);
+          const thought = await this.think(this.ask(result.text, meta), epoch);
           if (this.activeTurnAbort === controller) this.activeTurnAbort = null;
           if (!this.alive(epoch)) return;
           if (thought.cancelled) {

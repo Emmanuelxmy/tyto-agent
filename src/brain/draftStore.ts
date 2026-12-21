@@ -7,6 +7,7 @@ import type { SavedDraft } from './compose';
 // A restored draft always has to be read back again before it can be sent.
 export interface DraftStore {
   get(accountId: string): Promise<SavedDraft | null>;
+  // Rejects if it could not be stored, so nobody is told it was.
   set(accountId: string, draft: SavedDraft): Promise<void>;
   clear(): Promise<void>;
 }
@@ -41,6 +42,8 @@ export function parseSavedDraft(raw: string | null, accountId: string): SavedDra
 
 export const secureDraftStore: DraftStore = {
   get: async (accountId) => parseSavedDraft(await readKey(KEYS.draft), accountId),
-  set: (accountId, saved) => writeKey(KEYS.draft, JSON.stringify({ accountId, saved })),
+  set: async (accountId, saved) => {
+    if (!(await writeKey(KEYS.draft, JSON.stringify({ accountId, saved })))) throw new Error('draft not stored');
+  },
   clear: () => deleteKey(KEYS.draft),
 };

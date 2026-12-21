@@ -1,7 +1,8 @@
 const mockKeys = new Map<string, string>();
+let mockLocked = false;
 jest.mock('expo-secure-store', () => ({
   getItemAsync: async (k: string) => mockKeys.get(k) ?? null,
-  setItemAsync: async (k: string, v: string) => { mockKeys.set(k, v); },
+  setItemAsync: async (k: string, v: string) => { if (mockLocked) throw new Error('locked'); mockKeys.set(k, v); },
   deleteItemAsync: async (k: string) => { mockKeys.delete(k); },
 }));
 
@@ -94,4 +95,18 @@ describe('drafts survive Tyto being closed', () => {
       expect(parseSavedDraft(raw, 'x')).toBeNull();
     }
   });
+});
+
+it('says so instead of claiming a draft was saved when the keychain refuses it', async () => {
+  const { a } = await launch();
+  await draftReply(a);
+  await tick();
+  mockLocked = true;
+  try {
+    const home = await a.goHome();
+    expect(home.draftSaved).toBe(false);
+    expect(home.say).not.toMatch(/draft saved/i);
+  } finally {
+    mockLocked = false;
+  }
 });

@@ -33,11 +33,14 @@ export async function readKey(key: string): Promise<string | null> {
   }
 }
 
-export async function writeKey(key: string, value: string): Promise<void> {
+// False when the keychain refused (it can while the phone is locked). Anyone
+// about to say "saved" has to check.
+export async function writeKey(key: string, value: string): Promise<boolean> {
   try {
     await SecureStore.setItemAsync(key, value);
+    return true;
   } catch {
-    // Keychain can refuse writes when the device is locked; nothing to do.
+    return false;
   }
 }
 
