@@ -96,16 +96,69 @@ export const MAX_MS: Record<ListenMode, number> = { command: 30000, decision: 50
 // coming, and saying so beats reporting that the person said nothing.
 export const MIC_START_TIMEOUT_MS = 6000;
 // Loud surroundings look like speech to the level meter. Sound alone may hold
-// a turn open this much longer than the words would, and no more.
+// a turn open this much longer than the words would, and no more: little for a
+// command that already sounds finished, most for unfinished speech and
+// dictation, where cutting someone off costs far more than waiting.
 export const ENERGY_MAX_HOLD_MS = 4000;
+const ENERGY_HOLD_BY_PROFILE: Record<EndpointProfile, number> = {
+  complete_command: 1000,
+  standard_command: 1500,
+  dictation_starter: 2500,
+  hesitation: ENERGY_MAX_HOLD_MS,
+  dictation: ENERGY_MAX_HOLD_MS,
+  dictation_hesitation: ENERGY_MAX_HOLD_MS,
+};
 
 // Active voice energy (from iOS volumechange dB scale -2..10) delays silence
 // endpointing so ASR latency or slow speech never chops the user off mid-word.
+// The meter is the buffer's peak, so where a room sits on it depends on the
+// room, the microphone and iOS's gain. Speech has to stand this far above the
+// measured floor (1 unit is 5 dB) and never counts below the absolute value.
 const SPEECH_ENERGY_DB = 2.2;
+const SPEECH_ABOVE_FLOOR = 1.5;
+// The floor starts no higher than a quiet room, falls quickly to any dip, and
+// creeps up through constant sound until that sound stops counting as speech.
+const FLOOR_START_MAX = 1;
+const FLOOR_RISE_PER_S = 1;
 const SPEECH_ENERGY_HOLD_MS = 1000;
 const MAX_DICTATION_RESTARTS = 8;
 // Allow Apple's SFSpeechRecognitionTask time to emit the final syllable after stop().
-const STOP_FALLBACK_MS = 1800;
+export const STOP_FALLBACK_MS = 1800;
+// Shorter waits when the words already look complete: after they have been
+// still long enough to end the turn, or after a tap (which can land before the
+// last partial). New words restart the wait, never past STOP_FALLBACK_MS.
+export const STOP_GRACE_MS = 600;
+export const STOP_GRACE_TAP_MS = 900;
+// Words that act on mail get the recognizer's final answer if it can give one.
+const ACTS_ON_MAIL = /\b(?:send|delete|trash|discard)\b/i;
+
+export class NoiseFloor {
+  floor: number | undefined;
+  private at = 0;
+
+  // Whether this reading is loud enough, for this room, to be a voice.
+  isSpeech(level: number, now: number): boolean {
+    const before = this.floor ?? Math.min(level, FLOOR_START_MAX);
+    const seconds = this.floor === undefined ? 0 : Math.min(500, now - this.at) / 1000;
+    this.at = now;
+    this.floor = level < before ? (before + level) / 2 : Math.min(level, before + FLOOR_RISE_PER_S * seconds);
+    return level >= Math.max(SPEECH_ENERGY_DB, before + SPEECH_ABOVE_FLOOR);
+  }
+}
+
+// The words alone: a recognizer re-sending them with new capitals, punctuation
+// or spacing has heard nothing new.
+function wordsOf(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/['’‘`]/g, '')
+    .replace(/[.,!?;:…"“”()\-–—]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+type SettledBy = 'end' | 'grace' | 'other';
+type Trigger = 'quiet' | 'sound_cap' | 'no_speech' | 'max_length' | 'asked';
 const MAX_ALTERNATIVES = 5;
 // A microphone that opened this long after Tyto's voice stopped cannot have
 // recorded it: loudspeaker output and room echo are gone well within it. Such
@@ -129,6 +182,12 @@ interface Session {
   lastChangeAt: number;
   lastFinalAt: number;
   lastSpeechEnergyAt: number;
+  noise: NoiseFloor;
+  // Timing only, never words.
+  peakLevel?: number;
+  unchangedResults: number;
+  trigger?: Trigger;
+  stoppedAt?: number;
   intent: 'listening' | 'finishing' | 'cancelling';
   endpointReason: EndpointReason;
   endpointProfile?: EndpointProfile;
@@ -165,6 +224,7 @@ interface BargeInSession {
   lastChangeAt: number;
   lastFinalAt: number;
   lastSpeechEnergyAt: number;
+  noise: NoiseFloor;
   nativeStarted: boolean;
   nativeActive: boolean;
   triggered: boolean;
@@ -255,6 +315,7 @@ export class Listener {
       lastChangeAt: now,
       lastFinalAt: 0,
       lastSpeechEnergyAt: 0,
+      noise: new NoiseFloor(),
       nativeStarted: false,
       nativeActive: true,
       triggered: false,
@@ -315,6 +376,8 @@ export class Listener {
         lastChangeAt: b.lastChangeAt || now,
         lastFinalAt: b.lastFinalAt,
         lastSpeechEnergyAt: b.lastSpeechEnergyAt,
+        noise: b.noise,
+        unchangedResults: 0,
         intent: 'listening',
         endpointReason: 'silence',
         nativeStarted: b.nativeStarted,
@@ -380,6 +443,8 @@ export class Listener {
         lastChangeAt: now,
         lastFinalAt: 0,
         lastSpeechEnergyAt: 0,
+        noise: new NoiseFloor(),
+        unchangedResults: 0,
         intent: 'listening',
         endpointReason: 'silence',
         nativeStarted: false,
@@ -439,6 +504,7 @@ export class Listener {
     const s = this.session;
     if (!s || s.intent !== 'listening') return;
     s.endpointReason = reason;
+    s.trigger = 'asked';
     this.stopNative(s, 'finishing');
   }
 
@@ -512,13 +578,15 @@ export class Listener {
     const db = typeof e?.value === 'number' ? e.value : 0;
     const now = Date.now();
     if (this.bargeIn?.nativeStarted) {
-      if (db >= SPEECH_ENERGY_DB) this.bargeIn.lastSpeechEnergyAt = now;
+      if (this.bargeIn.noise.isSpeech(db, now)) this.bargeIn.lastSpeechEnergyAt = now;
       return;
     }
-    if (this.session?.nativeStarted) {
+    const s = this.session;
+    if (s?.nativeStarted) {
       micLevelStore.set(Math.max(0, Math.min(1, (db - 1) / 6)));
-      if (db >= SPEECH_ENERGY_DB) {
-        this.session.lastSpeechEnergyAt = now;
+      s.peakLevel = Math.max(s.peakLevel ?? db, db);
+      if (s.noise.isSpeech(db, now)) {
+        s.lastSpeechEnergyAt = now;
       }
     }
   }
@@ -550,6 +618,8 @@ export class Listener {
     // Ignore late recognition results from a previous session before the new
     // native session has actually started, or once cancelled.
     if (!s || !s.nativeStarted || s.intent === 'cancelling') return;
+    // The body is already cut at "that's all"; a late final would put it back.
+    if (s.intent === 'finishing' && s.endpointReason === 'explicitDone') return;
     const rawAlts = extractAlternatives(e);
     if (!rawAlts.length) return;
 
@@ -582,6 +652,7 @@ export class Listener {
         s.currentAlternatives = [];
         s.lastChangeAt = now;
         s.endpointReason = 'explicitDone';
+        s.trigger = 'asked';
         partialTextStore.set(check.body);
         this.stopNative(s, 'finishing');
         return;
@@ -591,6 +662,7 @@ export class Listener {
     // Keep N-best alternatives for final context-aware selection without
     // prematurely locking onto an unstable partial transcript.
     s.lastAlternatives = alts;
+    const before = wordsOf(this.text(s));
 
     if (e?.isFinal) {
       // Only apply N-best context disambiguation when banking a finalized
@@ -604,14 +676,19 @@ export class Listener {
       s.echoPrefix = [];
       s.lastFinalAt = now;
     } else {
-      if (topText === s.current && alts.length === s.currentAlternatives.length) return;
       s.current = topText;
       s.currentAlternatives = alts;
     }
-    s.lastChangeAt = now;
 
     const full = this.text(s);
     partialTextStore.set(full);
+    // Only new words restart the silence timer.
+    if (wordsOf(full) === before) {
+      s.unchangedResults += 1;
+      return;
+    }
+    s.lastChangeAt = now;
+    if (s.intent === 'finishing') this.waitForFinal(s);
   }
 
   private onBargeInResult(b: BargeInSession, e: any) {
@@ -632,6 +709,7 @@ export class Listener {
       b.echoPrefix = all.slice(0, all.length - tokenizeSpeech(cleaned).length);
     }
     b.lastAlternatives = [{ ...rawAlts[0], transcript: cleaned }, ...rawAlts.slice(1)];
+    const before = wordsOf(mergeTranscript(b.committed, b.current));
     if (e?.isFinal) {
       b.committed = mergeTranscript(b.committed, cleaned);
       b.current = '';
@@ -639,7 +717,7 @@ export class Listener {
     } else {
       b.current = cleaned;
     }
-    b.lastChangeAt = now;
+    if (wordsOf(mergeTranscript(b.committed, b.current)) !== before) b.lastChangeAt = now;
     if (e?.isFinal) b.echoPrefix = [];
     if (!b.triggered) {
       b.triggered = true;
@@ -747,7 +825,7 @@ export class Listener {
       this.restartDictation(s);
       return;
     }
-    this.settleWithText(s);
+    this.settleWithText(s, 'end');
   }
 
   private shouldRestartDictation(s: Session): boolean {
@@ -791,7 +869,8 @@ export class Listener {
       const { pauseMs, profile } = adaptivePauseThreshold(s.mode, said);
       const quiet = !recentlySpoke && now - lastActivityAt > pauseMs;
       // No new words for this long: whatever the meter hears isn't them.
-      if (quiet || now - s.lastChangeAt > pauseMs + ENERGY_MAX_HOLD_MS) {
+      if (quiet || now - s.lastChangeAt > pauseMs + ENERGY_HOLD_BY_PROFILE[profile]) {
+        s.trigger = quiet ? 'quiet' : 'sound_cap';
         s.endpointReason = 'silence';
         s.endpointProfile = profile;
         return this.stopNative(s, 'finishing');
@@ -801,20 +880,43 @@ export class Listener {
     const waited = now - (s.readyAt ?? s.startedAt);
     if (!said && waited > NO_SPEECH_MS[s.mode] + (recentlySpoke ? ENERGY_MAX_HOLD_MS : 0)) {
       s.endpointReason = 'silence';
+      s.trigger = 'no_speech';
       return this.stopNative(s, 'finishing');
     }
     if (now - s.startedAt > MAX_MS[s.mode]) {
       s.endpointReason = 'silence';
+      s.trigger = 'max_length';
       this.stopNative(s, 'finishing');
     }
   }
 
   // Ask the recognizer to finalize; its last result and 'end' event follow.
-  // If they never arrive, settle with what we already have.
+  // If they don't arrive in time, settle with what we already have.
   private stopNative(s: Session, intent: Session['intent']) {
     s.intent = intent;
+    s.stoppedAt = Date.now();
     try { this.nativeMod?.stop?.(); } catch {}
-    s.fallback = setTimeout(() => this.settleWithText(s), STOP_FALLBACK_MS);
+    this.waitForFinal(s);
+  }
+
+  private waitForFinal(s: Session) {
+    if (this.session !== s || s.stoppedAt === undefined) return;
+    if (s.fallback) clearTimeout(s.fallback);
+    const left = s.stoppedAt + STOP_FALLBACK_MS - Date.now();
+    s.fallback = setTimeout(() => this.settleWithText(s, 'grace'), Math.max(0, Math.min(left, this.finalGraceMs(s))));
+  }
+
+  private finalGraceMs(s: Session): number {
+    const said = this.text(s).trim();
+    if (s.endpointReason !== 'explicitDone') {
+      // Nothing heard yet, or dictation: the final may carry words no partial had.
+      if (!said || s.mode === 'dictation' || ACTS_ON_MAIL.test(said)) return STOP_FALLBACK_MS;
+      const { profile } = adaptivePauseThreshold(s.mode, said);
+      if (profile !== 'complete_command' && profile !== 'standard_command') return STOP_FALLBACK_MS;
+    } else if (!said) {
+      return STOP_FALLBACK_MS;
+    }
+    return s.endpointReason === 'button' ? STOP_GRACE_TAP_MS : STOP_GRACE_MS;
   }
 
   private resolveFinalHypothesis(s: Session): {
@@ -854,7 +956,7 @@ export class Listener {
     };
   }
 
-  private settleWithText(s: Session) {
+  private settleWithText(s: Session, settledBy: SettledBy = 'other') {
     if (this.session !== s) return;
     const resolved = this.resolveFinalHypothesis(s);
     const said = resolved.text.trim();
@@ -907,12 +1009,42 @@ export class Listener {
             ...(doubt ? { doubt } : {}),
           }
         : { kind: 'silence' },
+      settledBy,
     );
   }
 
-  private settle(result: ListenResult) {
+  // Where a turn's time went: offsets and levels only, never words.
+  private recordTiming(s: Session, result: ListenResult, settledBy: SettledBy) {
+    const now = Date.now();
+    const at = (time: number | undefined) => (time === undefined ? undefined : time - s.startedAt);
+    const heardWords = result.kind === 'heard';
+    diagnostics.record({
+      kind: 'listen_timing',
+      mode: s.mode,
+      sessionId: s.id,
+      code: result.kind,
+      reason: s.stoppedAt === undefined ? undefined : s.endpointReason,
+      trigger: s.trigger,
+      profile: s.endpointProfile,
+      settledBy,
+      readyMs: at(s.readyAt),
+      lastWordMs: heardWords ? at(s.lastChangeAt) : undefined,
+      lastSoundMs: s.lastSpeechEnergyAt ? at(s.lastSpeechEnergyAt) : undefined,
+      decisionMs: at(s.stoppedAt),
+      wordToDecisionMs: heardWords && s.stoppedAt !== undefined ? s.stoppedAt - s.lastChangeAt : undefined,
+      stopToResultMs: s.stoppedAt === undefined ? undefined : now - s.stoppedAt,
+      durationMs: now - s.startedAt,
+      noiseFloor: s.noise.floor === undefined ? undefined : Math.round(s.noise.floor * 10) / 10,
+      peakLevel: s.peakLevel === undefined ? undefined : Math.round(s.peakLevel * 10) / 10,
+      unchangedResults: s.unchangedResults,
+      restartCount: s.restartCount,
+    });
+  }
+
+  private settle(result: ListenResult, settledBy: SettledBy = 'other') {
     const s = this.session;
     if (!s) return;
+    this.recordTiming(s, result, settledBy);
     this.session = null;
     clearInterval(s.watchdog);
     if (s.fallback) clearTimeout(s.fallback);
