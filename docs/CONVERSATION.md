@@ -2,6 +2,16 @@
 
 Written on `feat/conversational-assistant`; part of build 31.
 
+**Current behaviour (review candidate, December 2026).** Later sections describe how it
+got here; where they differ, this wins. See `docs/REVIEW_HANDOFF.md` for evidence.
+
+- The phone acts alone only on whole, plain commands and exact answers to a question it
+  asked. Everything else goes to the AI first. The keyword guesses in `guess()` run only
+  when the AI gives no answer.
+- "Send" with ordinary courtesy around it counts, and so does naming the exact person the
+  draft is to (`sendsTo`). Anything less certain gets the draft read again, never sent.
+- Archiving or binning an email found by a guess is confirmed by name.
+
 ## The decision everything follows from
 
 Tyto promises, in its privacy policy and its Google verification, that email
