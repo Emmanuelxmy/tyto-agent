@@ -76,9 +76,8 @@ describe('a message is never lost while Tyto asks who it is for', () => {
   it('keeps it when Tyto was already asking which email', async () => {
     const r = rig({ 'has my lad written': { kind: 'gist', name: 'my lad' } });
     await r.say("what's new");
-    expect(await r.say('has my lad written')).toMatch(/One of those\?$/);
+    expect(await r.say('has my lad written')).toMatch(/Rico Alvarez\. That one\?$/); // not Phone Co
     await r.say('tell him four is grand');
-    await r.say('rico');
     expect(r.a.composer.view()).toMatchObject({ address: 'rico@home.example', body: expect.stringMatching(/four is grand/i) });
   });
 

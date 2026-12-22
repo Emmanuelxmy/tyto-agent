@@ -7,7 +7,7 @@ import { stripAngleBrackets } from '../gmail/mime';
 import { shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
-import { detailsIn, hintsFor } from './details';
+import { dayNow, detailsIn, hintsFor } from './details';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
 import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VOICES_ARE } from '../voice/voices';
@@ -178,9 +178,15 @@ const SEND_LATER = /\band send (?:it|that|this)(?: off| out)? (?:first thing|lat
 const THE_OTHER = /^(?:the )?other(?: one| guy| person| man| woman| email)?$/;
 // Someone described rather than named.
 // "That girl", "my manager": a person, so not a surgery or a streaming service.
+const NO_CLUE = new Set('the that this those these people person place company folk folks lot guys one ones thing from about with and for my our his her their other'.split(' '));
 const PEOPLE_WORDS = /\bfrom (?:the|my|that|this|his|her|their) (?:\w+ )?(?:girl|boy|guy|man|woman|lady|lad|lassie|bloke|kid|friend|boss|manager|doctor|teacher|neighbou?r|colleague|landlord|landlady|brother|sister|son|daughter|cousin|uncle|aunt|auntie)\b/i;
-const ORGANISATION = /\b(?:team|support|surgery|clinic|hospital|school|college|university|council|club|bank|insurance|services?|office|group|ltd|inc|llc|co|company|shop|store|centre|center|society|church|library|agency|department|payroll|hr|billing|plus|online|water|energy|gas|electric)\b/i;
-const soundsHuman = (name: string) => /^\S+ \S+(?: \S+)?$/.test(name.trim()) && !ORGANISATION.test(name);
+const ORGANISATION = /\b(?:team|support|surgery|clinic|hospital|school|college|university|council|club|bank|insurance|services?|office|group|ltd|inc|llc|co|company|shop|store|mart|market|supermarket|deals|foods|pharmacy|opticians?|dentist|point|desk|council|school|centre|center|society|church|library|agency|department|payroll|hr|billing|plus|online|water|energy|gas|electric)\b/i;
+// A shop's address has the shop's name after the @; a person's has it before.
+const soundsHuman = (from: NonNullable<MailSummary['from']>) => {
+  const first = from.name.trim().toLowerCase().split(/\s+/)[0]?.replace(/[^a-z]/g, '') ?? '';
+  return /^\p{L}[\p{L}'’.-]*(?: \p{L}[\p{L}'’.-]*){0,3}$/u.test(from.name.trim()) && !ORGANISATION.test(from.name) && !isAutomated(from)
+    && !(first.length > 3 && (from.email.split('@')[1] ?? '').toLowerCase().includes(first));
+};
 const BY_DESCRIPTION = /^(?:the|my|that|his|her|their) /;
 const PLAIN_YES = 'I need a plain yes or no for that.';
 const NEEDS_FRESH_YES = new Set<Expectation>(['delete_data', 'sign_out', 'archive', 'trash']);
@@ -414,6 +420,7 @@ export class Assistant {
   // What to do with the email once they've said whose.
   private wanted: Choice['act'] | null = null;
   private lostAct: Choice['act'] | null = null;
+  private calledThat: { name: string; id: string } | null = null; // the last description, and whose email it led to
   // What to write, said before Tyto knew to whom. Kept through any detour.
   private heldBody = '';
   private held: MailSummary[] = []; // the emails Tyto was just asking about
@@ -1503,7 +1510,9 @@ export class Assistant {
     const open = /\b(?:how|what|where|which|who|when|why)\b/.test(this.heardNow);
     if (lines.length) return { say: open ? quote(lines) : `Yes. ${quote(lines)}` };
     const hints = [...words, ...also];
-    const near = all.map((s) => ({ s, hits: hints.filter((w) => mentions(s, w)).length + (/\b(?:how (?:much|many|long|late)|price|cost|fee|total)\b/.test(this.heardNow) && /\d/.test(s) ? 1 : 0) }));
+    const money = /\b(?:how much(?! (?:time|longer|notice))|price|cost|fee|total)\b/.test(this.heardNow);
+    const sums = new Set(detailsIn(message, this.now).filter((d) => d.kind === 'amount').map((d) => d.sentence));
+    const near = all.map((s) => ({ s, hits: hints.filter((w) => mentions(s, w)).length + ((money ? sums.has(s) : /\bhow (?:many|long|late)\b/.test(this.heardNow) && /\d/.test(s)) ? 1 : 0) }));
     const best = Math.max(0, ...near.map((x) => x.hits));
     if (best && (also.length || open)) return { say: quote(near.filter((x) => x.hits === best).map((x) => x.s)) };
     // "What time?", "how much?": the one sentence that has such a thing in it.
@@ -1885,7 +1894,7 @@ export class Assistant {
       case 'which': return this.withFocus((n) => this.between(n, cmd.a, cmd.b));
       case 'look': return this.lookInTheRightOne(cmd.text, cmd.also);
       case 'shorter': return this.withFocus(async (n) => this.inBrief(n));
-      case 'wrong': return cmd.instead ? (await this.correct(cmd.instead)) ?? this.wrong() : this.wrong();
+      case 'wrong': this.calledThat = null; return cmd.instead ? (await this.correct(cmd.instead)) ?? this.wrong() : this.wrong();
       case 'one_at_a_time':
         return { say: "Okay, I'll stop after each one." };
       case 'prefer':
@@ -1905,6 +1914,10 @@ export class Assistant {
       case 'louder': case 'quieter': case 'volume':
         return { say: "Your iPhone's volume buttons do that, while I'm talking." };
       case 'resume_draft': {
+        // Asked for Nisha's, a draft to Owen must not be read out, changed and
+        // sent instead.
+        const others = cmd.to && !BY_DESCRIPTION.test(normalize(cmd.to)) ? this.composer.noneTo(plainName(cmd.to)) : null;
+        if (others) return { say: `I don't have a draft to ${cmd.to}. The one I've kept is to ${others.join(', and another to ')}.` };
         const back = this.composer.unpark(cmd.to) ?? this.composer.recover();
         if (!back) return { say: "You don't have a draft open." };
         if (!cmd.change || !this.composer.active) return back;
@@ -2434,13 +2447,30 @@ export class Assistant {
   // again rarely helps. Hearing the names there are does. And whoever was being
   // discussed before, "him" isn't them any more.
   private async offerOthers(lost: Turn, wanted: Choice['act'] | null): Promise<Turn> {
+    const heard = this.known();
     this.leave();
     this.mentioned = [];
     if (!/ from /.test(lost.say)) return lost; // a topic, not a person
-    const everyone = await this.whoWrote();
+    const waiting = await this.whoWrote();
+    // "My daughter" may well be someone they've already heard from.
+    const described = PEOPLE_WORDS.test(lost.say);
+    const everyone = described
+      ? [...waiting, ...heard].filter((m, i, all) => all.findIndex((o) => !differentSenders(o, m, '')) === i)
+      : waiting;
     // "That girl" isn't a streaming service.
     const real = everyone.filter((m) => !m.from || !isAutomated(m.from));
-    const human = PEOPLE_WORDS.test(lost.say) ? real.filter((m) => m.from && soundsHuman(m.from.name)) : [];
+    const human = described ? real.filter((m) => m.from && soundsHuman(m.from)).slice(0, 3) : [];
+    // "The eye people", and one of them is Larkfield Eye Clinic.
+    const clues = (lost.say.match(/ from (.+?)\.(?: |$)/)?.[1] ?? '').toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 2 && !NO_CLUE.has(w));
+    const named = everyone.filter((m) => clues.some((w) => (m.from?.name ?? '').toLowerCase().split(/[^a-z]+/).includes(w)));
+    if (!described && named.length === 1) {
+      this.guessed = named[0].id;
+      this.rivals = named;
+      return after('This might be it.', await (wanted ?? this.lostAct ?? ((m: MailSummary) => this.tell(m)))(named[0]));
+    }
+    // A shop is never offered as somebody's daughter: the next thing they say
+    // could be a message to her.
+    if (described && !human.length) return (this.expect = 'whose', { say: `${lost.say} What's their name?` });
     const people = human.length ? human : real.length ? real : everyone;
     if (!people.length) return lost;
     const act = wanted ?? this.lostAct ?? ((m: MailSummary) => this.tell(m));
@@ -2586,7 +2616,11 @@ export class Assistant {
         : `I don't see a question or a request in ${name}'s email, but I could be missing something. I can read it all if you like.`;
     }
     // "Tomorrow" only means something if you know when it was written.
-    return `${name} wrote, ${sent}: ${quotes.map((q) => `“${q}”`).join(' And: ')}`;
+    // Better still, worked out: "tomorrow" in yesterday's email is today.
+    const relative = aspect === 'when' ? quotes.join(' ').match(/\b(?:today|tonight|tomorrow)\b/i)?.[0] : undefined;
+    const means = relative ? dayNow(relative, message.date, this.now) : null;
+    const now = means && means.toLowerCase() !== relative?.toLowerCase() ? ` So that means ${means}.` : '';
+    return `${name} wrote, ${sent}: ${quotes.map((q) => `“${q}”`).join(' And: ')}${now}`;
   }
 
   private async other(): Promise<Turn> {
@@ -2961,6 +2995,10 @@ export class Assistant {
   // the description itself, then for words such an email would probably use,
   // and prefers whichever email the most of them point to.
   private async findDescribed(sender: string | undefined, about: string | undefined, also: string[], act: Choice['act']): Promise<Turn | null> {
+    // "The property guy" again is whoever that turned out to be the first time.
+    const called = plainName((sender ?? about ?? '').toLowerCase());
+    const before = this.calledThat?.name === called && called ? this.summaryOf(this.calledThat.id) : null;
+    if (before) return act(before);
     const own = [sender ? `from:${/\s/.test(sender) ? `"${sender}"` : sender}` : '', about ?? ''].filter(Boolean).join(' ');
     const inInbox = (q: string) => this.deps.mail.search(`${q} in:inbox -in:sent`, 5);
     const direct = own ? await inInbox(own) : [];
@@ -2972,6 +3010,8 @@ export class Assistant {
         hits.set(ref.id, { ref, score: (seen?.score ?? 0) + 1 });
       }
     }
+    // Asked about someone while hearing one email, they mean a different one.
+    if (this.open && hits.size > 1) hits.delete(this.open.id);
     const best = Math.max(0, ...Array.from(hits.values(), (h) => h.score));
     const refs = direct.length ? direct : Array.from(hits.values()).filter((h) => h.score === best).map((h) => h.ref);
     if (!refs.length) return null;
@@ -2980,6 +3020,7 @@ export class Assistant {
     if (!people.length) return null;
     this.rivals = people;
     if (people.length > 1) return this.askWhich(people, act);
+    this.calledThat = { name: called, id: people[0].id };
     // A guess is said to be one, so they can tell at once if it's wrong.
     if (!direct.length) this.guessed = people[0].id;
     return direct.length ? act(people[0]) : after('This might be it.', await act(people[0]));
@@ -3056,13 +3097,26 @@ export class Assistant {
         ? this.run({ kind: 'resume_draft', to: spokenName(from.from), change: words }, null)
         : start(m)));
     }
+    // "The property guy" is open and they say "tell her": somebody else, then.
+    const called = this.calledThat?.id === this.open?.id ? this.calledThat?.name ?? '' : '';
+    const notThem = (/\b(?:guy|man|bloke|dude|lad|fella|boy)\b/.test(called) && /\bher\b/.test(this.heardNow) && !/\b(?:him|his|he)\b/.test(this.heardNow))
+      || (/\b(?:woman|lady|girl|lass|lassie)\b/.test(called) && /\bhim\b/.test(this.heardNow) && !/\bher\b/.test(this.heardNow));
+    if (!to && said && this.open && notThem) {
+      const open = this.open;
+      const others = this.known().filter((m) => m.id !== open.id && m.from && soundsHuman(m.from) && (this.cache.has(m.id) || this.mentioned.includes(m.id)));
+      if (others.length) {
+        this.wanted = start;
+        this.heldBody = body ?? '';
+        return this.askWhich([others[0], open], start);
+      }
+    }
     if (!this.open && !this.mentioned.length) {
       // What to say is kept while they answer, and after it if they don't.
       this.wanted = start;
       this.heldBody = body ?? '';
       const people = this.held.length ? this.held : await this.whoWrote();
       // "There's email from Elle. That one?" "Tell her…" says yes.
-      if (this.held.length === 1 && said) return start(this.held[0]);
+      if (this.held.length === 1 && said && (!/\b(?:him|her)\b/.test(this.heardNow) || !this.held[0].from || soundsHuman(this.held[0].from))) return start(this.held[0]);
       if (people.length < 2) return (this.expect = 'whose', { say: 'Reply to whose email?' });
       this.choice = { options: people, act: start, asked: 0 };
       this.rivals = people;

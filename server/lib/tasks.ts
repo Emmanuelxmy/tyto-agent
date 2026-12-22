@@ -363,8 +363,8 @@ const BLANKS = `
 
 # Details from the email
 They can ask you to use something from the email they're answering or were just listening to ("we'll arrive when he said", "that time's fine", "pay her what she's asking", "tell Bob what she said about the boiler"). You never see that email. Leave a blank where the detail goes and the phone fills it in from the email:
-[email time] [email day] [email amount] [email place] [email number] (a phone number) [email link], and [email words: boiler], which puts in the sender's own sentence about the boiler, already in quotation marks.
-- When there may be several, add one to three words, taken from what the person said, to show which: [email time: train]. [email words] always needs them. Never put in a word you guessed.
+[email time] [email day] [email amount] [email place] [email number] (a phone number, code or reference) [email link], and [email words: boiler], which puts in the sender's own sentence about the boiler, already in quotation marks.
+- When there may be several, add one to three words, taken from what the person said, to show which: [email time: train], [email time: later], [email day: second], [email amount: deposit]. [email words] always needs them. Never put in a word you guessed.
 - Write the sentence so it reads naturally with the detail in place: "We'll arrive at [email time] on [email day]." "Sarah said: [email words: boiler]"
 - Only when they refer to a detail without saying it. If they said the detail themselves, use their words. If "that works" says enough on its own, leave it at that.
 - You're told roughly what the email is like: use it to judge which blanks can be filled. If it doesn't mention that kind of detail, write around it, or use missing if you have it. Never guess a value, and never mention these hints or say what the email contains.

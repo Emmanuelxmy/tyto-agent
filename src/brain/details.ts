@@ -18,6 +18,7 @@ export interface Filled { blank: string; value: string }
 
 const KINDS: DetailKind[] = ['time', 'day', 'amount', 'place', 'number', 'link', 'words'];
 const BLANK = /\[email (time|day|amount|place|number|link|words)(?:: ?([^\]\n]{1,60}))?\]/gi;
+export const blankKind = (blank: string) => blank.match(/^\[email (\w+)/i)?.[1].toLowerCase() as DetailKind | undefined;
 export const hasBlank = (text: string) => { BLANK.lastIndex = 0; return BLANK.test(text); };
 
 const HOUR = '(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
@@ -38,13 +39,27 @@ const DAY = new RegExp([
   `\\b(?:(?:this|next) )?${DAYNAME}\\b`,
   `\\b(?:today|tonight|tomorrow)\\b`,
 ].join('|'), 'gi');
+const PRICE = '(?:total|price|cost|costs|fee|fees|rent|rates|bill|quote|deposit|refund|balance|charged|paid|pay|owe|owed)';
+const FIGURE = '\\d+(?:,\\d{3})*(?:\\.\\d{2})?';
+// Money written without a sign: "New total is 3,400", "an 850 deposit", "38 a head or 46 for three".
+const BARE_AMOUNT = new RegExp([
+  `(?<=\\b${PRICE}(?: (?:is|was|of|are|now|comes to|will be|to|you|me|us|about|around)){0,3}:? )${FIGURE}(?![\\d:.,]*\\d| ?(?:am|pm|st|nd|rd|th|people|days|weeks|months|hours|miles)\\b)`,
+  `\\b${FIGURE}(?= (?:deposit|fee|refund|(?:a|per) (?:head|person|month|week|night|day|hour|year|bag|ticket|session|lesson|visit)|each)\\b)`,
+  `(?<=\\b(?:a|per) (?:head|person|month|week|night|day|hour|year|bag|ticket)\\b[^.?!]{0,40}\\bor )${FIGURE}`,
+  `(?<=\\b(?:for|is|of) )\\d{1,3}(?:,\\d{3})+(?:\\.\\d{2})?(?! (?:people|miles|words|steps|users|members)\\b)`,
+].join('|'), 'gi');
 const AMOUNT = /(?:[£$€]\s?\d+(?:,\d{3})*(?:\.\d{1,2})?|\b\d+(?:,\d{3})*(?:\.\d{1,2})? ?(?:dollars|pounds|euros|quid|bucks|cents|pence|percent)\b|\b\d+(?:\.\d+)?%)/gi;
+// Together, so they stay in the order written: "the second one" counts them.
+const ANY_AMOUNT = new RegExp(`${AMOUNT.source}|${BARE_AMOUNT.source}`, 'gi');
 const PHONE = /(?<![\w£$€])\+?\(?\d(?:[\d ()-]{6,16})\d(?!\w)/g;
-const STREET = '(?:Street|St|Road|Rd|Avenue|Ave|Lane|Ln|Drive|Dr|Square|Way|Court|Close|Place|Terrace|Boulevard|Blvd|Crescent)';
+// "Code 5521", "reference BR-40817".
+const CODE = /(?<=\b(?:code|reference|ref|pin|booking|order|account|policy|claim|tracking)(?: (?:number|no\.?|is))*:? #?)(?=[A-Z-]*\d)[A-Z0-9][A-Z0-9-]{2,}\b/gi;
+const STREET = '(?:Street|St|Road|Rd|Avenue|Ave|Lane|Ln|Drive|Dr|Square|Way|Court|Close|Place|Terrace|Boulevard|Blvd|Crescent|Row|Hill|Gardens|Park)';
+const ON_STREET = `(?:,? (?:on )?(?:\\d{1,5}[A-Za-z]? )?(?:[A-Z][\\w']+ ){1,3}${STREET}\\b)?`;
 const PLACE = new RegExp([
   `\\b\\d{1,5}[A-Za-z]? (?:[A-Z][\\w']+ ){1,3}${STREET}\\b`,
   `\\b[Rr]oom [A-Z0-9][\\w-]*`,
-  `(?<=\\b(?:at|in|to|outside|near|from) )(?:the )?(?:[A-Z][\\w'&-]+)(?: (?:(?:of|and|&|the) )?[A-Z][\\w'&-]+){0,4}`,
+  `(?<=\\b(?:at|in|to|outside|near|from) )(?:the )?(?:[A-Z][\\w'&-]+)(?: (?:(?:of|and|&|the) )?[A-Z][\\w'&-]+){0,4}(?: \\d{1,4}[A-Za-z]?(?![\\d:.]))?${ON_STREET}`,
 ].join('|'), 'g');
 const NOT_A_PLACE = new RegExp(`^(?:the )?(?:${DAYNAME}|${MONTH}|I|I'm|I'll|Mr|Mrs|Ms|Dr|Christmas|Easter|Gmail|Google)\\b`, 'i');
 const LINK = /https?:\/\/[^\s<>"')\]]+/gi;
@@ -57,7 +72,7 @@ const midnight = (ms: number) => { const d = new Date(ms); d.setHours(0, 0, 0, 0
 
 // "Tomorrow" in yesterday's email is today. Said as a day that is still right
 // now, or left out when it can't be told for certain.
-function dayNow(value: string, sent: number, now: number): string | null {
+export function dayNow(value: string, sent: number, now: number): string | null {
   const said = value.toLowerCase();
   if (/\d/.test(said)) return value;
   const from = midnight(sent);
@@ -90,9 +105,10 @@ export function detailsIn(m: MailMessage, now: number): Detail[] {
     };
     each('time', TIME);
     each('day', DAY, (v) => dayNow(v, m.date, now));
-    each('amount', AMOUNT);
+    each('amount', ANY_AMOUNT);
     each('place', PLACE, (v) => (NOT_A_PLACE.test(v) ? null : v));
     each('number', PHONE, (v) => (v.replace(/\D/g, '').length >= 7 && !/^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null));
+    each('number', CODE);
   }
   for (const [url] of m.body.matchAll(LINK)) add('link', url.replace(/[.,;:!?]+$/, ''), '');
   return out;
@@ -102,7 +118,7 @@ const same = (a: string, b: string) => tidy(a) === tidy(b);
 const tidy = (v: string) => v.toLowerCase().replace(/[.,\s]+/g, '').replace(/^the/, '');
 
 const NAMES: Record<Exclude<DetailKind, 'words'>, [string, string]> = {
-  time: ['time', 'times'], day: ['day', 'days'], amount: ['amount', 'amounts'], place: ['place', 'places'], number: ['phone number', 'phone numbers'], link: ['link', 'links'],
+  time: ['time', 'times'], day: ['day', 'days'], amount: ['amount', 'amounts'], place: ['place', 'places'], number: ['number', 'numbers'], link: ['link', 'links'],
 };
 const COUNT = ['no', 'one', 'two', 'three'];
 const count = (n: number) => COUNT[n] ?? 'several';
@@ -160,38 +176,131 @@ function choicesFor(kind: DetailKind, cue: string, m: MailMessage | null, now: n
     return best.length ? [`“${best.slice(0, 2).join(' ')}”`] : [];
   }
   const all = detailsIn(m, now).filter((d) => d.kind === kind);
+  // "The later one", "the second day": which of them, in their own words.
+  if (COMPARES.test(cue)) {
+    const values = all.map((d) => d.value);
+    const picked = values.length > 1 ? compared(kind, values, cue) : null;
+    // One on its own isn't "the later one": the other was written some way the
+    // phone didn't spot, so it asks rather than put in the wrong one.
+    return picked ? [picked] : values.length === 1 ? [values[0], ''] : values;
+  }
   if (all.length > 1 && words.length) {
     const near = all.filter((d) => words.some((w) => mentions(d.sentence, w)));
+    // "3,400 including removal, with an 850 deposit": the one right beside the word.
+    const beside = near.map((d) => ({ d, gap: Math.min(...words.map((w) => gapTo(d, w))) })).sort((a, b) => a.gap - b.gap);
+    if (beside.length > 1 && beside[0].gap <= 12 && beside[1].gap > beside[0].gap * 2 + 3) return [beside[0].d.value];
     if (near.length) return near.map((d) => d.value);
   }
   return all.map((d) => d.value);
 }
 
+// Letters between a detail and a word in its sentence.
+function gapTo({ sentence, value }: Detail, word: string): number {
+  const s = sentence.toLowerCase();
+  const at = s.indexOf(value.toLowerCase());
+  if (at < 0) return Infinity;
+  const gaps = [...s.matchAll(new RegExp(`\\b${esc(word)}`, 'g'))].map((m) => (m.index < at ? at - m.index - word.length : m.index - at - value.length));
+  return Math.min(Infinity, ...gaps);
+}
+
 // Puts in every detail there is only one of. The first that can't be settled
 // comes back, to be asked about; `soft` stands in for it meanwhile, so a blank
 // can never be read out or sent.
-export function fill(text: string, m: MailMessage | null, now: number): { text: string; filled: Filled[]; open: Unfilled | null } {
+export function fill(text: string, m: MailMessage | null, now: number, them = false, settled: (kind: DetailKind) => string | undefined = () => undefined): { text: string; filled: Filled[]; open: Unfilled | null; rest: Unfilled[] } {
   const filled: Filled[] = [];
-  let open: Unfilled | null = null;
+  const open: Unfilled[] = [];
   const done = text.replace(BLANK, (blank: string, k: string, cue = '') => {
     const kind = k.toLowerCase() as DetailKind;
-    const options = choicesFor(kind, cue, m, now);
+    let options = choicesFor(kind, cue, m, now);
+    // Several, and no word of theirs to say which: the one they went for before.
+    const before = options.length > 1 && !COMPARES.test(cue) ? settled(kind) : undefined;
+    if (before && options.includes(before)) options = [before];
     if (options.length === 1) {
       filled.push({ blank, value: options[0] });
       return options[0];
     }
-    open ??= { blank, kind, options };
-    return soft(kind);
+    open.push({ blank, kind, options: options.filter(Boolean) });
+    return soft(kind, them);
   });
-  return { text: neat(done), filled, open };
+  return { text: neat(done), filled, open: open[0] ?? null, rest: open.slice(1) };
 }
 
 // "at at 3pm", "on the the 14th" read badly; so does a quote's stop then ours.
 const neat = (t: string) => t.replace(/\b(at|on|the|in) (?:\1 )/gi, '$1 ').replace(/([.?!])”\./g, '$1”').replace(/\b(on) (today|tonight|tomorrow)\b/gi, '$2');
 
-export const soft = (kind: DetailKind): string => ({
-  time: 'the time you said', day: 'the day you said', amount: 'the amount you said', place: 'the place you said', number: 'the number you gave', link: 'the link you sent', words: 'what you said',
-}[kind]);
+// `them`: the draft is to somebody other than whoever sent the email.
+export const soft = (kind: DetailKind, them = false): string => {
+  const who = them ? 'they' : 'you';
+  return { number: `the number ${who} gave`, link: `the link ${who} sent`, words: `what ${who} said` }[kind as string] ?? `the ${kind} ${who} said`;
+};
+
+const COMPARES = /\b(?:later|latest|last|earlier|earliest|first|second|third|morning|afternoon|evening|bigger|biggest|larger|dearer|more|most|smaller|smallest|cheaper|cheapest|less|least|lower|higher|other)\b/i;
+const HOURS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+
+// Minutes past midnight, and whether am or pm had to be guessed.
+function clockOf(value: string): { at: number; guessed: boolean } | null {
+  const v = value.toLowerCase();
+  if (/noon|midday/.test(v)) return { at: 720, guessed: false };
+  const hour = v.match(/\d{1,2}/)?.[0] ?? v.match(/\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/)?.[0];
+  if (!hour) return null;
+  let h = HOURS[hour] ?? Number(hour);
+  const minutes = Number(v.match(/\d[:.](\d{2})/)?.[1] ?? 0) + (/^half/.test(v) ? 30 : /^quarter past/.test(v) ? 15 : /^quarter to/.test(v) ? -15 : 0)
+    + (/fifteen/.test(v) ? 15 : /thirty/.test(v) ? 30 : /forty/.test(v) ? 45 : 0);
+  const half = v.match(/([ap])\.?m/)?.[1];
+  if (half) h = (h % 12) + (half === 'p' ? 12 : 0);
+  else if (h >= 1 && h < 7) h += 12;
+  return { at: h * 60 + minutes, guessed: !half && h <= 18 };
+}
+
+// Which of several they mean by "later", "cheaper" or "second". Null if that
+// takes a guess: people list times in order, so a guessed am or pm has to agree.
+function compared(kind: DetailKind, options: string[], said: string): string | null {
+  const t = said.toLowerCase();
+  if (kind === 'time') {
+    const times = options.map(clockOf);
+    if (times.some((x) => !x)) return null;
+    const at = times.map((x) => x!.at);
+    const sure = !times.some((x) => x!.guessed) || at.every((x, i) => !i || x > at[i - 1]);
+    const only = (ok: (x: number) => boolean) => { const hits = options.filter((_, i) => ok(at[i])); return hits.length === 1 ? hits[0] : null; };
+    if (!sure) return /\bsecond\b/.test(t) && options.length === 2 ? options[1] : null;
+    if (/\b(?:later|latest)\b/.test(t)) return only((x) => x === Math.max(...at));
+    if (/\b(?:earlier|earliest)\b/.test(t)) return only((x) => x === Math.min(...at));
+    if (/\bmorning\b/.test(t)) return only((x) => x < 720);
+    if (/\bafternoon\b/.test(t)) return only((x) => x >= 720 && x < 1080);
+    if (/\bevening\b/.test(t)) return only((x) => x >= 1020);
+  }
+  if (kind === 'amount') {
+    const sums = options.map((o) => Number(o.replace(/[^\d.]/g, '')));
+    const up = /\b(?:bigger|biggest|larger|dearer|more|most|higher)\b/.test(t);
+    if (up || /\b(?:smaller|smallest|cheaper|cheapest|less|least|lower)\b/.test(t)) {
+      const best = up ? Math.max(...sums) : Math.min(...sums);
+      return sums.filter((x) => x === best).length === 1 && options.length === 2 ? options[sums.indexOf(best)] : null;
+    }
+  }
+  // With three or more, "the second" could be counting something else.
+  if (options.length !== 2) return null;
+  if (/\bfirst\b/.test(t)) return options[0];
+  return /\b(?:second|last)\b/.test(t) ? options[1] : null;
+}
+
+// Could this be the detail that was asked for? "Yeah go" isn't a day.
+export function couldBe(kind: DetailKind, value: string): boolean {
+  const v = value.trim();
+  if (!v || APPROVES.test(v)) return false;
+  const has = (re: RegExp) => { re.lastIndex = 0; return re.test(v); };
+  const words = v.split(/\s+/).length;
+  switch (kind) {
+    case 'time': return words <= 6 && (has(TIME) || /\b\d{1,2}\b/.test(v) || new RegExp(`\\b${HOUR}\\b`, 'i').test(v));
+    case 'day': return words <= 6 && (has(DAY) || /\b(?:\d{1,2}|first|second|third|\w+(?:th|tieth))\b/i.test(v));
+    case 'amount': return words <= 8 && (/\d/.test(v) || /\b(?:hundred|thousand|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|ten|eleven|twelve|fifteen|five|six|seven|eight|nine)\b/i.test(v));
+    case 'number': return v.replace(/\D/g, '').length >= 3 || (words >= 3 && v.split(/\s+/).every((w) => HOURS[w.toLowerCase()] || /^(?:zero|oh|double|triple)$/i.test(w)));
+    case 'link': return /\bdot\b|\.\w/.test(v);
+    default: return !ASKS_FOR_MORE.test(v);
+  }
+}
+export const approves = (said: string) => APPROVES.test(said.trim());
+const APPROVES = /\b(?:send|fire it|get it (?:sent|off))\b|^(?:(?:oh|well|right|okay|ok|yes|yeah|yep|yup|aye|sure|fine|good|great|grand|lovely|perfect|thanks|go|on|ahead|then|that's|thats|it's|its|it|is|please|just|do|si)\b[ ,.!]*)+$/i;
+const ASKS_FOR_MORE = /^(?:(?:um|uh|no|naw|nah|and|also|actually|now|please|can you|could you) )*(?:put|add|tell|take|say|make|change|remove|don't|dont|dinnae|do|ask|read|reply|write|email|what|who|when|where|why|how|which|is|did|go|open|leave|get|give|sort)\b/i;
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const whole = (v: string) => new RegExp(`(?<![A-Za-z0-9])${esc(v)}(?![A-Za-z0-9])`, 'gi');
@@ -221,6 +330,8 @@ const ORDER = ['first', 'second', 'third', 'fourth'];
 // Which of the details they mean: by saying it, by its place, or by "later".
 export function choose(options: string[], said: string): string | null {
   const t = said.toLowerCase();
+  const byKind = compared(options.some((o) => /[£$€]/.test(o) || /^\d{3,}|,\d{3}/.test(o)) ? 'amount' : options.every((o) => clockOf(o)) && !options.some((o) => /day|\b\d{1,2}(?:st|nd|rd|th)\b/i.test(o)) ? 'time' : 'day', options, t);
+  if (byKind) return byKind;
   const nth = ORDER.findIndex((w) => new RegExp(`\\b${w}\\b`).test(t));
   if (nth >= 0 && options[nth]) return options[nth];
   if (/\blast\b/.test(t)) return options[options.length - 1];

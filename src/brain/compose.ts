@@ -6,7 +6,7 @@ import { createSendIdentifiers, replySubject } from '../gmail/mime';
 import { callThem, describePeople, fullSpokenAddress, narrow, searchableHint, splitPerson, wrongPerson } from '../gmail/people';
 import { spokenName, toSpeakable } from '../gmail/text';
 import type { SpeakOutcome } from '../voice/speaker';
-import { blankOut, choose, fill, hasBlank, hintsFor, kindName, soft, type Filled, type Unfilled } from './details';
+import { approves, blankKind, blankOut, choose, couldBe, fill, hasBlank, hintsFor, kindName, soft, type Filled, type Unfilled } from './details';
 import { matchCommand, normalize } from './commands';
 import { lostNegation, takenOutNot, unsaidNote } from './drift';
 import { asName, closestWord, type Doubt, lettersFrom, memorySpellings, replaceWord, settleDoubt, spelledCorrection, type SpellingMemory, spellOut } from './spelling';
@@ -511,6 +511,12 @@ export class Composer {
   // Back to a draft set aside: the one to that person, or else the last one.
   // With one already open, that one is set aside instead. Always read out
   // again before it can be sent.
+  // Who the drafts are to, when none of them is to the person named.
+  noneTo(name: string): string[] | null {
+    const names = [...(this.step && this.draft.toName ? [this.draft.toName] : []), ...this.parked.map((w) => w.draft.toName).reverse()].filter(Boolean);
+    return names.length && !names.some((n) => namesFit(n, name)) ? Array.from(new Set(names)) : null;
+  }
+
   unpark(to?: string): Turn | null {
     const wanted = to ? this.parked.findIndex((w) => namesFit(w.draft.toName, to)) : -1;
     if (this.step && (!this.parked.length || (to && wanted < 0))) return this.resumePrompt();
@@ -922,8 +928,25 @@ export class Composer {
       }
       case 'confirm':
         return this.onConfirm(text, said, priorTurnSeq, currentTurnSeq);
-      case 'change':
+      case 'change': {
+        if (this.wanting && !READ_BACK.has(said) && !START_OVER.has(said)) {
+          const answered = this.onWanted(text, said);
+          if (answered) return { turn: answered };
+          // "That's grand, send it." Not with a gap in it. Asked once more, then
+          // the draft is read out in plain words for them to judge.
+          if (!couldBe('words', text) && approves(text)) {
+            if (!this.wantedAgain) {
+              this.wantedAgain = true;
+              return { turn: this.askFor('Not yet. ') ?? this.makeReadbackTurn() };
+            }
+          } else {
+            // Something else altogether: another change, or another email.
+            this.step = 'confirm';
+            return this.onConfirm(text, said, priorTurnSeq, currentTurnSeq);
+          }
+        }
         return { turn: await this.onChange(text, said, currentTurnSeq) };
+      }
       case 'subject':
         this.keepVersion();
         this.said.push(text);
@@ -983,6 +1006,7 @@ export class Composer {
         return this.findRecipient(ai.command.to, expectedTurnSeq);
       }
     }
+    if (approves(said)) return { say: "I still don't know who it's for. What's their name, or their address?" };
     const name = said.replace(/^(?:to|it'?s|it is|send it to|email|it goes to)\s+/, '');
     return this.findRecipient(name, expectedTurnSeq);
   }
@@ -993,7 +1017,7 @@ export class Composer {
     const asEmail = looksLikeEmail(raw) ? raw.trim().toLowerCase() : spokenToEmail(raw);
     if (asEmail) return this.setRecipient({ name: '', email: asEmail, score: 0 }, raw, expectedTurnSeq);
     const whole = joinSpelledLetters(raw);
-    const { name, hint } = splitPerson(whole);
+    const { name, hint } = splitPerson(whole.replace(/^our (?=\S)/i, ''));
     this.askedFor = name;
     const cached = await this.contacts.cached(whole);
     if (this.moved(startVersion, expectedTurnSeq)) {
@@ -1602,7 +1626,9 @@ export class Composer {
 
   // The draft on its way to the AI: their name and anything from an email out.
   private forAi(text: string): string {
-    return this.mask(blankOut(text, this.filled, this.said.join(' ')));
+    const out = this.mask(blankOut(text, this.filled, this.said.join(' ')));
+    const gaps = this.wanting ? [this.wanting, ...this.wantedToo] : [];
+    return gaps.reduce((t, g) => t.replace(soft(g.kind, this.toSomeoneElse), () => g.blank), out);
   }
 
   // Shape only, never content. Absent when there is no email to take from.
@@ -1620,14 +1646,20 @@ export class Composer {
     if (!hasBlank(text)) return text;
     // One it has filled before stays what it was.
     let known = text;
+    // What they told Tyto to put counts as their own words, not the email's.
     for (const { blank, value } of this.filled) known = known.split(blank).join(value);
-    const { text: done, filled, open } = fill(known, this.source, this.nowFn());
+    const { text: done, filled, open, rest } = fill(known, this.source, this.nowFn(), this.toSomeoneElse, this.settled);
     if (filled.length) {
       this.filled.push(...filled);
+      for (const f of filled) this.settle(f.blank, f.value);
       const values = filled.map((f) => (f.value.startsWith('“') ? 'the quote' : f.value));
       this.tookFrom = `I took ${values.length > 1 ? `${values.slice(0, -1).join(', ')} and ${values[values.length - 1]}` : values[0]} from ${spokenName(this.source?.from ?? null)}'s email.`;
     }
-    if (open) this.wanting = open;
+    if (open) {
+      if (this.wanting?.blank !== open.blank) this.wantedAgain = false;
+      this.wanting = open;
+      this.wantedToo = rest;
+    }
     return done;
   }
 
@@ -1636,6 +1668,11 @@ export class Composer {
   private askFor(prefix = ''): Turn | null {
     const w = this.wanting;
     if (!w) return null;
+    // A later change took that part out.
+    if (!`${this.draft.subject} ${this.draft.body}`.includes(soft(w.kind, this.toSomeoneElse))) {
+      this.wanting = this.wantedToo.shift() ?? null;
+      return this.askFor(prefix);
+    }
     this.step = 'change';
     this.invalidateReview();
     const whose = this.source ? `${spokenName(this.source.from)}'s email` : 'the email';
@@ -1643,21 +1680,46 @@ export class Composer {
     return { say: `${prefix}I can't find the ${kindName(w.kind)} in ${whose}. What should I put?` };
   }
 
+  // Which of an email's times (days, prices) they went for. They tell Jean
+  // "the later one", then ask Tyto to let Peter know "what time": the same one.
+  private picks: { id: string; kind: string; value: string }[] = [];
+  private settle(blank: string, value: string): void {
+    const kind = blankKind(blank);
+    if (!this.source || !kind || kind === 'words') return;
+    const id = this.source.id;
+    this.picks = [...this.picks.filter((p) => p.id !== id || p.kind !== kind), { id, kind, value }].slice(-12);
+  }
+  private settled = (kind: string): string | undefined => this.picks.find((p) => p.id === this.source?.id && p.kind === kind)?.value;
+
+  private wantedToo: Unfilled[] = []; // the draft's other gaps, asked about in turn
+  private wantedAgain = false;
+  private get toSomeoneElse(): boolean {
+    const from = this.source && (this.source.replyTo ?? this.source.from)?.email.toLowerCase();
+    return !!from && from !== this.draft.to.trim().toLowerCase();
+  }
+
   // Their answer goes straight in. Nothing to wait for, and nothing to send.
   private onWanted(text: string, said: string): Turn | null {
     const w = this.wanting!;
-    const picked = choose(w.options, text);
+    // "Now tell Ray the second day's fine" is about somebody else.
+    const picked = /\b(?:tell|email|reply|write|ask|read|let)\b/.test(said) && said.split(' ').length > 4 ? null : choose(w.options, text);
     if (!picked && (/\?\s*$/.test(text) || said.split(' ').length > 8 || CHANGE_PART.test(said))) return null;
     const value = picked ?? text.trim().replace(/^(?:(?:um|uh|er|no|it's|it was|put|say|just|make it|neither)[ ,]+)+/i, '').replace(/[.\s]+$/, '');
+    if (!picked && !couldBe(w.kind, value)) return null;
     if (!value || (!picked && w.options.length > 1 && /^(?:either|both|any|whichever)\b/.test(said))) return this.askFor();
-    this.wanting = null;
-    this.draft.body = this.draft.body.replace(soft(w.kind), value);
-    if (!this.draft.reply) this.draft.subject = this.draft.subject.replace(soft(w.kind), value);
-    if (picked) this.filled.push({ blank: w.blank, value });
+    this.wanting = this.wantedToo.shift() ?? null;
+    this.wantedAgain = false;
+    const gap = soft(w.kind, this.toSomeoneElse);
+    this.draft.body = this.draft.body.replace(gap, () => value);
+    if (!this.draft.reply) this.draft.subject = this.draft.subject.replace(gap, () => value);
+    if (picked) {
+      this.filled.push({ blank: w.blank, value });
+      this.settle(w.blank, value);
+    }
     else this.said.push(text);
     this.draftVersion += 1;
     this.step = 'confirm';
-    return this.makeReadbackTurn('Okay. ');
+    return this.askFor('Okay. ') ?? this.makeReadbackTurn('Okay. ');
   }
 
   private unmaskDraft(d: Draft | null): Draft | null {
@@ -1830,10 +1892,6 @@ export class Composer {
   }
 
   private async onChange(text: string, said: string, currentTurnSeq: number): Promise<Turn> {
-    if (this.wanting && !READ_BACK.has(said) && !isExplicitSend(said) && !START_OVER.has(said)) {
-      const answered = this.onWanted(text, said);
-      if (answered) return answered;
-    }
     this.wanting = null;
     if (READ_BACK.has(said)) {
       this.unfinished = '';
