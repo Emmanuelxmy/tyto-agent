@@ -2,7 +2,7 @@
 
 - Branch: `review/tyto-experience-20261221-18255af`
 - Base: `18255af` (what the live over-the-air update for runtime 1.2.0 matches)
-- App and server code: `6589777`. Anything after it on the branch is documentation.
+- App and server code: `eba57fc`. Anything after it on the branch is documentation.
 - Status: **ready for review, not for release.** Nothing here has run on an iPhone or against the live model.
 
 ## What is in it
@@ -16,7 +16,7 @@
 | Right person | A name said to get attention is honoured; "him" after a detour is asked about when it could be two people |
 | Memory | Detours keep the draft; words dictated before "whose email?" are kept; a trash question survives a pause but needs a new yes |
 | Drafts | "Him" and "her" become "you" when they mean the reader; a subject said first is used as the subject |
-| Sending | Same rule. New: naming the exact recipient ("send the one to Ewan") counts. Near misses ("get it sent") read the draft again at once, so one "send" is then enough |
+| Sending | Naming the exact recipient ("send the one to Ewan") counts. So do "send it to her" and "get it sent", but only straight after the whole draft was read out. Other near misses ("fire it off") read the draft again at once, so one "send" is then enough |
 | Settings | A Settings screen, and the same changes by voice: voice, speed, how much is read, account, privacy, help |
 | First use | One line on what Tyto does, one thing to say, and how to interrupt, taught once |
 | Safety | Yes erases, bins or signs out only straight after that question |
@@ -25,7 +25,7 @@ The AI still never sees an email, a sender or a subject. OAuth scopes are unchan
 
 ## Evidence
 
-**Automated.** 1,349 Jest tests pass, 1 skipped by design. App and server type checks are clean. The iOS JavaScript bundle exports. There is no lint script.
+**Automated.** 1,420 Jest tests pass, 1 skipped by design. App and server type checks are clean. The iOS JavaScript bundle exports. There is no lint script.
 
 **Simulated conversations.** An AI stood in for the live model; another scored both versions without knowing which was which. These are not people and not the live model.
 
@@ -38,7 +38,7 @@ The AI still never sees an email, a sender or a subject. OAuth scopes are unchan
 | 12 written afresh by someone who hadn't seen the code | live | 1 | 0 | 11 | 3 | 24 |
 | | candidate | 2 | 2 | 8 | 0 | 10 |
 
-Read the last set first. It is the fairest, and it says the candidate makes fewer serious mistakes but still often fails to finish. Seven of its eight failures include a clear request to send in words the send rule refuses. Fixes made after each run are covered by tests and a partial replay, not by a new score.
+Read the last set first. It is the fairest, and it says the candidate makes fewer serious mistakes but still often fails to finish. Seven of its eight failures include a clear request to send in words the send rule refused at the time. Some of those words now count (SEND-1); the set has not been scored again. Fixes made after each run are covered by tests and a partial replay, not by a new score.
 
 **Not run:** the iOS Simulator (Tyto speaks on launch, and this Mac's sound was in use), a native build, the live model, any real mailbox, any iPhone.
 
@@ -47,7 +47,7 @@ Read the last set first. It is the fairest, and it says the candidate makes fewe
 | ID | State |
 |---|---|
 | WALK-001 to WALK-007 | Fixed in code with tests. **Not retested on a device.** The cause of WALK-001 was read from the speech library's code, not proven |
-| SEND-1 | "Send it to her" and "get it sent" are refused by design. Owner's decision |
+| SEND-1 | Decided by the owner and done: "send it to her" and "get it sent" count straight after a full readback. Accepted risk: "her" could be someone other than the person just named |
 | SEND-2 | Since 20 December a readback cut short still allows "send". Owner's decision, unchanged here |
 | PRIV-1 | The privacy page wording needs the owner's review before release. Details are in the local engineering log |
 | LIMIT-1 | "Say we'll arrive then" can't be filled in from the email: the AI never sees it, by design |
@@ -82,7 +82,8 @@ Use a mailbox made for testing. Do it on the 15 and the 18 Pro, with VoiceOver o
 5. With two emails open in turn, say "archive the other one". Pass: it names the email and waits for a yes.
 6. Say "reply to", pause three seconds, then the name. Dictate with a four-second pause in the middle.
 7. Open Settings by voice and by touch. Change voice and speed. Check at the largest text size.
-8. Turn on Airplane Mode as you say "send". Pass: it says it isn't sure, and never sends twice.
+8. After a full readback say "send it to her". Pass: it sends. Then cut a readback short and say it again. Pass: it reads the draft again instead.
+9. Turn on Airplane Mode as you say "send". Pass: it says it isn't sure, and never sends twice.
 
 ## Go or no-go
 

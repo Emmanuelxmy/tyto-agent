@@ -9,7 +9,8 @@ got here; where they differ, this wins. See `docs/REVIEW_HANDOFF.md` for evidenc
   asked. Everything else goes to the AI first. The keyword guesses in `guess()` run only
   when the AI gives no answer.
 - "Send" with ordinary courtesy around it counts, and so does naming the exact person the
-  draft is to (`sendsTo`). Anything less certain gets the draft read again, never sent.
+  draft is to (`sendsTo`). "Send it to her" and "get it sent" (`isLooseSend`) count only
+  straight after this draft was read to the end. Anything less certain gets the draft read again, never sent.
 - Archiving or binning an email found by a guess is confirmed by name.
 
 ## The decision everything follows from
