@@ -146,6 +146,8 @@ export function makeMail(emails: FakeEmail[]) {
       return allEmails().filter((e) => (e.threadId ?? `t-${e.id}`) === threadId).map(toMessage).sort((a, b) => b.date - a.date);
     },
     async markRead(id: string) { actions.push(`read:${id}`); },
+    async markUnread(id: string) { actions.push(`unread:${id}`); },
+    async star(id: string, on: boolean) { actions.push(`${on ? 'star' : 'unstar'}:${id}`); },
     async archive(threadId: string) { actions.push(`archive:${threadId}`); },
     async unarchive(threadId: string) { actions.push(`unarchive:${threadId}`); },
     // One message at a time. Recorded by its conversation so tests can name it.

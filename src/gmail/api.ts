@@ -26,6 +26,7 @@ export interface MailSummary extends MessageRef {
   subject: string;
   date: number; // epoch ms
   unread: boolean;
+  labels?: string[]; // Gmail's own: INBOX, STARRED, UNREAD…
 }
 
 export interface MailMessage extends MailSummary {
@@ -160,6 +161,7 @@ function toSummary(msg: any): MailSummary {
     subject: header(headers, 'Subject'),
     date: Number(msg.internalDate) || Date.parse(header(headers, 'Date')) || 0,
     unread: (msg.labelIds ?? []).includes('UNREAD'),
+    labels: msg.labelIds ?? [],
   };
 }
 
@@ -276,6 +278,14 @@ export const gmail = {
 
   async markRead(id: string): Promise<void> {
     await request(`/messages/${id}/modify`, { method: 'POST', body: JSON.stringify({ removeLabelIds: ['UNREAD'] }) });
+  },
+
+  async markUnread(id: string): Promise<void> {
+    await request(`/messages/${id}/modify`, { method: 'POST', body: JSON.stringify({ addLabelIds: ['UNREAD'] }) });
+  },
+
+  async star(id: string, on: boolean): Promise<void> {
+    await request(`/messages/${id}/modify`, { method: 'POST', body: JSON.stringify({ [on ? 'addLabelIds' : 'removeLabelIds']: ['STARRED'] }) });
   },
 
   async archive(threadId: string): Promise<void> {

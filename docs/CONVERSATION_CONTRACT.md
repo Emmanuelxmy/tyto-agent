@@ -66,14 +66,21 @@ export interface Turn {
    - Endpointing combines transcript updates and live mic energy (`volumechange`). Active speech energy prevents premature cut-off during ASR lag.
    - `command` / `decision` base pause `1800ms` (`1200ms` after a complete short command such as "next"), extending to `4200ms` on dictation-starting phrases (`"reply, ..."`) or `5200ms` on trailing hesitations/conjunctions (`"actually"`, `"and"`, `"but"`, `"um"`).
    - `dictation` pause `5200ms` (`6500ms` after continuation words), transparent native recognizer restart across iOS task resets / 60s limits keeping accumulated text without duplication, explicit hands-free completion (`"done"`, `"that's all"`) only after a pause and never when quoted in draft text, plus accessible **Done** button. Finishing dictation enters review and never authorizes sending.
+   - First silence while dictating: Tyto says nothing. The microphone reopens with its tone, so its voice never covers the next words.
    - Outside dictation: at most one brief listening window (`followUp: 'brief'`), then silent pause with one subtle end cue. Never nag on silence. A quiet gap never means yes, cancel, next, or send.
 5. **Send Safeguards:**
    - Explicit send confirmation applies only to the exact reviewed recipient and draft revision (`completedReadback` with verified `'done'` TTS outcome).
    - Any edit (including `"Yes, but change Friday to Monday"`), interruption, pause, call, or ambiguous input invalidates send approval and requires fresh readback.
    - `"Never mind"` during send review cancels pending send intent and keeps the draft; explicit `"discard"` / `"throw it away"` discards it with `"undo"` recovery.
+   - A reply to everyone names each person copied (the first five and a count when there are more than six), and "send" counts only once those names have been spoken. Adding or removing people is an edit.
+   - In a longer draft, an edit that touched one sentence says that sentence first. The full readback still follows and is still what "send" depends on.
    - Success is reported only on confirmed server acceptance.
-6. **VoiceOver & Accessible Controls:**
+6. **Filing email:**
+   - Several at once (archive, read, unread, star) are always named and need a plain yes. With no numbers or sender given, only the ones already read out are included. The trash stays one at a time.
+   - An email picked by number says whose it was. One not yet read out is asked about before archiving.
+   - "Undo" reverses the last change, whichever kind it was.
+7. **VoiceOver & Accessible Controls:**
    - One voice at a time: wait for active VoiceOver speech before TTS or mic activation; suppress duplicate announcements.
    - Stable primary focus target (`Tyto. Tap to talk`) plus standard accessible buttons for **Pause / Resume** (and **Stop** while speaking), **Done** (while listening), and **Help** (always accessible).
-7. **Privacy & Diagnostics:**
+8. **Privacy & Diagnostics:**
    - Telemetry logs only timestamps, state transitions, error categories, latency ms, and synthetic case IDs — never mailbox text, private transcripts, or audio.

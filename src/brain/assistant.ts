@@ -4,14 +4,14 @@ import type { Gmail, MailMessage, MailSummary, MessageRef, Tab } from '../gmail/
 import { GmailError, TABS } from '../gmail/api';
 import { around, clip, dateSentences, sentencesOf } from '../gmail/digest';
 import { stripAngleBrackets } from '../gmail/mime';
-import { shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
+import { type Address, shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
-import { Command, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
+import { Command, type FileAct, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
 import { dayNow, detailsIn, hintsFor } from './details';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
 import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VOICES_ARE } from '../voice/voices';
-import { asSpoken, Composer, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
+import { asSpoken, Composer, sentTo, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
 import { differentSenders, isFrom, oneLetterOut, pick, pickByText, pickExactly, plainName } from './references';
 import { isAutomated } from '../gmail/contacts';
@@ -27,7 +27,7 @@ export interface HomeResult {
 }
 
 export interface AssistantDeps {
-  mail: Pick<Gmail, 'unread' | 'unreadInTab' | 'unreadAnywhere' | 'search' | 'summaries' | 'message' | 'send' | 'markRead' | 'archive' | 'unarchive' | 'trash' | 'untrash'> & {
+  mail: Pick<Gmail, 'unread' | 'unreadInTab' | 'unreadAnywhere' | 'search' | 'summaries' | 'message' | 'send' | 'markRead' | 'markUnread' | 'star' | 'archive' | 'unarchive' | 'trash' | 'untrash'> & {
     headers?: Gmail['headers'];
     thread?: Gmail['thread'];
     myAddress?: Gmail['myAddress'];
@@ -101,7 +101,20 @@ const BRIEF_PATIENCE_MS = 4000;
 // Short enough that the gist of an email is the email.
 const SHORT_EMAIL = 110;
 
-type Expectation = 'read_first' | 'read_full' | 'reply_open' | 'sign_out' | 'archive' | 'trash' | 'read_tabs' | 'keep_reading' | 'delete_data' | 'check_inbox' | 'whose' | 'topic' | 'offer_help' | 'leave_draft' | null;
+// Said once done, for one email and for several.
+const FILED: Record<FileAct, string> = { archive: 'Archived', trash: 'Moved to the trash', mark_read: 'Marked as read', mark_unread: 'Marked as unread', star: 'Starred', unstar: 'Star removed' };
+const REVERSE: Record<FileAct, string> = { archive: 'back in your inbox', trash: 'out of the trash and back in your inbox', mark_read: 'unread again', mark_unread: 'marked as read again', star: 'no longer starred', unstar: 'starred again' };
+// Whether an email isn't that way already, so that undo only puts back what
+// was really changed. Unknown counts as a change.
+function alters(act: Exclude<FileAct, 'trash'>, m: MailSummary): boolean {
+  if (!m.labels) return true;
+  const has = (label: string) => m.labels!.includes(label);
+  return { archive: has('INBOX'), mark_read: has('UNREAD'), mark_unread: !has('UNREAD'), star: !has('STARRED'), unstar: has('STARRED') }[act];
+}
+// As many as one search for a sender looks at.
+const MANY = 50;
+
+type Expectation = 'read_first' | 'read_full' | 'reply_open' | 'sign_out' | 'archive' | 'trash' | 'many' | 'read_tabs' | 'keep_reading' | 'delete_data' | 'check_inbox' | 'whose' | 'topic' | 'offer_help' | 'leave_draft' | null;
 
 interface TabUnread {
   tab: Tab;
@@ -168,7 +181,7 @@ const READ_ORIGINAL = /^(?:read|hear|play)(?: me)? (?:his|her|their|the|that|the
 const ASK_AGAIN = /^(?:wait |sorry |hang on |hold on )?(?:what did .+ (?:say|ask|want)(?: for)? again|what was the question(?: again)?|remind me what .+ (?:said|asked|wanted))$/;
 const INSTEAD = /^(?:(?:no|wait|actually|sorry|oh) )*(?:(?:reply|respond|answer)(?: to)?|(send|e-?mail|address)(?: (?:it|this|that))?(?: to)?) (.+?) instead$/;
 
-const KEEPS_PACE = new Set<Command['kind']>(['louder', 'quieter', 'settings', 'close_settings', 'how_sign_out', 'use_voice', 'previous_voice', 'continue', 'read_all', 'resume', 'pause', 'volume', 'version', 'repeat', 'faster', 'slower', 'change_voice', 'ask', 'meaning', 'reply', 'archive', 'trash', 'undo', 'yes', 'no', 'thanks', 'unknown', 'help']);
+const KEEPS_PACE = new Set<Command['kind']>(['louder', 'quieter', 'settings', 'close_settings', 'how_sign_out', 'use_voice', 'previous_voice', 'continue', 'read_all', 'resume', 'pause', 'volume', 'version', 'repeat', 'faster', 'slower', 'change_voice', 'ask', 'meaning', 'reply', 'reply_all', 'archive', 'trash', 'mark_unread', 'star', 'unstar', 'undo', 'yes', 'no', 'thanks', 'unknown', 'help']);
 
 // Never carried across a pause: "yes" has to answer a question just asked.
 // Asked while "whose email?" is still open, these can't be answered yet.
@@ -188,8 +201,11 @@ const soundsHuman = (from: NonNullable<MailSummary['from']>) => {
     && !(first.length > 3 && (from.email.split('@')[1] ?? '').toLowerCase().includes(first));
 };
 const BY_DESCRIPTION = /^(?:the|my|that|his|her|their) /;
+const WHERE_WAS_I = /^(?:(?:ok|okay|so|right|now|wait|sorry) )*(?:where (?:was|were) (?:i|we)|where did (?:i|we) (?:get to|leave off|get up to)|what was i (?:writing|saying|in the middle of))(?: again)?$/;
+const TO_EVERYONE = /^(?:(?:ok|okay|actually|no|wait|please|can you|and) )*(?:(?:reply|respond|send (?:it|this|that)|address it)(?: back)?(?: to)? (?:all|everyone|everybody|all of them|the (?:whole )?group)|make it (?:a )?reply(?: to)? all|(?:copy|include|add|cc) (?:in )?(?:everyone|everybody|them all|all of them|the others)(?: (?:in|on it|too|else))?)(?: please| instead)?$/;
+const JUST_THEM = /^(?:(?:ok|okay|actually|no|wait|please) )*(?:(?:reply|send it|make it) )?(?:to )?(?:just|only) (?:to |reply to )?((?:the )?\S+(?: \S+)?)$/;
 const PLAIN_YES = 'I need a plain yes or no for that.';
-const NEEDS_FRESH_YES = new Set<Expectation>(['delete_data', 'sign_out', 'archive', 'trash']);
+const NEEDS_FRESH_YES = new Set<Expectation>(['delete_data', 'sign_out', 'archive', 'trash', 'many']);
 
 // "Change voice": each installed voice introduces itself in its own sound,
 // and nothing is kept until they say so.
@@ -214,7 +230,7 @@ const EVERYDAY = new Set('will may mark bill art grace hope joy faith rose june 
 const DAY = /^(?:on )?(?:last |this )?(mon|tues|wednes|thurs|fri|satur|sun)day$|^(yesterday|today)$/;
 
 // Done in passing, so a second request can follow in the same breath.
-const QUICK = new Set<Command['kind']>(['archive', 'trash', 'undo', 'mark_read', 'faster', 'slower', 'prefer']);
+const QUICK = new Set<Command['kind']>(['archive', 'trash', 'undo', 'mark_read', 'mark_unread', 'star', 'unstar', 'at', 'faster', 'slower', 'prefer']);
 // Answering these leaves whatever Tyto was asking still open.
 const SIDE_QUESTIONS = new Set<Command['kind']>(['repeat', 'faster', 'slower', 'louder', 'quieter', 'settings', 'close_settings', 'how_sign_out', 'use_voice', 'previous_voice', 'change_voice', 'volume', 'version', 'help', 'privacy', 'which', 'look']);
 // About Tyto rather than any email. Answered from anywhere, draft left open.
@@ -326,6 +342,9 @@ const HAPPENED: Partial<Record<Command['kind'], string>> = {
   wrong: 'Tyto had picked the wrong thing and corrected it.',
   reply: 'Started a reply to the email being discussed.', compose: 'Started a new email.',
   resume_draft: 'Went back to a draft set aside.', back: 'Went back to what they were doing before.',
+  at: 'Asked to file one of the listed emails.', many: 'Asked to file several emails at once; Tyto asks them to confirm.',
+  star: 'Asked to star the email.', unstar: 'Asked to take the star off the email.', mark_unread: 'Asked to mark the email unread.',
+  starred: 'Asked for starred email; Tyto listed it.', reply_all: 'Started a reply to everyone on the email being discussed.',
   archive: 'Asked to archive the email.', trash: 'Asked to bin the email.', undo: 'Asked to undo the last thing.',
   settings: 'Asked for settings.', faster: 'Asked for faster speech.', slower: 'Asked for slower speech.',
   change_voice: 'Asked for a different voice.', use_voice: 'Chose a voice.', previous_voice: 'Went back to the earlier voice.',
@@ -374,7 +393,11 @@ export class Assistant {
   private draftWrites: Promise<void> = Promise.resolve();
   private homeEpoch = 0;
 
-  private lastAction: { kind: 'archive' | 'trash'; id: string; threadId: string; whose: string } | null = null;
+  private lastAction: { kind: FileAct; refs: MessageRef[]; whose: string } | null = null;
+  // Several emails they've been asked about by name, waiting for a yes.
+  private batch: { act: Exclude<FileAct, 'trash'>; refs: MessageRef[]; whose: string } | null = null;
+  private keepUnread = new Set<string>(); // marked unread on purpose: hearing it again doesn't undo that
+  private toldDraftKept = false; // that the reply is where they left it, once per reply
   // The email "yes" would archive or trash, fixed when Tyto asked.
   private asked: { kind: 'archive' | 'trash'; id: string } | null = null;
   private misses = 0;      // in a row
@@ -468,6 +491,8 @@ export class Assistant {
         myAddress: mail.myAddress && (() => this.live(mail.myAddress!())),
         send: (msg, threadId) => mail.send(msg, threadId),
         markRead: (id) => mail.markRead(id),
+        markUnread: (id) => mail.markUnread(id),
+        star: (id, on) => mail.star(id, on),
         archive: (id) => mail.archive(id),
         unarchive: (id) => mail.unarchive(id),
         trash: (id) => mail.trash(id),
@@ -642,7 +667,7 @@ export class Assistant {
       this.deps.onSendEvent?.({
         status,
         attempt: identifiers.sendAttemptId,
-        recipient: draft.toName,
+        recipient: sentTo(draft),
         draftKept: status === 'pending' || this.composer.active,
       });
     } catch (e) {
@@ -853,6 +878,9 @@ export class Assistant {
   // microphone is off; a tap picks up exactly here.
   onSilence(count: number): Turn {
     if (count === 1 && this.isNew && !this.open && !this.list.length) return this.remember({ say: "Whenever you're ready, say: check my email." });
+    // Mid-email, Tyto's own voice would cover the words they've just found. The
+    // microphone opens again and its tone says so.
+    if (count === 1 && this.composer.stage === 'dictating') return { say: '', listen: 'dictation' };
     if (count === 1) {
       // Give the user room to think instead of silently dropping out.
       return this.remember({
@@ -860,7 +888,7 @@ export class Assistant {
           "Take your time, I'm still here.",
           "No rush, I'm listening whenever you're ready.",
         ),
-        listen: this.composer.view()?.stage === 'dictating' ? 'dictation' : 'decision',
+        listen: 'decision',
       });
     }
     this.composer.invalidateReview();
@@ -897,6 +925,7 @@ export class Assistant {
     reply_open: 'Tyto asked whether they want to reply to the open email.',
     sign_out: 'Tyto asked the user to confirm signing out.',
     archive: 'Tyto asked the user to confirm archiving the open email.',
+    many: 'Tyto asked the user to confirm filing several emails at once.',
     trash: 'Tyto asked the user to confirm moving the open email to the trash.',
     read_first: 'Tyto asked whether to read the first email in the list (or the next one).',
     read_tabs: 'Tyto asked whether to read the unread emails in the other inbox tabs.',
@@ -1328,8 +1357,11 @@ export class Assistant {
     const who = wanted && whoseIs(ai.command);
     if (who) return this.withThe(who, wanted);
     // "Archive all of these" must not quietly become the one that's open.
-    if ((ai.command.kind === 'archive' || ai.command.kind === 'trash') && SEVERAL.test(said)) {
-      return { say: `I can only ${ai.command.kind === 'trash' ? 'move one email at a time to the trash' : 'archive one email at a time'}.` };
+    const c = ai.command;
+    if (SEVERAL.test(said)) {
+      if (c.kind === 'trash') return { say: 'I can only move one email at a time to the trash.' };
+      // Named and asked about first, so a misreading files nothing.
+      if (c.kind === 'archive' || c.kind === 'mark_read' || c.kind === 'mark_unread' || c.kind === 'star' || c.kind === 'unstar') return this.confirmMany(c.kind, c.of ? { from: c.of.name } : {});
     }
     let turn = await this.run(ai.command, expected, said);
     const [then] = ai.more ?? [];
@@ -1549,7 +1581,7 @@ export class Assistant {
 
   // Keep the capitals and punctuation of a message they spoke.
   private inTheirWords(cmd: Command, text: string): Command {
-    return (cmd.kind === 'reply' || cmd.kind === 'compose') && cmd.body ? { ...cmd, body: asSpoken(text, cmd.body) } : cmd;
+    return (cmd.kind === 'reply' || cmd.kind === 'reply_all' || cmd.kind === 'compose') && cmd.body ? { ...cmd, body: asSpoken(text, cmd.body) } : cmd;
   }
 
   // "Tell David three's fine", when David is someone whose email is being
@@ -1691,6 +1723,9 @@ export class Assistant {
   // nobody would put in an email count.
   private async aside(text: string, said: string): Promise<Turn | null> {
     const stage = this.composer.stage;
+    if (stage !== 'recipient' && WHERE_WAS_I.test(said)) return this.composer.resumePrompt();
+    const audience = await this.audience(said);
+    if (audience) return audience;
     const instead = said.match(INSTEAD);
     if (instead && stage !== 'recipient') {
       const toPerson = !!instead[1];
@@ -1816,7 +1851,52 @@ export class Assistant {
     const dictating = this.composer.stage === 'dictating';
     // Other words have been spoken since the draft was: read it again first.
     this.composer.invalidateReview();
-    return { say: `${answer} ${dictating ? 'Go ahead.' : ''}`, listen: dictating ? 'dictation' : 'command' };
+    return { say: `${answer} ${this.whereDraftWas()}`.trim(), listen: dictating ? 'dictation' : 'command' };
+  }
+
+  // After a look at something else, where their own email was left. Said once
+  // for a finished draft; while dictating, always, since it's their turn.
+  private whereDraftWas(): string {
+    if (this.composer.stage === 'dictating') {
+      const tail = this.composer.heldTail;
+      return tail ? `So far you have: “${tail}”. Carry on.` : 'Go ahead.';
+    }
+    if (this.toldDraftKept) return '';
+    this.toldDraftKept = true;
+    return 'Your reply is still here, not sent.';
+  }
+
+  // Everyone on the email being answered, besides them and whoever gets the reply.
+  private async everyoneElse(m: MailMessage): Promise<Address[]> {
+    const me = (await this.deps.mail.myAddress?.() ?? '').toLowerCase();
+    const seen = new Set([me, (m.replyTo ?? m.from)?.email.toLowerCase(), m.from?.email.toLowerCase()]);
+    return [...m.to, ...(m.cc ?? [])].filter((a) => {
+      const email = a.email.toLowerCase();
+      return !seen.has(email) && seen.add(email);
+    });
+  }
+
+  private async replyAll(body?: string): Promise<Turn> {
+    return this.withFocus(async ({ message }) => {
+      const cc = await this.everyoneElse(message);
+      this.replyingTo = message;
+      this.toldDraftKept = false;
+      const turn = await this.composer.start({ replyTo: message, message: body, cc });
+      return cc.length ? turn : after('It only went to you.', turn);
+    });
+  }
+
+  // "Reply to everyone", "just Sarah": who an open reply goes to.
+  private async audience(said: string): Promise<Turn | null> {
+    if (!this.replyingTo || !this.composer.isReply || this.composer.stage === 'recipient') return null;
+    if (TO_EVERYONE.test(said)) {
+      // What they heard was to one person. If this fails, "send" mustn't act on that.
+      this.composer.invalidateReview();
+      const cc = await this.everyoneElse(this.replyingTo);
+      return cc.length ? this.composer.copyIn(cc) : after('It only went to you, so there is nobody else to add.', this.composer.resumePrompt() ?? { say: '' });
+    }
+    const only = this.composer.copying && said.match(JUST_THEM)?.[1];
+    return only && (/^(?:him|her|them|the sender)$/.test(only) || isFrom(this.replyingTo, only)) ? this.composer.copyIn([]) : null;
   }
 
   // "Who else was on it?" Names from the To and Cc lines, without the person
@@ -1869,10 +1949,9 @@ export class Assistant {
         if (cmd.kind === 'archive' || cmd.kind === 'trash') {
           const plainly = !of.inferred && (isFrom(m, of.name) || pickExactly([m], of.name) === 0);
           if (!plainly) return this.confirmFirst(cmd.kind);
-          const done = await this.run(rest as Command, null, fromAi);
-          return done.say.startsWith('Archived.') ? { ...done, say: `Archived ${spokenName(m.from)}'s email.${done.say.slice(9)}` } : done;
+          return this.named(m, await this.run(rest as Command, null, fromAi));
         }
-        return this.run(rest as Command, null, fromAi);
+        return this.named(m, await this.run(rest as Command, null, fromAi));
       });
     }
     // Choosing a particular email ends straight-through reading. A question, a
@@ -1944,6 +2023,12 @@ export class Assistant {
       case 'reread':
         return this.open ? this.readOpen(0) : { say: 'Which email?' };
       case 'mark_read': return this.markOpenRead();
+      case 'mark_unread': case 'star': case 'unstar': return this.flag(cmd.kind);
+      case 'at': return this.fileAt(cmd.act, cmd.index, fromAi);
+      case 'many': return this.confirmMany(cmd.act, cmd);
+      case 'starred': return this.starred();
+      case 'reply_all': return this.replyAll(cmd.body);
+      case 'forward': return { say: "I can't forward email yet. I can write to someone for you, if you tell me who and what to say." };
       case 'reply': return this.reply(cmd.to, cmd.body, cmd.also);
       case 'compose':
         if (cmd.to && (THE_OTHER.test(normalize(cmd.to)) || BY_DESCRIPTION.test(normalize(cmd.to)))) return this.reply(cmd.to, cmd.body);
@@ -1968,7 +2053,7 @@ export class Assistant {
       case 'use_voice': return this.useVoice(cmd.name);
       case 'list_voices': return this.listVoices();
       case 'which_voice': return this.whichVoice();
-      case 'trash_many': return { say: "I can only move one email at a time to the trash. Open one and say delete, and I'll check with you first." };
+      case 'trash_many': return { say: "I can only move one email at a time to the trash. I can archive several at once, though." };
       case 'delete_forever': return { say: "I can't delete email for good. Anything in the trash stays there for 30 days, then Gmail removes it, so it can always be brought back until then." };
       case 'change_voice': {
         if (this.deps.voice.installed && this.deps.voice.preview) return this.startVoiceTour();
@@ -2026,6 +2111,7 @@ export class Assistant {
       case 'reply_open': return this.reply();
       case 'archive': return this.archiveOrTrash('archive', true);
       case 'trash': return this.archiveOrTrash('trash', true);
+      case 'many': return this.fileMany();
       case 'sign_out': return this.run({ kind: 'sign_out' }, 'sign_out');
       case 'read_first': return this.openAt(this.openIndex >= 0 ? this.openIndex + 1 : 0);
       case 'read_tabs': return this.checkTabs();
@@ -2856,7 +2942,7 @@ export class Assistant {
       this.expect = 'reply_open';
     }
     const msgId = m.id;
-    const shouldMarkRead = isLast && m.unread && this.openHasReadableText && !this.openMarkedRead && this.deps.account.canModify();
+    const shouldMarkRead = isLast && m.unread && !this.keepUnread.has(m.id) && this.openHasReadableText && !this.openMarkedRead && this.deps.account.canModify();
     const text = from > 0 ? this.parts[part].split(/\s+/).filter(Boolean).slice(from).join(' ') : this.parts[part];
     let tip = '';
     if ((this.deps.intro?.stage() ?? 2) < 2 && countWords(text) > WORTH_CUTTING_INTO) {
@@ -2898,8 +2984,10 @@ export class Assistant {
     }
     const { id } = this.open;
     if (this.openMarkedRead || !this.open.unread) return { say: "It's already marked as read." };
+    const { threadId } = this.open;
     await this.deps.mail.markRead(id);
-    if (this.open?.id === id) this.openMarkedRead = true;
+    this.setUnread(id, false);
+    this.lastAction = { kind: 'mark_read', refs: [{ id, threadId }], whose: `${spokenName(this.open.from)}'s email` };
     return { say: 'Marked as read.' };
   }
 
@@ -3069,6 +3157,7 @@ export class Assistant {
       const message = await this.fetch(m);
       if (this.open?.id !== message.id) this.enter(message, this.list.findIndex((r) => r.id === message.id));
       this.replyingTo = message;
+      this.toldDraftKept = false;
       return this.composer.start({ replyTo: message, message: body, spoken: to });
     };
     if (to && THE_OTHER.test(normalize(to))) {
@@ -3249,6 +3338,7 @@ export class Assistant {
       await this.deps.mail.send(
         {
           to: draft.to,
+          ...(draft.cc?.length ? { cc: draft.cc.map((c) => c.email) } : {}),
           subject: draft.subject,
           body: draft.body,
           inReplyTo: draft.reply?.messageId,
@@ -3307,7 +3397,7 @@ export class Assistant {
       console.warn('[assistant] after send', e);
     }
     this.emitSend('accepted', draft, identifiers);
-    return this.receipt(draft.reply ? `Sent your reply to ${draft.toName}.` : `Sent to ${draft.toName}.`);
+    return this.receipt(draft.reply ? `Sent your reply to ${sentTo(draft)}.` : `Sent to ${draft.toName}.`);
   }
 
   // For after a write: will this turn's words still be heard?
@@ -3338,7 +3428,7 @@ export class Assistant {
     // Paused or stopped while the email was loading.
     if (this.signal?.aborted) return { say: '', quiet: true };
     const whose = `${spokenName(this.open.from)}'s email`;
-    const action = { kind, id, threadId, whose };
+    const action = { kind, refs: [{ id, threadId }], whose };
     const moved = this.movedOn();
     try {
       if (kind === 'archive') await this.deps.mail.archive(threadId);
@@ -3368,6 +3458,186 @@ export class Assistant {
     return { say: done };
   }
 
+  // ─── By number, and several at once ────────────────────────────────────────
+
+  private noChanges(): Turn | null {
+    return this.deps.account.canModify() ? null : { say: "I don't have permission to change your inbox yet. Sign out and sign back in to allow Gmail changes." };
+  }
+
+  // Which email it was, when it wasn't the one being discussed.
+  private named(m: MailSummary, done: Turn): Turn {
+    const whose = `${spokenName(m.from)}'s email`;
+    for (const act of ['archive', 'mark_read', 'mark_unread', 'star'] as const) {
+      const said = `${FILED[act]}.`;
+      if (!done.say.startsWith(said)) continue;
+      const [verb, ...rest] = FILED[act].split(' ');
+      return { ...done, say: `${[verb, whose, ...rest].join(' ')}.${done.say.slice(said.length)}` };
+    }
+    return done;
+  }
+
+  private setUnread(id: string, unread: boolean): void {
+    const m = this.cache.get(id);
+    if (m) this.cache.set(id, { ...m, unread });
+    if (unread) this.keepUnread.add(id);
+    else this.keepUnread.delete(id);
+    if (this.open?.id !== id) return;
+    this.open = { ...this.open, unread };
+    this.openMarkedRead = !unread;
+  }
+
+  private async apply(act: Exclude<FileAct, 'trash'>, ref: MessageRef): Promise<void> {
+    const { mail } = this.deps;
+    if (act === 'archive') await mail.archive(ref.threadId);
+    else if (act === 'star' || act === 'unstar') await mail.star(ref.id, act === 'star');
+    else {
+      await (act === 'mark_read' ? mail.markRead(ref.id) : mail.markUnread(ref.id));
+      this.setUnread(ref.id, act === 'mark_unread');
+    }
+  }
+
+  private async reverse(act: FileAct, ref: MessageRef): Promise<void> {
+    if (act === 'archive') return this.deps.mail.unarchive(ref.threadId);
+    if (act === 'trash') return this.deps.mail.untrash(ref.id);
+    const back = { mark_read: 'mark_unread', mark_unread: 'mark_read', star: 'unstar', unstar: 'star' } as const;
+    return this.apply(back[act], ref);
+  }
+
+  private async flag(act: 'mark_unread' | 'star' | 'unstar'): Promise<Turn> {
+    const refused = this.noChanges();
+    if (refused) return refused;
+    return this.withFocus(async ({ message }) => {
+      if (this.signal?.aborted) return { say: '', quiet: true };
+      const ref = { id: message.id, threadId: message.threadId };
+      // As Gmail has it now: it may have changed since it was loaded.
+      const [now] = await this.deps.mail.summaries([ref]);
+      if (this.signal?.aborted) return { say: '', quiet: true };
+      if (now && !alters(act, now)) {
+        if (act === 'mark_unread') this.setUnread(ref.id, true);
+        return { say: { mark_unread: "It's already unread.", star: "It's already starred.", unstar: "It isn't starred." }[act] };
+      }
+      await this.apply(act, ref);
+      this.lastAction = { kind: act, refs: [ref], whose: `${spokenName(message.from)}'s email` };
+      return { say: `${FILED[act]}.` };
+    });
+  }
+
+  // "Archive number two." One they haven't been told about is asked about first.
+  private async fileAt(act: FileAct, index: number, fromAi?: string): Promise<Turn> {
+    if (!this.list.length) return { say: "I haven't read you a list yet, so I don't know which one that is." };
+    const ref = this.list[index];
+    if (!ref) return { say: this.list.length === 1 ? 'There is only one email in the list.' : `There are only ${this.list.length} in the list.` };
+    const m = await this.fetch(ref);
+    this.enter(m, index);
+    if (act === 'trash' || (act === 'archive' && index >= this.listedUpTo)) return this.confirmFirst(act);
+    return this.named(m, await this.run({ kind: act }, null, fromAi));
+  }
+
+  // Several at once: never without saying whose they are and hearing yes. Only
+  // ones Tyto has told them about, unless they gave numbers or a sender.
+  private async confirmMany(act: Exclude<FileAct, 'trash'>, which: { numbers?: number[]; from?: string }): Promise<Turn> {
+    const refused = this.noChanges();
+    if (refused) return refused;
+    let refs: MessageRef[];
+    let full = false;
+    if (which.from) {
+      const name = plainName(which.from);
+      const found = await this.deps.mail.search(`in:inbox from:(${name})`, MANY);
+      full = found.length >= MANY;
+      // Gmail's search is loose; only those really from them.
+      const theirs = (await this.deps.mail.summaries(found)).filter((m) => isFrom(m, which.from!));
+      theirs.forEach((m) => this.summaries.set(m.id, m));
+      refs = theirs;
+      if (!refs.length) return this.nowhere(`from ${which.from} in your inbox`, which.from);
+    } else if (which.numbers) {
+      const beyond = which.numbers.some((n) => n > this.list.length);
+      if (beyond) return { say: this.list.length ? `There ${this.list.length === 1 ? 'is only one' : `are only ${this.list.length}`} in the list.` : "I haven't read you a list yet, so I don't know which ones those are." };
+      refs = which.numbers.map((n) => this.list[n - 1]);
+    } else {
+      refs = this.list.slice(0, this.listedUpTo);
+      if (!refs.length) return { say: "Which ones? I haven't read any out yet." };
+    }
+    const missing = refs.filter((r) => !this.summaryOf(r.id));
+    if (missing.length) (await this.deps.mail.summaries(missing)).forEach((m) => this.summaries.set(m.id, m));
+    refs = refs.filter((r) => this.summaryOf(r.id));
+    if (!refs.length) return { say: "I couldn't load those just now, so nothing has changed." };
+    const names = Array.from(new Set(refs.map((r) => spokenName(this.summaryOf(r.id)!.from))));
+    const shown = names.length > 6 ? [...names.slice(0, 5), `${names.length - 5} others`] : names;
+    const whose = `${refs.length === 1 ? 'one email' : `${refs.length} emails`}, from ${shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : shown[0]}`;
+    this.batch = { act, refs: refs.map(({ id, threadId }) => ({ id, threadId })), whose };
+    this.expect = 'many';
+    const ask = { archive: `Archive ${whose}`, mark_read: `Mark ${whose}, as read`, mark_unread: `Mark ${whose}, as unread`, star: `Star ${whose}`, unstar: `Take the star off ${whose}` }[act];
+    return { say: `${ask}?${full ? " That's as many as I can do at once." : ''}` };
+  }
+
+  // A few at a time, to stay under Gmail's limits. `left`: those that may not
+  // have changed; `unsure`: Gmail never answered for at least one of them.
+  private async eachOf(refs: MessageRef[], work: (ref: MessageRef) => Promise<void>): Promise<{ left: MessageRef[]; unsure: boolean; error: unknown }> {
+    const left = new Set<MessageRef>();
+    let unsure = false;
+    let error: unknown = null;
+    let next = 0;
+    const worker = async () => {
+      while (next < refs.length) {
+        const ref = refs[next++];
+        // Signed out: the rest would only fail too.
+        if (signedOut(error)) { left.add(ref); continue; }
+        try {
+          await work(ref);
+        } catch (e) {
+          error = e;
+          unsure ||= mayHaveHappened(e);
+          left.add(ref);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PARALLEL, refs.length) }, worker));
+    return { left: refs.filter((r) => left.has(r)), unsure, error };
+  }
+
+  private async fileMany(): Promise<Turn> {
+    const batch = this.batch;
+    this.batch = null;
+    if (!batch || this.signal?.aborted) return { say: '', quiet: true };
+    const { act, refs, whose } = batch;
+    // How Gmail has each one now. Any that can't be checked are left alone and
+    // reported so.
+    const now = new Map((await this.deps.mail.summaries(refs)).map((m) => [m.id, m]));
+    if (this.signal?.aborted) return { say: '', quiet: true };
+    const moved = this.movedOn();
+    const reachable = refs.filter((r) => now.has(r.id));
+    const { left: failed, unsure, error } = await this.eachOf(reachable, (r) => this.apply(act, r));
+    const left = refs.filter((r) => !now.has(r.id) || failed.includes(r));
+    const done = refs.length - left.length;
+    // Undoing one that never changed is harmless, so an unclear one is included.
+    const changed = (unsure ? reachable : reachable.filter((r) => !left.includes(r))).filter((r) => alters(act, now.get(r.id)!));
+    if (changed.length) this.lastAction = { kind: act, refs: changed, whose };
+    else if (!left.length) this.lastAction = null; // nothing was different, so nothing to put back
+    this.composer.forgetThrown();
+    const [verb, ...rest] = FILED[act].split(' ');
+    const phrase = (n: string) => [verb, n, ...rest].join(' ');
+    let say: string;
+    if (!left.length) say = `${phrase(refs.length === 1 ? 'one email' : `${refs.length} emails`)}.${changed.length ? ` Say undo to put ${refs.length === 1 ? 'it' : 'them'} back.` : ''}`;
+    else {
+      const others = left.length === 1 ? 'The other one' : `The other ${left.length}`;
+      const state = unsure ? `I can't tell about the other ${left.length === 1 ? 'one' : left.length}.` : `${others} ${left.length === 1 ? "hasn't" : "haven't"} changed.`;
+      say = done ? `${phrase(`${done} of ${refs.length}`)}. ${state}` : unsure ? "I can't tell whether that worked. Say undo to put them back, or try again." : 'That didn\'t work, so nothing has changed.';
+      if (error instanceof GmailError) say = `${say} ${error.spoken}`;
+    }
+    if (moved()) {
+      this.lateNews = say;
+      return { say: '' };
+    }
+    return { say, ...(signedOut(error) ? { then: 'end' as const } : {}) };
+  }
+
+  private async starred(): Promise<Turn> {
+    const refs = await this.deps.mail.search('is:starred', MANY);
+    if (!refs.length) return { say: "You haven't starred anything." };
+    this.setList('search', refs, refs.length >= MANY);
+    return this.listPage(refs.length === 1 ? 'You have one starred email.' : `You have ${countOf(refs.length, refs.length >= MANY)} starred emails.`);
+  }
+
   private async undo(): Promise<Turn> {
     const draft = this.composer.recover();
     if (draft) return draft;
@@ -3376,11 +3646,20 @@ export class Assistant {
     const moved = this.movedOn();
     let say: string;
     try {
-      if (action.kind === 'archive') await this.deps.mail.unarchive(action.threadId);
-      else await this.deps.mail.untrash(action.id);
+      if (action.refs.length > 1) {
+        const { left, error } = await this.eachOf(action.refs, (r) => this.reverse(action.kind, r));
+        if (left.length) {
+          // Only what's still to do, so undoing again finishes the job.
+          if (this.lastAction === action) this.lastAction = { ...action, refs: left };
+          const n = action.refs.length - left.length;
+          say = `${n} of ${action.refs.length} ${n === 1 ? 'is' : 'are'} ${REVERSE[action.kind]}. Say undo to try the rest again.`;
+          if (moved()) this.lateNews = say;
+          return { say, ...(signedOut(error) ? { then: 'end' as const } : {}) };
+        }
+      } else await this.reverse(action.kind, action.refs[0]);
       if (this.lastAction === action) this.lastAction = null;
-      say = action.kind === 'trash' ? `${capital(action.whose)} is out of the trash and back in your inbox.` : "It's back in your inbox.";
-      if (moved()) this.lateNews = `${capital(action.whose)} is back in your inbox.`;
+      say = action.refs.length > 1 ? `They're ${REVERSE[action.kind]}.` : action.kind === 'trash' ? `${capital(action.whose)} is ${REVERSE.trash}.` : `It's ${REVERSE[action.kind]}.`;
+      if (moved()) this.lateNews = `${capital(action.whose)} ${action.refs.length > 1 ? 'are' : 'is'} ${REVERSE[action.kind]}.`;
     } catch (e) {
       const failed = mayHaveHappened(e)
         ? `I can't tell whether ${action.whose} is back. Say undo to try again.`
@@ -3397,7 +3676,7 @@ export class Assistant {
     const names = new Set<string>();
     if (this.open?.from) names.add(spokenName(this.open.from));
     for (const s of this.summaries.values()) if (s.from) names.add(spokenName(s.from));
-    const toName = this.composer.view()?.toName;
+    const toName = this.composer.draftName;
     if (toName) names.add(toName);
     // Names they've spelled for Tyto, so the recognizer gets them right next time.
     const spelled = (this.deps.spellings?.words() ?? []).filter((w) => /^[A-Z]/.test(w)).slice(-10);

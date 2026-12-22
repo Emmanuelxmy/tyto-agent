@@ -10,6 +10,9 @@ import type { Tab } from '../gmail/api';
 // `inferred`: worked out from a name they happened to say.
 export interface Whose { name: string; also?: string[]; inferred?: boolean }
 
+// What can be done to an email where it sits.
+export type FileAct = 'archive' | 'trash' | 'mark_read' | 'mark_unread' | 'star' | 'unstar';
+
 export type Command =
   | { kind: 'check_inbox' }                // a short briefing
   | { kind: 'list_inbox' }                 // every unread email, numbered
@@ -45,6 +48,16 @@ export type Command =
   | { kind: 'previous' }
   | { kind: 'reread' }
   | { kind: 'mark_read'; of?: Whose }
+  | { kind: 'mark_unread'; of?: Whose }
+  | { kind: 'star'; of?: Whose }
+  | { kind: 'unstar'; of?: Whose }
+  | { kind: 'starred' }                                // read out the starred ones
+  | { kind: 'at'; act: FileAct; index: number }        // "archive number two" (0-based)
+  // Several at once, always asked about by name first. `numbers` are 1-based;
+  // neither means the ones Tyto has read out. Never the trash.
+  | { kind: 'many'; act: Exclude<FileAct, 'trash'>; numbers?: number[]; from?: string }
+  | { kind: 'reply_all'; body?: string }
+  | { kind: 'forward' }                                // can't yet, said plainly
   | { kind: 'intro' }
   | { kind: 'reply'; to?: string; body?: string; also?: string[] }
   | { kind: 'compose'; to?: string; body?: string }
@@ -155,6 +168,19 @@ export function isPauseRequest(text: string): boolean {
   return /^(?:(?:please|tyto|ok|okay|hey) )*(?:pause(?: (?:please|tyto|listening|reading|it|that|for (?:a|one) (?:moment|minute|second|bit)))*|stop listening)$/.test(normalize(text));
 }
 
+// "From yesterday" and "from Sarah about dinner" need more than a name.
+const whoFrom = (raw: string) => (NOT_A_SENDER.test(raw) || /\b(?:about|and)\b/.test(raw) ? undefined : cleanName(raw));
+const FILE_VERB = '(archive|delete|trash|bin|star|flag|unstar|mark)';
+const MARKED = '(?:(?: as)? (read|unread))?';
+function fileAct(verb: string, marked: string | undefined): FileAct | null {
+  if (verb === 'mark') return marked === 'read' ? 'mark_read' : marked === 'unread' ? 'mark_unread' : null;
+  if (marked) return null;
+  return verb === 'archive' ? 'archive' : verb === 'unstar' ? 'unstar' : verb === 'star' || verb === 'flag' ? 'star' : 'trash';
+}
+function many(act: FileAct | null, which: { numbers?: number[]; from?: string } = {}): Command | null {
+  return act === 'trash' ? { kind: 'trash_many' } : act && { kind: 'many', act, ...which };
+}
+
 type Rule = [RegExp, (m: RegExpMatchArray) => Command | null];
 
 const rules: Rule[] = [
@@ -175,10 +201,15 @@ const rules: Rule[] = [
 
   // ── questions about an email ──
   [/^(?:so )?(?:what|whats|what's) (?:did|does|do) (?:that|it|they|he|she|this|you think they|you think he|you think she) mean(?: by (?:that|it|this))?$|^what (?:was|is) (?:that|this|it) supposed to mean$|^i don'?t (?:understand|get)(?: (?:it|that|this|what they mean))?$/, () => ({ kind: 'meaning' })],
-  [/^when (?:is|was) (?:it|that|this|the (?:deadline|meeting|appointment|form|bill))(?: due| for)?$|^what(?:'s| is) the (?:deadline|due date|date|time)$|^(?:when|what time|what day)(?: (?:is|was|does) (?:it|that|this))?(?: (?:due|start|at|happening))?$|^is there a (?:deadline|date|time)$/, () => ({ kind: 'ask', aspect: 'when' })],
+  [/^when (?:is|was) (?:it|that|this|the (?:deadline|meeting|appointment|form|bill))(?: due| for)?$|^what(?:'s| is) the (?:deadline|due date|date|time)$|^(?:when|what time|what day)(?: (?:is|was|does) (?:it|that|this))?(?: (?:due|start|at|happening))?$|^is there a (?:deadline|date|time)$|^what (?:time|day|date) (?:did|does) (?:he|she|they|it) (?:say|want)(?: again)?$/, () => ({ kind: 'ask', aspect: 'when' })],
   [/^(?:what do|what does|does|do) (?:they|he|she|it) (?:need|want)(?: (?:from me|me to do|anything|something|anything from me))?$|^do i (?:need|have) to (?:do anything|reply|answer|respond)(?: (?:about (?:it|this|that)|to (?:it|this|that)))?$|^what (?:do i|should i) (?:need to |have to )?do(?: about (?:it|this|that))?$|^what(?:'s| is| was) the question$|^what did (?:they|he|she) ask(?: me| for)?$|^is (?:it|that|this) (?:urgent|important)$/, () => ({ kind: 'ask', aspect: 'need' })],
   [/^who(?:'s| is| was) (?:it|that|this) from$|^who (?:sent|wrote) (?:it|that|this)$|^when did (?:they|he|she) (?:send|write) (?:it|that|this)$|^when (?:was|did) (?:it|that|this) (?:sent|come|come in|arrive)$/, () => ({ kind: 'ask', aspect: 'who' })],
   [/^what (?:did|does|do|is|was) (?:he|she|they|it|that one|this one|that|this) (?:say|saying|want|write|about|on about)(?: again)?$|^what(?:'s| is| was) (?:it|that|this|that one|this one|that e-?mail|the e-?mail) (?:about|say|saying)(?: again)?$|^(?:summari[sz]e|sum up) (?:it|this|that|this one|that one|this e-?mail|that e-?mail|the e-?mail)(?: for me)?$|^(?:give me |just )?(?:the )?(?:gist|short version|main point|highlights|summary)(?: of (?:it|this|that))?$/, () => ({ kind: 'gist' })],
+  // "What did her email say?": the email, not somebody called "her email".
+  [new RegExp(`^what (?:did|does) (?:his|her|their|the|that|this|the original|(\\S+(?: \\S+)?)'s) (?:(?:original|last|latest) )?${ONE_MAIL} (?:actually |really )?(?:say|ask|want)(?: for)?(?: again)?$`), (m) => {
+    const sender = m[1] ? cleanName(m[1]) : undefined;
+    return m[1] && !sender ? null : { kind: 'gist', ...(sender ? { sender } : {}) };
+  }],
   [/^what (?:did|does|do) (.+?) (?:say|want|write|need)(?: again)?$|^what(?:'s| is| was) (.+?) (?:saying|asking|want|after|writing about)(?: for| me| about)?$/, (m) => {
     const who = m[1] ?? m[2];
     // "What did he actually say?" wants the words themselves, not a retelling.
@@ -193,6 +224,33 @@ const rules: Rule[] = [
   }],
   [/^(?:(?:read|open|play|hear) )?(?:me )?the other (?:one|e-?mail|message)$|^(?:what about|and) the other(?: one)?$|^not that one the other(?: one)?$/, () => ({ kind: 'other' })],
   [/^(?:(?:read|open|play|hear) )?(?:me )?(?:that|this) (first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth) (?:one|e-?mail|message)$/, (m) => ({ kind: 'open', index: parseNumber(m[1])! - 1 })],
+
+  // ── acting on emails by number, or several at once ──
+  [new RegExp(`^${FILE_VERB} (?:(?:the|e-?mail|message|number) )*${NUM}(?: (?:one|e-?mail|message))?${MARKED}$`), (m) => {
+    const act = fileAct(m[1], m[3]);
+    // "Archive the one…" is somebody pointing, not number one.
+    if (m[2] === 'one' && !/ (?:number|e-?mail|message) one\b/.test(m[0])) return null;
+    const n = parseNumber(m[2]);
+    return act && n ? { kind: 'at', act, index: n - 1 } : null;
+  }],
+  [new RegExp(`^${FILE_VERB} (?:the )?first ${NUM}(?: (?:ones|${MAIL}))?${MARKED}$`), (m) => {
+    const n = parseNumber(m[2]);
+    return n ? many(fileAct(m[1], m[3]), { numbers: Array.from({ length: Math.min(n, 50) }, (_, i) => i + 1) }) : null;
+  }],
+  [new RegExp(`^${FILE_VERB} (?:the )?(?:e-?mails? |messages? )?(?:numbers? )?(${NUM}(?:(?: and| number)* ${NUM})+)(?: (?:ones|${MAIL}))?${MARKED}$`), (m) => {
+    const numbers = m[2].split(' ').map(parseNumber).filter((n): n is number => !!n);
+    return many(fileAct(m[1], m[m.length - 1]), { numbers: Array.from(new Set(numbers)) });
+  }],
+  [new RegExp(`^${FILE_VERB} (?:all|every|everything)(?: of)?(?: the| my)?(?: ${MAIL})? from (.+?)${MARKED}$`), (m) => {
+    const from = whoFrom(m[2]);
+    return from ? many(fileAct(m[1], m[3]), { from }) : null;
+  }],
+  [new RegExp(`^${FILE_VERB} (?:them all|these|those|all(?: of)?(?: them| these| those| the ones you (?:just )?read(?: out)?)?|everything)${MARKED}$`), (m) => many(fileAct(m[1], m[2]))],
+  [new RegExp(`^(archive|delete|trash|bin|star) (?:(?:the|that) )?(?:(?:one|e-?mail|message) from (.+)|(.+)'s(?: (?:one|e-?mail|message))?)$`), (m) => {
+    const name = whoFrom(m[2] ?? m[3]);
+    const act = fileAct(m[1], undefined);
+    return name && act ? { kind: act, of: { name } } : null;
+  }],
 
   // ── reading a specific email ──
   [/^(?:read|open|play|hear|get|what'?s|what is)\s+(?:me\s+)?(?:my|the)\s+(?:latest|newest|most recent|last|recent)(?:\s+(?:e-?mail|message|mail|one))?$|^(?:latest|newest|most recent) (?:e-?mail|message)$/, () => ({ kind: 'open_latest' })],
@@ -230,6 +288,8 @@ const rules: Rule[] = [
   [new RegExp(`^(?:read|play)(?: me)? (?:them all|all of them|all|everything|every (?:e-?mail|message)|them one after (?:another|the other))$|^(?:read|play)(?: me)?(?: all)?(?: my| the)? ${MAIL} (?:continuously|non ?-?stop|without stopping|back to back|one after (?:another|the other))$|^(?:keep reading|read) (?:continuously|non ?-?stop|without stopping)$|^continuous reading$`), () => ({ kind: 'read_all' })],
 
   // ── inbox overview ──
+  [/^(?:(?:read|give|tell) me )?(?:just |only )?(?:the )?(?:(?:senders?|names) and (?:the )?(?:subjects?|subject lines?|titles)|senders|subjects|subject lines)(?: only)?$|^who are (?:they|these)(?: all)? from$|^skim (?:through )?(?:them|it|(?:my |the )?(?:e-?mails?|inbox|list))$/, () => ({ kind: 'list_inbox' })],
+  [new RegExp(`^(?:(?:check|read|open|show|list|what are) )?(?:me )?(?:my |the )?(?:starred|flagged)(?: (?:${MAIL}|ones?))?$`), () => ({ kind: 'starred' })],
   [new RegExp(`^(?:list|read (?:me )?(?:the|a) (?:full |whole )?list(?: of)?|give me (?:the|a) (?:full |whole )?list(?: of)?|go down the list)(?: (?:them|them all|all|all of them|everything|my|the|new|unread|${MAIL}))*$|^(?:the )?(?:full |whole )?list$|^(?:what are|who are) (?:the others|the rest|they all)(?: from)?$`), () => ({ kind: 'list_inbox' })],
   [/^(?:is there |do i have |have i got )?(?:anything|any ?thing) (?:important|urgent|i need to (?:do|deal with|know|answer)|that needs (?:me|an answer|a reply))(?: today)?$|^(?:give me (?:a|the) )?(?:quick )?(?:briefing|update|rundown|overview)$|^catch me up$|^what(?:'s| is) (?:in my inbox|going on|waiting(?: for me)?)$|^what(?:'ve| have) i got(?: (?:today|this morning|in there|then))?$|^tell me what(?:'s| is)? new$/, () => ({ kind: 'check_inbox' })],
   [/^(?:(?:check|read|open|show)\s+)?(?:my\s+|the\s+)?sent(?:\s+(?:folder|mail|e-?mails?|messages?|box))?$|^did (?:it|that) (?:send|go through)$/, () => ({ kind: 'check_sent' })],
@@ -241,6 +301,8 @@ const rules: Rule[] = [
   [new RegExp(`^(?:new|unread|my new|my unread|my)\\s+${MAIL}$|^${MAIL}$|^(?:what'?s new|anything new|what did i miss|whats new)$`), () => ({ kind: 'check_inbox' })],
 
   // ── replying ──
+  [new RegExp(`^(?:reply|respond|answer|write back)(?: back)?(?: to)? (?:all|everyone|everybody|all of them|them all|the (?:whole )?group)(?! (?:my|the|of|these|those|new|unread|e-?mails?|messages?)\\b)(?:(?: ${TOPIC_JOIN})? (.+))?$`), (m) => ({ kind: 'reply_all', ...(m[1] ? { body: m[1] } : {}) })],
+  [/^forward(?: .+)?$/, () => ({ kind: 'forward' })],
   [new RegExp(`^(?:reply|respond|answer|write back|reply back)(?:\\s+to\\s+${PRONOUN})?$`), () => ({ kind: 'reply' })],
   // The lead-in alone, when a thinking pause ended the turn before the words:
   // "Reply saying…", "Tell him…", "Let them know that…". Open the reply and
@@ -271,6 +333,9 @@ const rules: Rule[] = [
   [new RegExp(`^(?:e-?mail|message|write to|send (?:an? )?(?:e-?mail|message) to)\\s+(.+?)(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => composeFrom(m[1], m[2], true)],
 
   // ── acting on the open email ──
+  [new RegExp(`^(?:mark|keep|leave|make)(?: ${PRONOUN})?(?: as)? unread$`), () => ({ kind: 'mark_unread' })],
+  [new RegExp(`^(?:star|flag)(?: ${PRONOUN})?$|^(?:put|add) a (?:star|flag) (?:on|to) ${PRONOUN}$`), () => ({ kind: 'star' })],
+  [new RegExp(`^(?:unstar|unflag)(?: ${PRONOUN})?$|^(?:remove|take off|take) the (?:star|flag)(?: (?:off|from)(?: ${PRONOUN})?)?$`), () => ({ kind: 'unstar' })],
   [/^mark(?: (?:it|this|that|this e-?mail|the e-?mail|this message|the message))?(?: as)? read$/, () => ({ kind: 'mark_read' })],
   [new RegExp(`^archive(?:\\s+${PRONOUN})?$|^(?:move|put) (?:it|this|that) (?:in|to|into) (?:the )?archive$`), () => ({ kind: 'archive' })],
   // Never permanent, never in bulk: said plainly rather than half done.

@@ -8,6 +8,8 @@
 
 export interface OutgoingMessage {
   to: string;
+  // Addresses to copy in, for a reply to everyone.
+  cc?: string[];
   subject: string;
   body: string;
   // RFC 822 Message-ID of the email being replied to, e.g. "<abc@mail.gmail.com>".
@@ -63,6 +65,7 @@ export function bareAddress(to: string): string {
 export function buildMime(msg: OutgoingMessage): string {
   const headers = [
     `To: ${bareAddress(msg.to)}`,
+    ...(msg.cc?.length ? [`Cc: ${msg.cc.map(bareAddress).join(',\r\n ')}`] : []),
     `Subject: ${encodeHeaderValue(msg.subject)}`,
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset="UTF-8"',

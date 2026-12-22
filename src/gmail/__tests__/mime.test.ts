@@ -63,3 +63,17 @@ describe('mime', () => {
     expect(mime).toContain(`X-Tyto-Send-Id: ${id1.sendAttemptId}\r\n`);
   });
 });
+
+describe('copying people in', () => {
+  const base = { to: 'a@x.com', subject: 'Hi', body: 'Hello' };
+  it('adds one Cc header with bare addresses', () => {
+    const headers = buildMime({ ...base, cc: ['Bob <b@x.com>', 'c@x.com'] }).split('\r\n\r\n')[0];
+    expect(headers.replace(/\r\n /g, ' ')).toContain('Cc: b@x.com, c@x.com');
+  });
+  it('cannot be used to add another header', () => {
+    expect(buildMime({ ...base, cc: ['b@x.com\r\nBcc: evil@x.com'] })).not.toMatch(/^Bcc:/m);
+  });
+  it('is left out when nobody is copied', () => {
+    expect(buildMime({ ...base, cc: [] })).not.toMatch(/^Cc:/m);
+  });
+});

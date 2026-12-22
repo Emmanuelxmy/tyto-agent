@@ -35,10 +35,11 @@ function parseOne(saved: any): SavedDraft | null {
     const r = d.reply;
     if (r && ![r.threadId, r.messageId, r.references, r.originalSubject].every(isStr)) return null;
     const { step, original, held, duplicateRisk, replyNote, attempt } = saved;
+    const cc = Array.isArray(d.cc) ? d.cc.filter((c: any) => isStr(c?.name) && isStr(c?.email) && c.email).map((c: any) => ({ name: c.name, email: c.email })) : [];
     const filled = Array.isArray(saved.filled) ? saved.filled.filter((f: any) => isStr(f?.blank) && isStr(f?.value) && f.value).map((f: any) => ({ blank: f.blank, value: f.value })) : [];
     return {
       step: step === 'message' || step === 'body' ? step : 'confirm',
-      draft: { to: d.to, toName: d.toName, subject: d.subject, body: d.body, reply: r ? { ...r } : null },
+      draft: { to: d.to, toName: d.toName, subject: d.subject, body: d.body, reply: r ? { ...r } : null, ...(cc.length ? { cc } : {}) },
       original: isStr(original) ? original : '',
       held: isStr(held) ? held : '',
       replyNote: isStr(replyNote) ? replyNote : '',

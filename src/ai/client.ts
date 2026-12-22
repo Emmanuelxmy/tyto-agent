@@ -28,11 +28,11 @@ export const AI_LIMITS = {
 
 // The newest request format the live server understands. An older server turns
 // the newer one down, so the app steps back once and remembers.
-let protocol: 2 | 3 | 4 | 5 = 5;
+let protocol: 2 | 3 | 4 | 5 | 6 = 6;
 // Whether the live server knows the newer writing tasks (draft v2, review).
 // An older server answers 400 once; the app then uses the older tasks.
 let writer: 'new' | 'old' = 'new';
-export const _resetProtocolForTest = () => { protocol = 5; writer = 'new'; };
+export const _resetProtocolForTest = () => { protocol = 6; writer = 'new'; };
 
 async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
   const token = await getIdentityToken();
@@ -51,7 +51,7 @@ async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
     lastContact = Date.now();
     diagnostics.stage('network_end');
     if (!res.ok || !data?.ok) {
-      if (res.status === 400 && payload.task === 'interpret' && payload.v === protocol && protocol > 2) protocol = (protocol - 1) as 2 | 3 | 4;
+      if (res.status === 400 && payload.task === 'interpret' && payload.v === protocol && protocol > 2) protocol = (protocol - 1) as 2 | 3 | 4 | 5;
       if (res.status === 400 && (payload.task === 'review' || (payload.task === 'draft' && payload.v === 2))) writer = 'old';
       console.warn('[ai]', payload.task, res.status, data?.error);
       return null;
@@ -182,7 +182,11 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
       return { command: { kind: 'meaning', ...of } };
     case 'open_current':
       return { command: { kind: 'open_current', ...of } };
-    case 'archive': case 'trash': case 'mark_read':
+    case 'reply_all':
+      return { command: { kind: 'reply_all', ...(text ? { body: text } : {}) } };
+    case 'archive': case 'trash': case 'mark_read': case 'mark_unread': case 'star': case 'unstar':
+      // "The second one": that one, never whichever happens to be open.
+      if (Number.isInteger(raw.number) && (raw.number as number) > 0) return { command: { kind: 'at', act: raw.kind, index: (raw.number as number) - 1 } };
       return { command: { kind: raw.kind, ...(target ? { of: { name: target, ...also } } : {}) } };
     case 'resume_draft':
       return { command: { kind: 'resume_draft', ...(name ? { to: name } : {}), ...(text ? { change: text } : {}) } };
@@ -192,7 +196,7 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
       return { command: { kind: 'ask', aspect: raw.kind, ...of } };
     case 'read_in_full': case 'main_point_first':
       return { command: { kind: 'prefer', full: raw.kind === 'read_in_full' } };
-    case 'list_inbox': case 'other': case 'read_all': case 'one_at_a_time':
+    case 'starred': case 'list_inbox': case 'other': case 'read_all': case 'one_at_a_time':
     case 'check_inbox': case 'continue': case 'open_latest': case 'next':
     case 'previous': case 'reread': case 'undo': case 'repeat':
     case 'help': case 'faster': case 'slower': case 'change_voice': case 'sign_out':
@@ -219,11 +223,11 @@ export async function interpret(text: string, asked: string, situation: string, 
   const ask = () => call<RawInterpretation>({
     task: 'interpret', v: protocol, text: clean, asked: asked.slice(0, 500), situation: situation.slice(0, 500),
     recent: recent.slice(protocol >= 4 ? -6 : -3).map((s) => s.slice(0, 200)),
-    ...(protocol === 5 ? logOf(log) : {}),
+    ...(protocol >= 5 ? logOf(log) : {}),
   });
   // An older server turns a newer version down; step back until one is taken.
   let raw: RawInterpretation | null = null;
-  for (let tries = 0; tries < 4; tries += 1) {
+  for (let tries = 0; tries < 5; tries += 1) {
     const tried = protocol;
     raw = await ask();
     if (raw || protocol === tried) break;

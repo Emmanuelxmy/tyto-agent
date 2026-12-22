@@ -116,6 +116,18 @@ describe('every call has a deadline', () => {
     }
   });
 
+  it('an app that asks for version 6 hears about the new kinds; older apps get what they always did', async () => {
+    const prompts: string[] = [];
+    const run = (v: number) => runTask(TaskRequest.parse({ task: 'interpret', v, text: 'reply to all of them and star it' }), async (system: string, _u: string, schema: any) => {
+      prompts.push(system);
+      return schema.safeParse({ kind: 'reply_all', number: null, name: null, text: null, also: null, say: null, then: null }).success;
+    });
+    expect(await run(6)).toBe(true);
+    expect(await run(5)).toBe(false);
+    expect(prompts[0]).toMatch(/reply_all: answer everyone[\s\S]*starred: hear/);
+    expect(prompts[1]).not.toMatch(/reply_all|mark_unread/);
+  });
+
   it('the sign-in check cannot hang', async () => {
     anthropic = message(JSON.stringify({ subject: 'Noon', body: 'See you at noon.' }));
     await post(draftRequest);

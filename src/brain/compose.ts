@@ -4,7 +4,7 @@ import { clearWinner, joinSpelledLetters, looksLikeEmail, spokenToEmail } from '
 import type { MailMessage } from '../gmail/api';
 import { createSendIdentifiers, replySubject } from '../gmail/mime';
 import { callThem, describePeople, fullSpokenAddress, narrow, searchableHint, splitPerson, wrongPerson } from '../gmail/people';
-import { spokenName, toSpeakable } from '../gmail/text';
+import { type Address, spokenName, toSpeakable } from '../gmail/text';
 import type { SpeakOutcome } from '../voice/speaker';
 import { approves, blankKind, blankOut, choose, couldBe, fill, hasBlank, hintsFor, kindName, soft, type Filled, type Unfilled } from './details';
 import { matchCommand, normalize } from './commands';
@@ -32,6 +32,8 @@ export interface ReadyDraft extends Draft {
   to: string;
   toName: string;
   reply: ReplyContext | null;
+  // Everyone else on the email, for a reply to all.
+  cc?: Address[];
 }
 
 export interface SendIdentifiers {
@@ -174,7 +176,35 @@ function draftSnapshot(d: ReadyDraft): string {
     d.reply?.threadId ?? '',
     d.reply?.messageId ?? '',
     d.reply?.references ?? '',
+    ...(d.cc ?? []).map((c) => c.email),
   ]);
+}
+
+const joinNames = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]);
+
+// Who a draft goes to, in a few words: "Sarah and 2 others".
+export function sentTo(d: Pick<ReadyDraft, 'toName' | 'cc'>): string {
+  const n = d.cc?.length ?? 0;
+  return n ? `${d.toName} and ${n === 1 ? spokenName(d.cc![0]) : `${n} others`}` : d.toName;
+}
+
+// Every name when there are a few; "who is it going to?" always gives them all.
+function copied(d: ReadyDraft, all = false): string {
+  const names = (d.cc ?? []).map((c) => spokenName(c));
+  if (!names.length) return '';
+  return `, with ${joinNames(all || names.length <= 6 ? names : [...names.slice(0, 5), `${names.length - 5} others`])} copied`;
+}
+
+// In a longer email, the one sentence a change touched, so they hear what
+// changed before the whole thing is read again. Empty when it's short, or when
+// more than one sentence moved. Never a substitute for the full reading.
+const LONG_DRAFT_WORDS = 35;
+function whatChanged(before: string, now: string): string {
+  if (countWords(now) < LONG_DRAFT_WORDS) return '';
+  const sentences = (s: string) => toSpeakable(s).split(/(?<=[.!?])\s+/).filter(Boolean);
+  const old = new Set(sentences(before));
+  const fresh = sentences(now).filter((s) => !old.has(s));
+  return fresh.length === 1 && countWords(fresh[0]) <= 30 ? `Now: “${fresh[0]}” In full: ` : '';
 }
 
 function spellLiteral(text: string): string {
@@ -388,7 +418,7 @@ export class Composer {
               : 'review';
     return {
       stage,
-      toName: this.draft.toName,
+      toName: sentTo(this.draft),
       address: this.draft.to,
       subject: this.draft.subject,
       body: this.draft.body,
@@ -535,6 +565,29 @@ export class Composer {
     if (this.step === 'to' || this.step === 'pick') return 'Tyto is asking who a new email should go to.';
     if (this.step === 'message') return 'Tyto is waiting for the user to dictate an email.';
     return 'A draft email is ready and Tyto asked whether to send it, change it, or cancel.';
+  }
+
+  // Words kept from before a pause: the end of them, to carry on from.
+  get heldTail(): string {
+    const words = this.held.split(/\s+/).filter(Boolean);
+    return words.length > 14 ? `… ${words.slice(-14).join(' ')}` : words.join(' ');
+  }
+
+  // Everyone on the original email, or with none, the sender alone. Read out
+  // again with every name before it can be sent.
+  copyIn(cc: Address[]): Turn {
+    this.draft = { ...this.draft, cc: cc.length ? cc : undefined };
+    this.draftVersion += 1;
+    this.invalidateReview();
+    if (this.draft.body && this.step !== 'message') {
+      this.step = 'confirm';
+      return this.makeReadbackTurn('Okay. ');
+    }
+    return { say: `Okay, replying to ${cc.length ? '' : 'just '}${this.draft.toName}${copied(this.draft)}. Go ahead.`, listen: 'dictation' };
+  }
+
+  get copying(): boolean {
+    return !!this.draft.cc?.length;
   }
 
   invalidateReview(): void {
@@ -706,7 +759,7 @@ export class Composer {
     this.invalidateReview();
   }
 
-  async start(opts: { to?: string; message?: string; replyTo?: MailMessage; spoken?: string; about?: MailMessage | null }): Promise<Turn> {
+  async start(opts: { to?: string; message?: string; replyTo?: MailMessage; spoken?: string; about?: MailMessage | null; cc?: Address[] }): Promise<Turn> {
     this.cancel();
     this.thrown = null;
     this.signal = undefined;
@@ -715,10 +768,14 @@ export class Composer {
     this.source = opts.replyTo ?? opts.about ?? null;
     if (opts.replyTo) {
       this.draft = this.replyDraft(opts.replyTo);
+      if (opts.cc?.length) this.draft.cc = opts.cc;
       this.asked = questionsIn(opts.replyTo);
       if (message) return this.writeDraft(message);
       this.step = 'message';
-      return { say: `Replying to ${this.draft.toName}. ${this.replyNote}Go ahead.`, listen: 'dictation' };
+      // One of the addresses is their own; any more, and others were on it.
+      const others = new Set([...opts.replyTo.to, ...(opts.replyTo.cc ?? [])].map((a) => a.email.toLowerCase()).filter((e) => e !== this.draft.to.toLowerCase()));
+      const just = !opts.cc?.length && others.size > 1 ? 'just ' : '';
+      return { say: `Replying to ${just}${this.draft.toName}${copied(this.draft)}. ${this.replyNote}Go ahead.`, listen: 'dictation' };
     }
     this.pendingMessage = message;
     if (!opts.to) {
@@ -777,6 +834,7 @@ export class Composer {
     if (this.draft.reply) this.draft = { ...this.draft, reply: null, subject: this.draft.body ? fallbackSubject(this.draft.body) : '' };
     this.draft.to = '';
     this.draft.toName = '';
+    delete this.draft.cc;
     this.replyNote = '';
     this.newRecipient();
     return this.findRecipient(name);
@@ -816,11 +874,11 @@ export class Composer {
     const addr = this.draft.to;
     const spoken = fullSpokenAddress(addr);
     if (!/\b(?:spell|verify|check)\b/.test(said)) {
-      return { say: `${this.draft.toName}, at ${spoken}. ${nextHint}`.trim(), ...(listen ? { listen } : {}) };
+      return { say: `${this.draft.toName}, at ${spoken}${copied(this.draft, true)}. ${nextHint}`.trim(), ...(listen ? { listen } : {}) };
     }
     const spelled = spellLiteral(addr);
     return {
-      say: `Recipient: ${this.draft.toName}, ${spoken}. Spelled: ${spelled}. ${nextHint}`,
+      say: `Recipient: ${this.draft.toName}, ${spoken}. Spelled: ${spelled}${copied(this.draft, true)}. ${nextHint}`,
       ...(listen ? { listen } : {}),
     };
   }
@@ -1128,6 +1186,7 @@ export class Composer {
     this.draft.toName = callThem(contact, this.found);
     this.draftVersion += 1;
     if (contact.email !== previous) {
+      delete this.draft.cc;
       this.questionHeard = false;
       this.duplicateRisk = false;
       this.lastSendAttempt = null;
@@ -1292,7 +1351,7 @@ export class Composer {
     const prompt = this.duplicateRisk ? DUPLICATE_CONFIRM_PROMPT : this.questionHeard ? '' : CONFIRM_PROMPT;
     // A reply keeps the original's subject, so there is nothing there to check.
     const nudge = this.nudge ? `${this.nudge} ` : '';
-    if (this.draft.reply) return `${warning}Your reply to ${this.draft.toName}. ${this.replyNote}${body} ${check}${nudge}${prompt}`.trim();
+    if (this.draft.reply) return `${warning}Your reply to ${this.draft.toName}${copied(this.draft)}. ${this.replyNote}${body} ${check}${nudge}${prompt}`.trim();
     return `${warning}To ${this.draft.toName}. Subject: ${this.draft.subject}. ${body} ${check}${prompt}`.trim();
   }
 
@@ -1342,7 +1401,7 @@ export class Composer {
     const say = `${prefix}${this.readback()}`;
     this.tookFrom = '';
     // Everything up to who it goes to (and where, if replies go elsewhere).
-    const who = this.replyNote || this.draft.toName;
+    const who = this.replyNote || `${this.draft.toName}${copied(this.draft)}`;
     const mustHear = countWords(say.slice(0, say.indexOf(who, prefix.length) + who.length));
     return {
       say,
@@ -1728,7 +1787,7 @@ export class Composer {
 
   private recipientWords(): string {
     const name = this.draft.toName.trim();
-    return name || fullSpokenAddress(this.draft.to);
+    return `${name || fullSpokenAddress(this.draft.to)}${copied(this.draft, true)}`;
   }
 
   // A question that leaves the draft exactly as heard doesn't make them hear
@@ -1849,6 +1908,7 @@ export class Composer {
       return { say: "That came out the same. What words would you like?" };
     }
     const lost = lostNegation(this.draft.body, next.body, instruction);
+    const changed = whatChanged(this.draft.body, next.body);
     this.keepVersion();
     this.said.push(instruction);
     this.draft.body = next.body;
@@ -1856,7 +1916,7 @@ export class Composer {
     this.draftVersion += 1;
     if (lost) this.lostNot = this.draftVersion;
     this.step = 'confirm';
-    return this.askFor() ?? this.makeReadbackTurn('Okay. ');
+    return this.askFor() ?? this.makeReadbackTurn(`Okay. ${changed}`);
   }
 
   // It stays unsent, and the same question is never put twice running.
@@ -1963,13 +2023,14 @@ export class Composer {
       return { say: `I can't find ${word} in the draft, so I haven't changed it. Which words should change?` };
     }
     const times = countOf(this.draft.body, swap.from);
+    const changed = body === null ? '' : whatChanged(this.draft.body, body);
     this.keepVersion();
     this.said.push(text);
     if (body !== null) this.draft.body = body;
     if (subject !== null) this.draft.subject = subject;
     this.draftVersion += 1;
     this.step = 'confirm';
-    return this.makeReadbackTurn(times > 1 ? `Okay, I changed ${times === 2 ? 'both' : `all ${times}`}. ` : 'Okay. ');
+    return this.makeReadbackTurn(times > 1 ? `Okay, I changed ${times === 2 ? 'both' : `all ${times}`}. ${changed}` : `Okay. ${changed}`);
   }
 
   private async revise(request: string, expectedTurnSeq = this.turnSeq): Promise<Turn> {
@@ -2015,12 +2076,13 @@ export class Composer {
       return { say: "That came out the same. What words would you like?" };
     }
     const lost = lostNegation(this.draft.body, revised.body, instruction);
+    const changed = whatChanged(this.draft.body, revised.body);
     this.keepVersion();
     this.said.push(instruction);
     this.draft.body = revised.body;
     if (!this.draft.reply) this.draft.subject = revised.subject;
     this.draftVersion += 1;
     if (lost) this.lostNot = this.draftVersion;
-    return this.askFor() ?? this.makeReadbackTurn('Okay. ');
+    return this.askFor() ?? this.makeReadbackTurn(`Okay. ${changed}`);
   }
 }

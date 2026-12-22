@@ -89,7 +89,7 @@ needs its own consent screen and privacy policy wording before it ships.
 
 ## Versions and compatibility
 
-New app builds send `interpret` v4, `draft` v2 and `review`. An older server
+New app builds send `interpret` v6, `draft` v2 and `review`. An older server
 answers 400 to a version or task it does not know; the app steps back (v4 → v3
 → v2 for interpret; old `draft` and `confirm` + `revise` for writing) and
 remembers. A server from before `draft` v2 may ignore the extra fields and

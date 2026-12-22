@@ -36,7 +36,7 @@ export const TaskRequest = z.discriminatedUnion('task', [
     task: z.literal('interpret'),
     // Apps that send v: 2 know the newer kinds. Others must keep getting the
     // original prompt and kinds, or they answer "I didn't get that".
-    v: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]).optional(),
+    v: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6)]).optional(),
     // v: 5. What has happened so far, oldest first, in general terms only: the
     // phone never puts a sender, a subject or any email text in it.
     log: z.array(short(240)).max(10).optional(),
@@ -160,6 +160,9 @@ const Choice5 = z.object({
   also: z.array(z.string()).nullable(),
 });
 export const Interpretation5 = Choice5.extend({ say: z.string().nullable(), then: Choice5.nullable() });
+// v: 6 adds marking unread, stars and replying to everyone.
+const Choice6 = Choice5.extend({ kind: z.enum([...KINDS5, 'mark_unread', 'star', 'unstar', 'starred', 'reply_all']) });
+export const Interpretation6 = Choice6.extend({ say: z.string().nullable(), then: Choice6.nullable() });
 const Revision2 = Draft.extend({ missing: z.string().nullable() });
 
 export const ReviewDecision = z.object({
@@ -538,6 +541,23 @@ Spoken aloud. A calm, warm, quick colleague who has worked with them for years.
 - If they're frustrated, fix the problem. No apology beyond a word or two, no telling them you understand.
 - No exclamation marks, no praise for asking, no mention of sight or disability, no repeating a line from earlier.`;
 
+// A phrase that is no longer there must fail at start-up, not quietly leave the
+// model without the new kinds.
+function swapIn(prompt: string, swaps: [string, string][]): string {
+  return swaps.reduce((p, [from, to]) => {
+    if (!p.includes(from)) throw new Error(`prompt text not found: ${from.slice(0, 40)}`);
+    return p.replace(from, () => to);
+  }, prompt);
+}
+
+export const INTERPRET6_SYSTEM = swapIn(INTERPRET5_SYSTEM, [
+  ['mark_read: the same. undo.', `mark_read, mark_unread, star, unstar: the same. undo.
+  For all of these, number = its 1-based position when they pick it that way ("bin the second one"). Several at once ("archive all of those", "everything from Groupon"): pick the same kind, with name if they say whose; the phone names them and asks first.
+- starred: hear their starred or flagged email.`],
+  ['- compose: a new email. If', '- reply_all: answer everyone on the email being discussed. Only when they say everyone, all, or the whole group. text = as for reply.\n- compose: a new email. If'],
+  ['Reads, finds, answers, writes, archives and bins Gmail, one email at a time.', 'Reads, finds, answers (one person or everyone), writes, stars, archives and bins Gmail. It can archive several at once, after checking; it bins one at a time.'],
+]);
+
 export const REVIEW2_SYSTEM = REVIEW_SYSTEM
   .replace(
     '- elsewhere: about something other than this draft: the email they\'re replying to ("what did she actually say?", "what was the original time?", "who else was on it?"), another email, what\'s new. The phone answers it and keeps the draft.',
@@ -627,11 +647,11 @@ export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = 
       if (req.v) {
         const recent = req.v >= 4 ? req.recent : req.recent?.slice(-3);
         const before = recent?.length ? `Their recent requests, oldest first: ${recent.map((r) => `"${r}"`).join(', ')}\n` : '';
-        const system = req.v === 5 ? INTERPRET5_SYSTEM : req.v === 4 ? INTERPRET4_SYSTEM : req.v === 3 ? INTERPRET3_SYSTEM : INTERPRET2_SYSTEM;
+        const system = req.v === 6 ? INTERPRET6_SYSTEM : req.v === 5 ? INTERPRET5_SYSTEM : req.v === 4 ? INTERPRET4_SYSTEM : req.v === 3 ? INTERPRET3_SYSTEM : INTERPRET2_SYSTEM;
         const call = caller(
           system,
           `${soFar(req.log)}Situation: ${req.situation || 'Nothing is open.'}\n${before}Tyto just asked: ${req.asked || '(nothing in particular)'}\nThe person said: ${req.text}`,
-          req.v === 5 ? Interpretation5 : req.v === 4 ? Interpretation4 : req.v === 3 ? Interpretation3 : Interpretation2,
+          req.v === 6 ? Interpretation6 : req.v === 5 ? Interpretation5 : req.v === 4 ? Interpretation4 : req.v === 3 ? Interpretation3 : Interpretation2,
         );
         if (policy === 'sonnet-first' && smart) return smartThenFast(call);
         return smart ? smartWithBackup(call) : fastThenSmart(req.text, call);

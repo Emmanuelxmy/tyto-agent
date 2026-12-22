@@ -49,7 +49,7 @@ describe('the newer protocol', () => {
   it('asks for the newer kinds and keeps context short', async () => {
     answer({ kind: 'gist', number: null, name: 'Priya', text: null, say: null });
     expect(await interpret('what is priya after', '', 'x', ['a', 'b', 'c', 'd'.repeat(500)])).toEqual({ command: { kind: 'gist', sender: 'Priya' } });
-    expect(sentBody()).toMatchObject({ v: 5, recent: ['a', 'b', 'c', 'd'.repeat(200)] });
+    expect(sentBody()).toMatchObject({ v: 6, recent: ['a', 'b', 'c', 'd'.repeat(200)] });
   });
 
   it('leaves the draft alone when a detail is missing', async () => {
@@ -67,6 +67,24 @@ describe('the newer protocol', () => {
     const raw = { number: null, text: 'yes', say: null };
     expect(toCommand({ ...raw, kind: 'reply', name: 'him' })).toEqual({ command: { kind: 'reply', body: 'yes' } });
     expect(toCommand({ ...raw, kind: 'compose', name: 'her' })).toEqual({ command: { kind: 'reply', body: 'yes' } });
+  });
+
+  it('steps back for a server that only knows the version before', async () => {
+    const seen: number[] = [];
+    global.fetch = jest.fn(async (_url: string, init: any) => {
+      const { v } = JSON.parse(init.body);
+      seen.push(v);
+      return v > 5 ? { ok: false, status: 400, json: async () => ({ ok: false }) } : { ok: true, status: 200, json: async () => ({ ok: true, result: { kind: 'next', number: null, name: null, text: null, say: null } }) };
+    }) as any;
+    expect(await interpret('onwards', '', '')).toEqual({ command: { kind: 'next' } });
+    await interpret('onwards', '', '');
+    expect(seen).toEqual([6, 5, 5]);
+  });
+
+  it('files the email with the number that was said, not the open one', () => {
+    const raw = { name: null, text: null, say: null };
+    expect(toCommand({ ...raw, kind: 'archive', number: 2 })).toEqual({ command: { kind: 'at', act: 'archive', index: 1 } });
+    expect(toCommand({ ...raw, kind: 'archive', number: null })).toEqual({ command: { kind: 'archive' } });
   });
 
   it('ignores a kind it has never heard of', () => {
@@ -97,7 +115,7 @@ describe('version 3', () => {
     }) as any;
     expect(await interpret('go on to the one after', '', '')).toEqual({ command: { kind: 'next' } });
     await interpret('and another', '', '');
-    expect(seen).toEqual([5, 4, 3, 2, 2]);
+    expect(seen).toEqual([6, 5, 4, 3, 2, 2]);
   });
 });
 
@@ -119,7 +137,7 @@ describe('waking the server as Tyto opens', () => {
     await expect(warm()).resolves.toBeUndefined();
     global.fetch = jest.fn(async () => new Response('{"ok":true,"result":{}}', { status: 200 })) as any;
     await interpret('hello', '', '');
-    expect(JSON.parse(calls()[0][1].body).v).toBe(5); // still the newest protocol
+    expect(JSON.parse(calls()[0][1].body).v).toBe(6); // still the newest protocol
     _resetWarmForTest();
     global.fetch = jest.fn(async () => { throw new Error('offline'); }) as any;
     await expect(warm()).resolves.toBeUndefined();
