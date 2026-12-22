@@ -2,7 +2,7 @@
 
 - Branch: `review/tyto-experience-20261221-18255af`
 - Base: `18255af` (what the live over-the-air update for runtime 1.2.0 matches)
-- App and server code: `eba57fc`. Anything after it on the branch is documentation.
+- App and server code: `f51e6fb`. Anything after it on the branch is documentation.
 - Status: **ready for review, not for release.** Nothing here has run on an iPhone or against the live model.
 
 ## What is in it
@@ -17,6 +17,7 @@
 | Memory | Detours keep the draft; words dictated before "whose email?" are kept; a trash question survives a pause but needs a new yes |
 | Drafts | "Him" and "her" become "you" when they mean the reader; a subject said first is used as the subject |
 | Sending | Naming the exact recipient ("send the one to Ewan") counts. So do "send it to her" and "get it sent", but only straight after the whole draft was read out. Other near misses ("fire it off") read the draft again at once, so one "send" is then enough |
+| Pace | "Send it, or change it?" is asked once a draft, not after every edit. Opening Tyto wakes the server with a request that carries no words. The time saved has **not been measured** |
 | Settings | A Settings screen, and the same changes by voice: voice, speed, how much is read, account, privacy, help |
 | First use | One line on what Tyto does, one thing to say, and how to interrupt, taught once |
 | Safety | Yes erases, bins or signs out only straight after that question |
@@ -25,7 +26,7 @@ The AI still never sees an email, a sender or a subject. OAuth scopes are unchan
 
 ## Evidence
 
-**Automated.** 1,420 Jest tests pass, 1 skipped by design. App and server type checks are clean. The iOS JavaScript bundle exports. There is no lint script.
+**Automated.** 1,426 Jest tests pass, 1 skipped by design. App and server type checks are clean. The iOS JavaScript bundle exports. There is no lint script.
 
 **Simulated conversations.** An AI stood in for the live model; another scored both versions without knowing which was which. These are not people and not the live model.
 
