@@ -31,10 +31,12 @@ function dropStutter(s: string): string {
   return out;
 }
 
+export const calmed = (said: string): string => tidy(said.replace(EXASPERATION, ' '));
+
 export function understand(text: string): Heard {
   const raw = normalize(text).replace(/\b(what|that|who|it|where)s\b/g, "$1's").replace(/\bwhat'?re\b/g, 'what are').replace(/\b(do|did|does|is|was|ca|wo|could|would)nt\b/g, "$1n't");
   let s = tidy(raw.replace(FILLER, ' '));
-  const calm = tidy(s.replace(EXASPERATION, ' '));
+  const calm = calmed(s);
   const upset = calm !== s || COMPLAINT.test(raw);
   s = dropStutter(calm.replace(LIKE, '$1'));
   let restarted = false;

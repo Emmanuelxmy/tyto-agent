@@ -9,7 +9,7 @@ import type { SpeakOutcome } from '../voice/speaker';
 import { matchCommand, normalize } from './commands';
 import { lostNegation, takenOutNot, unsaidNote } from './drift';
 import { asName, closestWord, type Doubt, lettersFrom, memorySpellings, replaceWord, settleDoubt, spelledCorrection, type SpellingMemory, spellOut } from './spelling';
-import { applySwap, countOf, isLiteral, mendDictation, swapIn, understand } from './speech';
+import { applySwap, calmed, countOf, isLiteral, mendDictation, swapIn, understand } from './speech';
 import type { InputMeta, Turn } from './types';
 import { type AskedQuestions, mentionMissed, missedQuestion, questionsIn } from './unanswered';
 import type { DraftStage, DraftView } from './view';
@@ -62,16 +62,17 @@ export type ComposeOutcome =
 type Step = 'to' | 'pick' | 'message' | 'confirm' | 'change' | 'subject' | 'body' | 'sending';
 
 // Only whole explicit local commands may authorize sending.
-const SEND = new Set(['send', 'send it', 'send now', 'send that', 'send this', 'send the email', 'send the reply', 'send my reply', 'send it off', 'send that one', 'send this one', 'send that email', 'send this email']);
+const SEND = new Set(['send', 'send it', 'send now', 'send that', 'send this', 'send the email', 'send the reply', 'send my reply', 'send it off', 'send that one', 'send this one', 'send that email', 'send this email', 'send the thing']);
 // "Perfect, send it", "yes send it", "okay just send it already": approval and
 // courtesy around a plain send. Only these are taken off, never "no", "wait",
 // "actually" or "don't", and what remains must be a whole send by itself, so
 // "send it tomorrow" or "send it to Alex instead" still never sends.
-const SEND_LEAD = /^(?:(?:yes|yeah|yep|yup|aye|ok|okay|alright|all right|sure|great|good|perfect|fine|cool|lovely|nice|grand|wonderful|excellent|brilliant|right|correct|now|oh|well|that'?s (?:fine|good|great|perfect|it|right|lovely|grand|better)|(?:that |it )?(?:looks|sounds) (?:good|great|fine|perfect|lovely)|just|please do|please|then|go ahead and|go ahead|go on|on ye go|on you go|you can|so) )+/;
+const SEND_LEAD = /^(?:(?:yes|yeah|yep|yup|aye|ok|okay|alright|all right|sure|great|good|perfect|fine|cool|lovely|nice|grand|wonderful|excellent|brilliant|right|correct|now|oh|well|that'?s (?:fine|good|great|perfect|it|right|lovely|grand|better)|(?:that |it )?(?:looks|sounds) (?:good|great|fine|perfect|lovely)|just|please do|please|do|finally|obviously|that'?s (?:(?:her|him|them|it|me|us|everything|all) done|everything|all|done|us|me)|then|go ahead and|go ahead|go on|on ye go|on you go|you can|so) )+/;
 const SEND_TAIL = /(?: (?:please|now|then|already|thanks|thank you|for me|off|tyto))+$/;
 export function isExplicitSend(said: string): boolean {
   if (SEND.has(said)) return true;
-  const core = said.replace(SEND_LEAD, '').replace(SEND_TAIL, '').trim();
+  // Swearing at a send doesn't make it any less of one.
+  const core = calmed(said).replace(SEND_LEAD, '').replace(SEND_TAIL, '').trim();
   return core !== said && SEND.has(core);
 }
 // Explicit duplicate-risk confirmation required after an uncertain send.
@@ -589,6 +590,12 @@ export class Composer {
     this.restore(saved.draft, { ambiguous: saved.duplicateRisk, identifiers: saved.attempt });
     this.step = saved.step;
     this.originalDictation = saved.original;
+    // Nothing of the draft before it, and the name in "Hi Alex" stays masked.
+    this.said = [];
+    this.versions = [];
+    this.undone = [];
+    const first = firstWord(saved.draft.toName);
+    this.greetAs = first && saved.draft.body.includes(first) ? first : '';
     this.held = saved.held;
     this.replyNote = saved.replyNote;
   }

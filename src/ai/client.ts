@@ -157,11 +157,13 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
       return { command: { kind: raw.kind, ...(target ? { of: { name: target, ...also } } : {}) } };
     case 'resume_draft':
       return { command: { kind: 'resume_draft', ...(name ? { to: name } : {}), ...(text ? { change: text } : {}) } };
+    case 'check_sent':
+      return { command: { kind: 'check_sent', ...(target ? { to: target } : {}) } };
     case 'when': case 'need': case 'who': case 'else':
       return { command: { kind: 'ask', aspect: raw.kind, ...of } };
     case 'read_in_full': case 'main_point_first':
       return { command: { kind: 'prefer', full: raw.kind === 'read_in_full' } };
-    case 'list_inbox': case 'other': case 'read_all': case 'one_at_a_time': case 'check_sent':
+    case 'list_inbox': case 'other': case 'read_all': case 'one_at_a_time':
     case 'check_inbox': case 'continue': case 'open_latest': case 'next':
     case 'previous': case 'reread': case 'undo': case 'repeat':
     case 'help': case 'faster': case 'slower': case 'change_voice': case 'sign_out':

@@ -7,7 +7,8 @@ import type { Tab } from '../gmail/api';
 
 // An email picked out by whose it is or what it's about, when that isn't the
 // one being discussed: "Rico, what time?", "bin the gym one".
-export interface Whose { name: string; also?: string[] }
+// `inferred`: worked out from a name they happened to say.
+export interface Whose { name: string; also?: string[]; inferred?: boolean }
 
 export type Command =
   | { kind: 'check_inbox' }                // a short briefing
@@ -31,7 +32,7 @@ export type Command =
   | { kind: 'previous_voice' }
   | { kind: 'louder' }
   | { kind: 'quieter' }
-  | { kind: 'check_sent' }
+  | { kind: 'check_sent'; to?: string }
   | { kind: 'dismiss_pending_send' }
   | { kind: 'check_tabs'; tab?: Tab }     // "other tabs" / "check my promotions"
   | { kind: 'continue' }                  // "more" / "keep going": next page of the list, or the rest of a long email
@@ -306,7 +307,7 @@ const rules: Rule[] = [
   [/^(?:how (?:does this|do you|does tyto|does it) work|how do i use (?:this|you|it|tyto|this app|this thing)|(?:play|start|repeat|hear|give me|do|show me) (?:the |your )?(?:intro|introduction|tutorial)(?: again)?|(?:the )?(?:intro|introduction|tutorial))$/, () => ({ kind: 'intro' })],
   [/^(?:help|help me|what can (?:you do|i say|i ask)|what do i say|what are my options|options|commands|i'?m lost|i'?m stuck|i'?m confused|what else can you do)$/, () => ({ kind: 'help' })],
   [/^(?:repeat|repeat that|repeat it|say (?:that|it) again|again|what did you say|pardon|pardon me|sorry|come again|what|huh|one more time|can you repeat(?: that)?|i didn'?t catch that|say again)$/, () => ({ kind: 'repeat' })],
-  [/^(?:yes|yeah|yep|yup|ya|yah|sure|ok|okay|please|yes please|go ahead|do it|please do|sounds good|alright|all right|of course|definitely|correct|right|confirm|that'?s right|yes do it|absolutely)$/, () => ({ kind: 'yes' })],
+  [/^(?:yes|yeah|yep|yup|ya|yah|sure|ok|okay|please|yes please|go ahead|do it|please do|sounds good|alright|all right|of course|definitely|correct|right|confirm|that'?s right|yes do it|absolutely|obviously|(?:yes|yeah|yep|aye) (?:obviously|of course|definitely|absolutely|please do|do that|go on|go ahead|that'?s right|i'?m sure))$/, () => ({ kind: 'yes' })],
   [/^(?:no|nope|nah|no thanks|no thank you|not now|not right now|not yet|none|nothing|none of them|i'?m good|i'?m fine|i'?m ok|i'?m okay|don'?t|cancel|never ?mind|forget it|no that'?s okay|no it'?s fine)$/, () => ({ kind: 'no' })],
   [/^(?:thanks|thank you|thank you so much|thanks a lot|cheers|great|perfect|cool|nice|awesome|got it)$/, () => ({ kind: 'thanks' })],
   [/^(?:goodbye|good bye|bye|bye bye|bye tyto|see you|see ya|later|that(?:'?s| is) all|that(?:'?s| is) it|that will be all|i'?m done|all done|done|we'?re done|exit|quit|go to sleep|sleep|thanks that(?:'?s| is) all|thank you that(?:'?s| is) all|thanks bye|thank you bye|that(?:'?s| is) all for now|nothing else)$/, () => ({ kind: 'goodbye' })],
