@@ -84,6 +84,14 @@ export function sendsTo(said: string, toName: string): boolean {
   const name = m && (m[1] ?? m[2] ?? m[3]);
   return !!name && name.split(' ').every((w) => theirs.has(w));
 }
+// "Send it to her", "get it sent": their own word for it, but it leaves who or
+// how open. The owner's decision (December 2026): these count, only straight
+// after this exact draft was read out to the end, which names who it's to.
+const THING = "(?:it|that|this|(?:the|that|this|my) (?:one|email|reply|message|thing))";
+const LOOSE_SEND = new RegExp(`^(?:send ${THING} (?:on|off|over|out)|send (?:${THING} )?(?:(?:on|off|over|out) )?to (?:him|her|them)|send (?:him|her|them) ${THING}|get ${THING} sent(?: (?:on|off|over|out))?(?: to (?:him|her|them))?)$`);
+export function isLooseSend(said: string): boolean {
+  return LOOSE_SEND.test(calmed(said).replace(SEND_LEAD, '').replace(SEND_TAIL, '').trim());
+}
 // Explicit duplicate-risk confirmation required after an uncertain send.
 const RESEND_ANYWAY = new Set(['send anyway', 'send it anyway', 'resend anyway', 'resend it anyway', 'send duplicate', 'send it again anyway']);
 // Non-authorizing affirmatives are handled locally so they never send and never
@@ -299,7 +307,8 @@ export class Composer {
   private turnSeq = 0;
   private readbackTokenSeq = 0;
   private pendingReadback: { token: number; draftVersion: number; snapshot: string } | null = null;
-  private completedReadback: { token: number; draftVersion: number; snapshot: string; validTurnSeq: number; completedAt: number } | null = null;
+  // `whole`: played to the end, with nothing said or asked since.
+  private completedReadback: { token: number; draftVersion: number; snapshot: string; validTurnSeq: number; completedAt: number; whole: boolean } | null = null;
   private lastReadbackOutcome: SpeakOutcome | 'pending' | null = null;
   private lastListenId: number | null = null;
   private affirmed = false;
@@ -392,7 +401,7 @@ export class Composer {
     // Answers to "what should I change?" and "what should I put?".
     if (this.unfinished || (this.step === 'change' && CHANGE_PART.test(said))) return true;
     if (NEW_EMAIL.test(said)) return false;
-    if (isExplicitSend(said)) return true;
+    if (isExplicitSend(said) || isLooseSend(said)) return true;
     return [SEND, RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, NOT_NOW, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
       || UNDO_CHANGE.test(said) || REDO.test(said) || !!exactWords(said) || FIRST_VERSION.test(said) || BLOCKED_SEND_PHRASE.test(said);
   }
@@ -1309,6 +1318,7 @@ export class Composer {
         snapshot,
         validTurnSeq: issuedTurnSeq,
         completedAt: this.nowFn(),
+        whole: outcome === 'done',
       };
     } else {
       this.completedReadback = null;
@@ -1396,7 +1406,7 @@ export class Composer {
     const exact = exactWords(text);
     if (exact) return { turn: this.useExactly(exact, text) };
     // "Send it?" is asking, not telling. What they heard stays ready.
-    if ((isExplicitSend(said) || RESEND_ANYWAY.has(said)) && /\?\s*$/.test(text)) {
+    if ((isExplicitSend(said) || isLooseSend(said) || RESEND_ANYWAY.has(said)) && /\?\s*$/.test(text)) {
       return { turn: this.keepReview(review, currentTurnSeq, { say: "That sounded like a question, so I haven't sent it. Say send if you want it to go." }) };
     }
     if (REDO.test(said) && this.undone.length) return { turn: this.redo() };
@@ -1438,11 +1448,12 @@ export class Composer {
       if (this.canSendCurrentDraft(review, priorTurnSeq)) return this.beginSend(true);
       return { turn: { say: this.blockedSendMessage(lastOutcome) } };
     }
-    if (isExplicitSend(said)) {
+    const loose = isLooseSend(said);
+    if (isExplicitSend(said) || loose) {
       if (this.duplicateRisk) {
         return { turn: { say: this.blockedSendMessage(lastOutcome) } };
       }
-      if (this.canSendCurrentDraft(review, priorTurnSeq)) return this.beginSend(false);
+      if ((!loose || review?.whole) && this.canSendCurrentDraft(review, priorTurnSeq)) return this.beginSend(false);
       // Not heard to the end yet, so this "send" can't count. Read it out now
       // and the next one will.
       return { turn: this.makeReadbackTurn(this.blockedSendMessage(lastOutcome)) };
@@ -1567,7 +1578,7 @@ export class Composer {
     turn: Turn,
   ): Turn {
     if (review && review.draftVersion === this.draftVersion && review.snapshot === draftSnapshot(this.draft) && this.turnSeq === currentTurnSeq) {
-      this.completedReadback = { ...review, validTurnSeq: currentTurnSeq };
+      this.completedReadback = { ...review, validTurnSeq: currentTurnSeq, whole: false };
     }
     return turn;
   }

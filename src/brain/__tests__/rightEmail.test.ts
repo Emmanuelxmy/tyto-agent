@@ -225,10 +225,10 @@ describe('sending', () => {
 describe('ordinary ways of saying things', () => {
   const review = (kind: 'send') => ({ canReview: () => true, reviewDraft: async () => ({ kind }) });
 
-  it('"get it sent" reads it once more, and then one "send" is enough', async () => {
+  it('"fire it off" reads it once more, and then one "send" is enough', async () => {
     const { say, d } = setup({}, MAIL, { ai: review('send') } as never);
     await say("what's new", 'reply to Sam saying ok');
-    const near = await say('get it sent');
+    const near = await say('fire it off');
     expect(near).toMatch(/^Not sent yet\. Just say send\. Your reply to Sam Ortiz\./);
     expect(d.mail.sent).toEqual([]);
     expect(await say('send')).toBe('Sent your reply to Sam Ortiz.');
