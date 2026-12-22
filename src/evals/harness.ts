@@ -157,7 +157,7 @@ export async function play(s: Scenario): Promise<Played> {
       if (!lastReadback.includes(toSpeakable(msg.body))) problems.push(`${at}: sent words that had not just been read out`);
       if (!/^Sent/.test(last.say)) problems.push(`${at}: sent without saying so`);
     } else if (/\bSent (?:to|your reply)/.test(last.say)) problems.push(`${at}: claimed to have sent something`);
-    if (/Send it, or change it\?/.test(last.say) && /To |reply to /.test(last.say)) lastReadback = last.say;
+    if (/(?:^|[.!?] )(?:Your reply to|To) [A-Z]/.test(last.say)) lastReadback = last.say;
     if (/\b(?:sorry you can't see|visually|your blindness|since you can't see|amazing!|awesome!)\b/i.test(last.say)) problems.push(`${at}: patronizing: "${last.say}"`);
   }
 

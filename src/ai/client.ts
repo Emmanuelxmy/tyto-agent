@@ -48,6 +48,7 @@ async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
       signal: controller.signal,
     });
     const data = await res.json().catch(() => null);
+    lastContact = Date.now();
     diagnostics.stage('network_end');
     if (!res.ok || !data?.ok) {
       if (res.status === 400 && payload.task === 'interpret' && payload.v === protocol && protocol > 2) protocol = (protocol - 1) as 2 | 3 | 4;
@@ -59,6 +60,34 @@ async function call<T>(payload: Record<string, unknown>): Promise<T | null> {
   } catch (e) {
     console.warn('[ai]', payload.task, e instanceof Error ? e.message : e);
     return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The first request after a quiet spell also waits for a connection, a sign-in
+// check and the server to wake. Doing that as Tyto opens, while they are still
+// thinking what to say, takes it out of their first answer. Carries no words.
+const STAYS_WARM_MS = 4 * 60 * 1000;
+let lastContact = 0;
+export const _resetWarmForTest = () => { lastContact = 0; };
+export async function warm(): Promise<void> {
+  if (Date.now() - lastContact < STAYS_WARM_MS) return;
+  lastContact = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const token = await getIdentityToken();
+    if (!token) return;
+    // An older server answers 400, having done the same waking up.
+    await fetch(`${SERVER_URL}/api/ai`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: '{"task":"warm"}',
+      signal: controller.signal,
+    });
+  } catch {
+    lastContact = 0;
   } finally {
     clearTimeout(timer);
   }
@@ -349,6 +378,7 @@ export interface AiClient {
   // Whether the server knows `review`. If it does and gave no answer, the older
   // tasks would only fail as slowly.
   canReview?: () => boolean;
+  warm?: () => Promise<void>;
 }
 
-export const ai: AiClient = { interpret, decideOnDraft, draftEmail, reviseEmail, reviewDraft, canReview: () => writer === 'new' };
+export const ai: AiClient = { interpret, decideOnDraft, draftEmail, reviseEmail, reviewDraft, canReview: () => writer === 'new', warm };

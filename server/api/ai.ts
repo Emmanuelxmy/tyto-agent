@@ -14,9 +14,13 @@ export async function POST(request: Request): Promise<Response> {
   const deadline = Date.now() + SERVER_BUDGET_MS;
   const caller = await verifyGoogleIdToken(request.headers.get('authorization'));
   if (!caller) return json(401, { ok: false, error: 'unauthorized' });
-  if (!allowRequest(caller.sub)) return json(429, { ok: false, error: 'daily_limit' });
 
   const raw = await request.json().catch(() => null);
+  // Tyto has just been opened. The sign-in check above is now remembered, so
+  // their first sentence doesn't wait for it. No AI, and nothing counted.
+  if (raw?.task === 'warm') return json(200, { ok: true });
+  if (!allowRequest(caller.sub)) return json(429, { ok: false, error: 'daily_limit' });
+
   const parsed = TaskRequest.safeParse(raw);
   if (!parsed.success) return json(400, { ok: false, error: 'bad_request' });
 

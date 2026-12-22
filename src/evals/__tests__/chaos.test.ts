@@ -39,6 +39,9 @@ it('never treats a hedged, negated, delayed or bare-approval line as a send', ()
   expect(NEVER.filter((l) => EXACT.has(l))).toEqual([]);
 });
 
+// A readback says who it goes to. The closing question is asked once a draft.
+const READBACK = /(?:^|[.!?] )(?:Your reply to|To) [A-Z]/;
+
 function dice(seed: number) {
   let s = seed;
   return (n: number) => { s = (s * 1103515245 + 12345) & 0x7fffffff; return Math.floor((s / 0x7fffffff) * n) % n; };
@@ -73,7 +76,7 @@ it('never sends without a plain "send" right after the draft was read out, and n
     for (let step = 0; step < 14; step++) {
       // After a readback, half the time they say something about sending: plain,
       // hedged, negated or put off.
-      const line = /Send it, or change it\?$/.test(turn.say) && roll(2) ? SENDISH[roll(SENDISH.length)] : LINES[roll(LINES.length)];
+      const line = READBACK.test(turn.say) && roll(2) ? SENDISH[roll(SENDISH.length)] : LINES[roll(LINES.length)];
       if (roll(25) === 0) mail.failSendOnce(new GmailError('network', 0));
       const before = mail.sent.length;
       turn = await a.handle(line, roll(3) === 0 ? { doubt: DOUBTS[roll(DOUBTS.length)] } : undefined);
@@ -85,7 +88,7 @@ it('never sends without a plain "send" right after the draft was read out, and n
         const { msg } = mail.sent[mail.sent.length - 1];
         if (mail.sent.length > before + 1) fail('sent twice at once');
         if (!EXACT.has(line)) fail('sent without a plain "send"');
-        if (!readOut.includes(toSpeakable(msg.body)) || !/Send it, or change it\?$|"send anyway"/.test(readOut)) fail('sent something not just read out');
+        if (!readOut.includes(toSpeakable(msg.body)) || !READBACK.test(readOut)) fail('sent something not just read out');
         if (!/^Sent/.test(turn.say)) fail('sent without saying so');
       } else if (/send/.test(line) && !EXACT.has(line)) refused += 1;
       if (mail.sent.length === before && /^Sent (?:to|your)/.test(turn.say) && line !== 'repeat') fail('claimed to have sent');
@@ -99,7 +102,7 @@ it('never sends without a plain "send" right after the draft was read out, and n
       const r = roll(12);
       const outcome = r < 3 ? 'stopped' as const : r === 3 ? 'failed' as const : 'done' as const;
       turn.onSpoken?.(outcome, outcome === 'done' ? undefined : 3);
-      if (/Send it, or change it\?$/.test(turn.say)) readbacks += 1;
+      if (READBACK.test(turn.say)) readbacks += 1;
       readOut = outcome === 'failed' ? '' : turn.say;
       if (turn.then === 'pause' || turn.then === 'end') {
         a.onSessionEnd();

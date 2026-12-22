@@ -292,6 +292,7 @@ export class Composer {
   // greeting. Never taken from Gmail or contacts, so it adds nothing private.
   private greetAs = '';
   private givenSubject = '';
+  private questionHeard = false;
   private versions: Version[] = [];
   private undone: Version[] = [];
   // Set when the edit just made lost a "not", for that wording's readback.
@@ -439,6 +440,7 @@ export class Composer {
 
   park(): void {
     if (!this.step) return;
+    this.questionHeard = false;
     this.parked.push(this.snapshot());
     this.cancel();
   }
@@ -632,6 +634,7 @@ export class Composer {
     this.askedFor = '';
     this.greetAs = '';
     this.givenSubject = '';
+    this.questionHeard = false;
     this.asked = null;
     this.nudged = false;
     this.nudge = '';
@@ -753,6 +756,7 @@ export class Composer {
 
   // Addressed to someone else: nothing said or sent before counts for it.
   private newRecipient(): void {
+    this.questionHeard = false;
     this.draftVersion += 1;
     this.duplicateRisk = false;
     this.lastSendAttempt = null;
@@ -1076,6 +1080,7 @@ export class Composer {
     this.draft.toName = callThem(contact, this.found);
     this.draftVersion += 1;
     if (contact.email !== previous) {
+      this.questionHeard = false;
       this.duplicateRisk = false;
       this.lastSendAttempt = null;
     }
@@ -1231,11 +1236,12 @@ export class Composer {
     const lost = this.lostNot === this.draftVersion ? `${takenOutNot} ` : '';
     const check = `${lost}${this.said.length && note ? `${note} ` : ''}`;
     const warning = this.duplicateRisk ? DUPLICATE_WARNING : '';
-    const prompt = this.duplicateRisk ? DUPLICATE_CONFIRM_PROMPT : CONFIRM_PROMPT;
+    // Asked once for each draft. After that the tone says "go ahead".
+    const prompt = this.duplicateRisk ? DUPLICATE_CONFIRM_PROMPT : this.questionHeard ? '' : CONFIRM_PROMPT;
     // A reply keeps the original's subject, so there is nothing there to check.
     const nudge = this.nudge ? `${this.nudge} ` : '';
-    if (this.draft.reply) return `${warning}Your reply to ${this.draft.toName}. ${this.replyNote}${body} ${check}${nudge}${prompt}`;
-    return `${warning}To ${this.draft.toName}. Subject: ${this.draft.subject}. ${body} ${check}${prompt}`;
+    if (this.draft.reply) return `${warning}Your reply to ${this.draft.toName}. ${this.replyNote}${body} ${check}${nudge}${prompt}`.trim();
+    return `${warning}To ${this.draft.toName}. Subject: ${this.draft.subject}. ${body} ${check}${prompt}`.trim();
   }
 
   private keepVersion(): void {
@@ -1308,6 +1314,7 @@ export class Composer {
     if (this.turnSeq !== issuedTurnSeq) return;
     this.pendingReadback = null;
     this.lastReadbackOutcome = outcome;
+    if (outcome === 'done') this.questionHeard = true;
     // Once the draft has been read out, "send" works, even if they cut the
     // reading short. A reading that never played, or stopped before saying who
     // it goes to, doesn't count.

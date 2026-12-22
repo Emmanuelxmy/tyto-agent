@@ -232,7 +232,7 @@ describe('writing email', () => {
     const a = new Assistant(deps);
     await say(a, 'email sarah', 'running late');
     const revised = await a.handle('can you make it shorter');
-    expect(revised.say).toMatch(/^Okay\. To Sarah Jones\. .*\[make it shorter\] Send it, or change it\?$/);
+    expect(revised.say).toMatch(/^Okay\. To Sarah Jones\. .*\[make it shorter\]$/);
     revised.onSpoken?.('done');
     // The fake AI says "send" to everything, but AI can never authorize a send.
     expect((await a.handle('the thing about lunch')).say).toMatch(/not sent/i);

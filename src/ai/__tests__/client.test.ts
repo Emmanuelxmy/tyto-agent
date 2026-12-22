@@ -1,5 +1,5 @@
 jest.mock('../../auth/google', () => ({ getIdentityToken: async () => 'token' }));
-import { _resetProtocolForTest, AI_LIMITS, decideOnDraft, draftEmail, interpret, reviseEmail, toCommand } from '../client';
+import { _resetProtocolForTest, _resetWarmForTest, warm, AI_LIMITS, decideOnDraft, draftEmail, interpret, reviseEmail, toCommand } from '../client';
 
 const answer = (result: unknown) => {
   global.fetch = jest.fn(async () => new Response(JSON.stringify({ ok: true, result }), { status: 200 })) as any;
@@ -98,5 +98,30 @@ describe('version 3', () => {
     expect(await interpret('go on to the one after', '', '')).toEqual({ command: { kind: 'next' } });
     await interpret('and another', '', '');
     expect(seen).toEqual([5, 4, 3, 2, 2]);
+  });
+});
+
+describe('waking the server as Tyto opens', () => {
+  beforeEach(() => _resetWarmForTest());
+  const calls = () => (global.fetch as jest.Mock).mock.calls;
+
+  it('sends no words, and not again while the connection is fresh', async () => {
+    global.fetch = jest.fn(async () => new Response('{"ok":true}', { status: 200 })) as any;
+    await warm();
+    await warm();
+    expect(calls()).toHaveLength(1);
+    expect(JSON.parse(calls()[0][1].body)).toEqual({ task: 'warm' });
+  });
+
+  it('is harmless when an older server turns it down, or there is no network', async () => {
+    _resetProtocolForTest();
+    global.fetch = jest.fn(async () => new Response('{"ok":false}', { status: 400 })) as any;
+    await expect(warm()).resolves.toBeUndefined();
+    global.fetch = jest.fn(async () => new Response('{"ok":true,"result":{}}', { status: 200 })) as any;
+    await interpret('hello', '', '');
+    expect(JSON.parse(calls()[0][1].body).v).toBe(5); // still the newest protocol
+    _resetWarmForTest();
+    global.fetch = jest.fn(async () => { throw new Error('offline'); }) as any;
+    await expect(warm()).resolves.toBeUndefined();
   });
 });

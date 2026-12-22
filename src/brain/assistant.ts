@@ -642,6 +642,7 @@ export class Assistant {
 
   opener(resumed = false): Turn {
     this.conversations += 1;
+    void this.deps.ai.warm?.().catch(() => {});
     if (this.sendInFlight) return this.remember({ say: "I'm still sending your email. Please wait a moment." });
     if (this.unheardReceipt) return this.receipt(this.unheardReceipt);
     const resume = this.composer.resumePrompt();
