@@ -59,6 +59,8 @@ export interface DiagnosticEvent {
   noiseFloor?: number;
   peakLevel?: number;
   unchangedResults?: number;
+  gaps?: number;       // times the microphone stopped delivering sound
+  lostStart?: boolean; // the words began mid-sentence
 }
 
 export type TurnStage = 'brain_start' | 'brain_end' | 'network_start' | 'network_end' | 'speech_requested' | 'speech_started';

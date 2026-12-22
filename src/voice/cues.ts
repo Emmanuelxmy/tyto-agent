@@ -117,8 +117,8 @@ export const cues = {
     hapticImpact(Haptics.ImpactFeedbackStyle.Light);
     chimeInPlace('listen');
   },
-  // Used when the user just interrupted playback by tapping: haptic-only with
-  // zero chime delay so the microphone opens immediately and first words are kept.
+  // Haptic only. iOS mutes haptics while an app is using the microphone, so this
+  // can't tell anyone that it is open: ready() is for that.
   interruptListen(): void {
     hapticImpact(Haptics.ImpactFeedbackStyle.Light);
   },
