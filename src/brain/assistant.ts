@@ -2445,7 +2445,9 @@ export class Assistant {
     // "The other Sarah."
     const another = name.match(/^(?:the )?other (.+)$/);
     if (another) {
-      const rest = this.known().filter((m) => isFrom(m, another[1]) && (!this.lastOpen || differentSenders(m, this.lastOpen, '')));
+      const notThis = (m: MailSummary) => isFrom(m, another[1]) && (!this.lastOpen || differentSenders(m, this.lastOpen, ''));
+      const known = this.known().filter(notThis);
+      const rest = known.length ? known : (await this.deps.mail.summaries(await this.deps.mail.search(`from:${another[1]} -in:sent`, 8))).filter(notThis);
       if (rest.length && rest.every((m) => !differentSenders(m, rest[0], ''))) return act(rest[0]);
       return this.bySender(another[1], act, newest, strict);
     }
@@ -3027,6 +3029,8 @@ export class Assistant {
       this.wanted = start;
       this.heldBody = body ?? '';
       const people = this.held.length ? this.held : await this.whoWrote();
+      // "There's email from Elle. That one?" "Tell her…" says yes.
+      if (this.held.length === 1 && said) return start(this.held[0]);
       if (people.length < 2) return (this.expect = 'whose', { say: 'Reply to whose email?' });
       this.choice = { options: people, act: start, asked: 0 };
       this.rivals = people;

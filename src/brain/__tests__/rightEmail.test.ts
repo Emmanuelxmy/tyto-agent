@@ -266,6 +266,16 @@ describe('ordinary ways of saying things', () => {
     expect(await say('now the other sarah what was she wanting')).toMatch(/Sarah Lindo|Friday/);
   });
 
+  it('"tell her" after "there\'s email from Elle, that one?" is to Elle', async () => {
+    const box: FakeEmail[] = [
+      { id: 'e', from: 'Elle Vance <elle@example.com>', subject: 'Wednesday', body: 'Can we meet Wednesday?', minutesAgo: 5 },
+      { id: 'n', from: 'Streamly <noreply@example.com>', subject: 'Your plan', body: 'Your plan is renewing.', minutesAgo: 9 },
+    ];
+    const { say } = setup({ 'that girl wanted something': { command: { kind: 'gist', sender: 'that girl' } } }, box);
+    expect(await say('that girl wanted something')).toMatch(/email from Elle Vance\. That one\?/);
+    expect(await say('tell her after one is good')).toMatch(/Your reply to Elle Vance\./);
+  });
+
   it('after looking something up mid-reply, "tell him" asks who rather than guess', async () => {
     const box: FakeEmail[] = [
       { id: 'd', from: 'Devon Ashby <dev@example.com>', subject: 'Gig', body: 'What time do you get in?', minutesAgo: 5 },
