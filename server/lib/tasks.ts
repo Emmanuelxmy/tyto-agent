@@ -142,7 +142,7 @@ export const Interpretation3 = Interpretation.extend({
 });
 // v: 5 adds coming back to things, settings, "did they ask anything else", and
 // other words an email might contain when it was only described.
-const KINDS5 = [...KINDS4, 'check_sent', 'else', 'back', 'settings', 'close_settings', 'use_voice', 'previous_voice', 'louder', 'quieter'] as const;
+const KINDS5 = [...KINDS4, 'check_sent', 'mark_read', 'else', 'back', 'settings', 'close_settings', 'use_voice', 'previous_voice', 'louder', 'quieter'] as const;
 const Choice5 = z.object({
   kind: z.enum(KINDS5),
   number: z.number().int().nullable(),
@@ -448,7 +448,7 @@ const CHOICES = `Hearing what's there
 - hold: they want quiet, or a moment to think.
 Choosing
 - open: by position. number = 1-based. other: the other of the ones just mentioned ("no, the other guy"). next / previous.
-- find: read out email from someone and/or about something. name = who it's from, text = topic in one to three search words. Also for "is there anything about the water?".
+- find: read out email from someone and/or about something. name = who it's from, text = topic in one to three search words. A day goes in text on its own: "the email from Friday" is text "Friday". Also for "is there anything about the water?".
 - gist: the main point of the one being discussed, or of someone's latest (name). Also for "did Sarah reply?", "anything from my accountant?", "what did the chemist want?".
 - open_latest: the newest. open_current: word for word, the one being discussed or the one from name.
 - wrong: Tyto picked or did the wrong thing. If they say what they wanted instead, put it in name (a person) or text.
@@ -464,9 +464,9 @@ Writing
 - back: return to whatever they were doing before a detour ("okay, back to that", "where were we").
 - check_sent: whether an email of theirs went out ("did that go?", "did Ines get my reply?").
 Organising
-- archive, trash: only when clearly asked. "I've dealt with that" or a complaint is not asking to bin it. name = whose, or text = what it's about, when they don't mean the one being discussed. undo.
+- archive, trash: only when clearly asked. "I've dealt with that" or a complaint is not asking to bin it. name = whose, or text = what it's about, when they don't mean the one being discussed. mark_read: the same. undo.
 In any of these
-- name can be a person, a description ("the boiler man") or a company. Always fill it in when they mention whose email they mean.
+- name can be a person, a description ("the boiler man"), a company or a topic ("the rota one"). Always fill it in when they mention which email they mean, even as a stray word ("rico rico what time" is Rico's). Leaving it out means the one being discussed, so the wrong person could be answered.
 - also: when they describe someone or something, or a name sounds misheard, up to five single words likely to appear in that email or its sender. "My accountant": accounting, accountant, tax, return, receipts. "The chemist": pharmacy, prescription. Otherwise null.
 Tyto itself
 - settings: open the settings screen. close_settings: leave it.

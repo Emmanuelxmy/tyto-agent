@@ -109,8 +109,8 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
   const words = (Array.isArray(raw.also) ? raw.also : []).map((w) => str(w, 40)?.toLowerCase().replace(/[^\p{L}\p{N}' -]/gu, '').trim()).filter((w): w is string => !!w).slice(0, 5);
   const also = words.length ? { also: words } : {};
   // Whose email, when they named one. The phone decides whether it's this one.
-  const of = name ? { of: { name, ...also } } : {};
   const target = name ?? text;
+  const of = target ? { of: { name: target, ...also } } : {};
   switch (raw.kind) {
     case 'open':
       return Number.isInteger(raw.number) && (raw.number as number) > 0
@@ -130,7 +130,7 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
     case 'unknown':
       return { command: { kind: 'unknown' }, say };
     case 'gist':
-      return { command: { kind: 'gist', ...(name ? { sender: name, ...also } : {}) } };
+      return { command: { kind: 'gist', ...(target ? { sender: target, ...also } : {}) } };
     case 'use_voice':
       return { command: named ? { kind: 'use_voice', name: named } : { kind: 'change_voice' } };
     case 'hold':
@@ -139,7 +139,7 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
       return say ? { command: { kind: 'unknown' }, say, chat: true } : { command: { kind: 'unknown' } };
     case 'which': {
       const [a, b] = (text ?? '').split(/\s+or\s+/i);
-      return a && b ? { command: { kind: 'which', a: a.toLowerCase(), b: b.toLowerCase(), ...of } } : null;
+      return a && b ? { command: { kind: 'which', a: a.toLowerCase(), b: b.toLowerCase(), ...(name ? { of: { name, ...also } } : {}) } } : null;
     }
     case 'look':
       return text ? { command: { kind: 'look', text: text.toLowerCase(), ...also, ...(name ? { of: { name } } : {}) } } : null;
@@ -153,7 +153,7 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
       return { command: { kind: 'meaning', ...of } };
     case 'open_current':
       return { command: { kind: 'open_current', ...of } };
-    case 'archive': case 'trash':
+    case 'archive': case 'trash': case 'mark_read':
       return { command: { kind: raw.kind, ...(target ? { of: { name: target, ...also } } : {}) } };
     case 'resume_draft':
       return { command: { kind: 'resume_draft', ...(name ? { to: name } : {}), ...(text ? { change: text } : {}) } };

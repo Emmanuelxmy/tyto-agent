@@ -67,7 +67,8 @@ export type ListenResult =
       // A name in dictation the recognizer wasn't sure how to spell.
       doubt?: Doubt;
     }
-  | { kind: 'silence' }
+  // `sound`: something as loud as a voice was heard, but no words came of it.
+  | { kind: 'silence'; sound?: boolean }
   // `interrupted`: iOS took the microphone (a call, Siri). `text` is what was
   // heard up to then; it is never acted on, only kept.
   | { kind: 'cancelled'; interrupted?: boolean; text?: string }
@@ -129,6 +130,8 @@ const AFTER_CANCEL_MS = 2000;
 const PROVE_LIVE_MS = 200;
 // A turn that iOS ends early with nothing said is reopened quietly.
 const MAX_QUIET_REOPENS = 4;
+const AFTER_TONE_MS = 400;
+const VOICE_READINGS = 4; // a tenth of a second each
 // Allow Apple's SFSpeechRecognitionTask time to emit the final syllable after stop().
 export const STOP_FALLBACK_MS = 1800;
 // Shorter waits when the words already look complete: after they have been
@@ -192,6 +195,7 @@ interface Session {
   noise: NoiseFloor;
   // Timing only, never words.
   peakLevel?: number;
+  loudReadings?: number;
   unchangedResults: number;
   trigger?: Trigger;
   stoppedAt?: number;
@@ -636,6 +640,8 @@ export class Listener {
       s.peakLevel = Math.max(s.peakLevel ?? db, db);
       if (s.noise.isSpeech(db, now)) {
         s.lastSpeechEnergyAt = now;
+        // The tone itself comes back through the microphone; don't count it.
+        if (s.readyAt !== undefined && now - s.readyAt > AFTER_TONE_MS) s.loudReadings = (s.loudReadings ?? 0) + 1;
       }
     }
   }
@@ -1065,7 +1071,7 @@ export class Listener {
             ...(s.restartCount ? { restartCount: s.restartCount } : {}),
             ...(doubt ? { doubt } : {}),
           }
-        : { kind: 'silence' },
+        : { kind: 'silence', ...((s.loudReadings ?? 0) >= VOICE_READINGS ? { sound: true } : {}) },
       settledBy,
     );
   }

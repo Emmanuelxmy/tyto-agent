@@ -20,6 +20,8 @@ import { runTask, TaskRequest } from '../../../server/lib/tasks';
 const DIR = process.env.NATURAL_DIR ?? '';
 const [from, to] = (process.env.NATURAL_ONLY ?? '0-999').split('-').map(Number);
 const read = (file: string, or: unknown) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : or);
+// What the model made of the current turn, for tracing a wrong answer.
+const readings: unknown[] = [];
 const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 10);
 
 (DIR ? it : it.skip)('plays the natural conversations', async () => {
@@ -36,6 +38,7 @@ const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 
     const via = async (system: string, user: string, schema: any) => {
       const key = hash(`${system}\n${user}`);
       const got = schema.safeParse(answers[key]);
+      if (got.success) readings.push(got.data);
       if (got.success) return got.data;
       const systemFile = `system-${hash(system)}.txt`;
       writeFileSync(join(DIR, systemFile), system);
@@ -90,13 +93,14 @@ const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 
         await finish(next, false);
       }
       const before = calls;
+      readings.length = 0;
       last = await a.handle(t.say);
       if (blocked) break;
       const draft = a.composer.view();
       steps.push({
         ...(more.length ? { tytoCarriedOn: more } : {}),
         user: t.say, ...(t.interrupt ? { tappedOverPreviousReply: true } : {}),
-        tyto: last.say || (last.then === 'pause' ? '(paused, silent)' : '(silent, listening)'), aiCalls: calls - before,
+        tyto: last.say || (last.then === 'pause' ? '(paused, silent)' : '(silent, listening)'), aiCalls: calls - before, read: [...readings],
         ...(draft ? { draft: { to: draft.address, body: draft.body, stage: draft.stage } } : {}),
       });
     }

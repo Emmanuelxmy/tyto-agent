@@ -16,6 +16,19 @@ export const senderKey = (m: MailSummary) => m.from?.email ?? spokenName(m.from)
 const TITLES = new Set('mr mister mrs missus ms miss dr doctor prof professor sir madam reverend rev the'.split(' '));
 export const plainName = (name: string) => words(name).filter((w, _i, all) => all.length === 1 || !TITLES.has(w)).join(' ') || name;
 
+// "Gas" for Gus: the same first letter, and one letter changed, added or lost.
+export function oneLetterOut(theirs: string, asked: string): boolean {
+  const near = (a: string, b: string): boolean => {
+    if (a === b || a[0] !== b[0] || Math.min(a.length, b.length) < 3 || Math.abs(a.length - b.length) > 1) return false;
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    const [x, y] = [a.slice(i), b.slice(i)];
+    return x.slice(1) === y.slice(1) || x.slice(1) === y || x === y.slice(1);
+  };
+  const said = words(asked);
+  return said.length === 1 && words(theirs).some((w) => near(w, said[0]));
+}
+
 export function isFrom(m: MailSummary, name: string): boolean {
   const asked = words(plainName(name));
   const theirs = new Set([...words(spokenName(m.from)), ...words(m.from?.email ?? '')]);

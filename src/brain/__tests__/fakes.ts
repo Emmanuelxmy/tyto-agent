@@ -76,6 +76,9 @@ export function makeMail(emails: FakeEmail[]) {
       const to = (toMatch?.[1] ?? toMatch?.[2])?.toLowerCase();
       const msgIdMatch = query.match(/rfc822msgid:(\S+)/i);
       const rfcMsgId = msgIdMatch ? stripAngleBrackets(msgIdMatch[1]).toLowerCase() : undefined;
+      const after = query.match(/(?:^|\s)after:(\d+)/);
+      const before = query.match(/(?:^|\s)before:(\d+)/);
+      const subject = query.match(/(?:^|\s)subject:(\S+)/)?.[1].toLowerCase();
       const words = query
         .replace(/(?:from|to|rfc822msgid):(?:"[^"]+"|\S+)/gi, '')
         .split(/\s+/)
@@ -86,6 +89,9 @@ export function makeMail(emails: FakeEmail[]) {
         const storedMsgId = stripAngleBrackets(e.messageId ?? `<${e.id}@mail.example.com>`).toLowerCase();
         return (
           (!from || e.from.toLowerCase().includes(from)) &&
+          (!after || NOW - e.minutesAgo * 60000 >= Number(after[1]) * 1000) &&
+          (!before || NOW - e.minutesAgo * 60000 < Number(before[1]) * 1000) &&
+          (!subject || e.subject.toLowerCase().includes(subject)) &&
           (!to || (e.to ?? '').toLowerCase().includes(to)) &&
           (!rfcMsgId || storedMsgId === rfcMsgId) &&
           words.every((w) => `${e.subject} ${e.body}`.toLowerCase().includes(w))

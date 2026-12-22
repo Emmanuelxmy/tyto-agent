@@ -99,8 +99,8 @@ const SCRIPT: Record<Step, StepCopy> = {
     stepNumber: 4,
     title: "You're ready.",
     subtitle: 'Try saying “Check my email.”',
-    // The one thing to know before Tyto starts talking: how to make it stop.
-    say: (g) => `You're all set. To stop me at any time, ${g === 'Double-tap' ? 'double-tap with two fingers' : 'touch and hold the screen'}. Home, at the bottom, always takes you back to the start and keeps any draft. When you hear the chime, I'm listening. Try saying check my email.`,
+    // Tyto's own first words follow at once, with the first thing to try.
+    say: () => "You're all set. I'll read your email out and write your replies.",
     action: '',
     hintAction: '',
   },

@@ -148,7 +148,7 @@ describe('a noisy room', () => {
   });
 
   it('does not hold an unanswered turn open either', async () => {
-    expect(await noisy(null, 14_000)).toEqual({ kind: 'silence' });
+    expect(await noisy(null, 14_000)).toMatchObject({ kind: 'silence' });
   });
 });
 

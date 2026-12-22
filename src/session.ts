@@ -34,6 +34,19 @@ function saveReadInFull(full: boolean): Promise<void> {
   return writeKey(KEYS.readInFull, full ? 'yes' : 'no').then(() => {});
 }
 
+// How much of the introduction they've heard. Until the keychain answers they
+// count as knowing it all, so nobody is taught twice.
+let introStage = 2;
+readKey(KEYS.intro).then((v) => { introStage = Number(v) || 0; }).catch(() => {});
+const intro = {
+  stage: () => introStage,
+  reached: (stage: number) => {
+    if (stage <= introStage) return;
+    introStage = stage;
+    void writeKey(KEYS.intro, String(stage));
+  },
+};
+
 // The choice made on screen. The assistant remembers what it was last told out
 // loud and would prefer that to the stored value, so make it forget.
 export function setReadInFull(full: boolean): Promise<void> {
@@ -123,6 +136,7 @@ async function eraseScope(mine: Scope): Promise<void> {
   await signOut();
   await wipeAll();
   readInFullStore.set(false);
+  introStage = 0;
   forgetPersonal();
   await loadVoiceSettings();
   await resetOnboarded();
@@ -150,6 +164,7 @@ function makeAssistant(): Assistant {
     },
     voice: { faster, slower, nextVoice, installed: installedVoices, current: currentVoiceId, previous: previousVoiceId, preview: previewVoice, choose: chooseVoice },
     settings: { open: () => openSettings('voice'), close: closeSettings, isOpen: () => settingsStore.get().open },
+    intro,
     reading: {
       inFull: () => readInFullStore.get(),
       setInFull: saveReadInFull,

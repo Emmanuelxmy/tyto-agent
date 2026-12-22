@@ -553,6 +553,7 @@ export class Conversation {
     // The listen this turn answers, so a delay can be traced to its stage.
     let answering: number | undefined;
     let silences = 0;
+    let missedOnce = false;
     let endedNaturally = false;
     let paused = false;
     let finished = true; // false when iOS cut in: no chime over a phone call
@@ -729,6 +730,7 @@ export class Conversation {
 
         if (result.kind === 'heard') {
           silences = 0;
+          missedOnce = false;
           micRetried = false;
           this.setPhase('thinking', { heard: result.text, listenMode: undefined });
           this.deps.brain.onCommand?.();
@@ -775,6 +777,13 @@ export class Conversation {
           continue;
         }
         if (result.kind === 'silence') {
+          // They spoke and tapped to say they'd finished, and nothing was
+          // recognised. Once only: in a noisy room a second tap still pauses.
+          if (this.finishedByTap && result.sound && !missedOnce) {
+            missedOnce = true;
+            turn = { say: 'I missed that. Say it again?', listen: nextMode };
+            continue;
+          }
           // Tapping without saying anything means "not now".
           if (this.finishedByTap) {
             endedNaturally = true;

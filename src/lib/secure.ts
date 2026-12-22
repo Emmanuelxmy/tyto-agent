@@ -18,6 +18,7 @@ export const KEYS = {
   spellings: 'tyto_spellings_v1',
   // Writing preferences they've stated ("no exclamation marks").
   writingStyle: 'tyto_writing_style_v1',
+  intro: 'tyto_intro_v1',
 } as const;
 
 // Keys older builds wrote that "delete my data" must also remove.

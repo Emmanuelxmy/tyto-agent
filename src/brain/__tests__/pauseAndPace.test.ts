@@ -101,7 +101,7 @@ describe('waiting after each email', () => {
     await r.finish();
     expect(r.convo.state.get()).toMatchObject({ phase: 'idle', paused: true });
     await r.tap();
-    expect(r.last()).toBe("You're on Sarah Jones's email, Coffee Thursday?.");
+    expect(r.last()).toBe("You're on Sarah Jones's email, Coffee Thursday. Shall I read the next one?");
   });
 });
 

@@ -43,7 +43,8 @@ export type Command =
   | { kind: 'next' }
   | { kind: 'previous' }
   | { kind: 'reread' }
-  | { kind: 'mark_read' }
+  | { kind: 'mark_read'; of?: Whose }
+  | { kind: 'intro' }
   | { kind: 'reply'; to?: string; body?: string; also?: string[] }
   | { kind: 'compose'; to?: string; body?: string }
   | { kind: 'archive'; of?: Whose }
@@ -302,7 +303,8 @@ const rules: Rule[] = [
   [/^how many (?:new |unread )?(?:e-?mails?|messages?|mails?)(?: (?:do i have|have i got|are there|is there))?(?: left| now| today)?$/, () => ({ kind: 'check_inbox' })],
   [/^(?:who else (?:was|is|got|gets|has been)?\s*(?:on|in|included|copied|cc'?d|in on)?\s*(?:it|this|that|the (?:email|thread|message))?(?: on it)?(?: as well| too)?|(?:was|is) (?:anyone|anybody|someone) (?:else )?(?:copied|cc'?d|included|on it|on this)|who (?:did|was) (?:it|this|that) (?:go|sent|addressed) to|who(?:'s| is| was) (?:it|this|that) (?:to|addressed to))$/, () => ({ kind: 'included' })],
   [/^(?:who are you|what are you|what is this|what is tyto|what's tyto|who is this|who am i talking to)$/, () => ({ kind: 'identity' })],
-  [/^(?:help|help me|what can (?:you do|i say|i ask)|what do i say|how does this work|how do i use this|how do i use you|what are my options|options|commands|i'?m lost|i'?m stuck|i'?m confused|what else can you do)$/, () => ({ kind: 'help' })],
+  [/^(?:how (?:does this|do you|does tyto|does it) work|how do i use (?:this|you|it|tyto|this app|this thing)|(?:play|start|repeat|hear|give me|do|show me) (?:the |your )?(?:intro|introduction|tutorial)(?: again)?|(?:the )?(?:intro|introduction|tutorial))$/, () => ({ kind: 'intro' })],
+  [/^(?:help|help me|what can (?:you do|i say|i ask)|what do i say|what are my options|options|commands|i'?m lost|i'?m stuck|i'?m confused|what else can you do)$/, () => ({ kind: 'help' })],
   [/^(?:repeat|repeat that|repeat it|say (?:that|it) again|again|what did you say|pardon|pardon me|sorry|come again|what|huh|one more time|can you repeat(?: that)?|i didn'?t catch that|say again)$/, () => ({ kind: 'repeat' })],
   [/^(?:yes|yeah|yep|yup|ya|yah|sure|ok|okay|please|yes please|go ahead|do it|please do|sounds good|alright|all right|of course|definitely|correct|right|confirm|that'?s right|yes do it|absolutely)$/, () => ({ kind: 'yes' })],
   [/^(?:no|nope|nah|no thanks|no thank you|not now|not right now|not yet|none|nothing|none of them|i'?m good|i'?m fine|i'?m ok|i'?m okay|don'?t|cancel|never ?mind|forget it|no that'?s okay|no it'?s fine)$/, () => ({ kind: 'no' })],
