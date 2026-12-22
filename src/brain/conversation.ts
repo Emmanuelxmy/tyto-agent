@@ -105,6 +105,11 @@ function statusFor(phase: Phase, paused: boolean): ConversationStatus {
   return phase;
 }
 
+// Words that change or send mail, unless they already begin by refusing.
+const CHANGES_MAIL = /\b(?:send|archive|file|delete|trash|bin|chuck|discard|erase|remove|get rid|clear|mark|move|star|sign out)\b/i;
+const REFUSES = /^(?:please )?(?:no|nope|don['’]?t|do not|never|cancel|stop|wait)\b/i;
+const couldDoHarm = (text: string) => CHANGES_MAIL.test(text) && !REFUSES.test(text);
+
 function errorTurn(reason: Extract<ListenResult, { kind: 'error' }>['reason']): Turn {
   switch (reason) {
     case 'permission':
@@ -554,6 +559,7 @@ export class Conversation {
     let answering: number | undefined;
     let silences = 0;
     let missedOnce = false;
+    let askedAgain = false;
     let endedNaturally = false;
     let paused = false;
     let finished = true; // false when iOS cut in: no chime over a phone call
@@ -695,11 +701,12 @@ export class Conversation {
         this.dictating = nextMode === 'dictation';
 
         let cued = !cueOnReady;
+        // After a tap too: the tone costs no time now that the mic is already
+        // open, and the haptic alone is muted by iOS while it is.
         const cueNow = () => {
           if (cued || !this.alive(epoch) || listenId !== this.listenSeq) return;
           cued = true;
-          if (fromTapCutOff && this.deps.cues.interruptListen) this.deps.cues.interruptListen();
-          else this.deps.cues.ready?.();
+          this.deps.cues.ready?.();
         };
         // No cue without a live mic, however long iOS takes: "speak now" into a
         // dead one loses their first words. The listener reports a mic that
@@ -711,10 +718,17 @@ export class Conversation {
           }
         };
 
+        // The mic dropped out after the tone (Bluetooth, a route change) with
+        // nothing heard. It is back, and only the tone can tell them so.
+        const onReopened = () => {
+          cued = !cueOnReady;
+          cueNow();
+        };
+
         const listenContext = this.listenContextFor(nextMode);
         const voiceOverNow = await this.isVoiceOverOn();
         if (!this.alive(epoch)) return;
-        const listenOpts: ListenOptions = { context: listenContext, voiceOverRunning: voiceOverNow };
+        const listenOpts: ListenOptions = { context: listenContext, voiceOverRunning: voiceOverNow, onReopened };
 
         const promoted = fromBargeIn && this.deps.listener.promoteBargeInToListen
           ? this.deps.listener.promoteBargeInToListen(nextMode, this.deps.brain.hints(), onReady, listenOpts)
@@ -732,6 +746,14 @@ export class Conversation {
           silences = 0;
           missedOnce = false;
           micRetried = false;
+          // "Don't archive that" with its start missing is "archive that".
+          // Asked once: in a noisy place the second time is taken as said.
+          if (result.lostStart && !askedAgain && nextMode !== 'dictation' && couldDoHarm(result.text)) {
+            askedAgain = true;
+            turn = { say: 'I missed part of that. Say it again?', listen: nextMode };
+            continue;
+          }
+          askedAgain = false;
           this.setPhase('thinking', { heard: result.text, listenMode: undefined });
           this.deps.brain.onCommand?.();
           this.deps.cues.thinking();

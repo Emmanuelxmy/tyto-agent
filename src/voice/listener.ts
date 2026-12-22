@@ -44,6 +44,9 @@ export type EndpointReason = 'silence' | 'explicitDone' | 'button' | 'restartFlu
 export interface ListenOptions {
   context?: ListenContext;
   voiceOverRunning?: boolean;
+  // The microphone went away after the tone and is back, with nothing heard:
+  // the person needs telling again that they can speak.
+  onReopened?: () => void;
 }
 
 export type ListenResult =
@@ -64,6 +67,9 @@ export type ListenResult =
       interruptedSpeech?: boolean;
       bargeInMs?: number;
       restartCount?: number;
+      // They were already talking when the microphone opened, so the first
+      // words are missing and what is left may mean the opposite.
+      lostStart?: boolean;
       // A name in dictation the recognizer wasn't sure how to spell.
       doubt?: Doubt;
     }
@@ -138,6 +144,27 @@ const FLOW_NEEDED = 4;
 const FLOW_GAP_MS = 350;
 const FLOW_FALLBACK_MS = 1000;
 const NO_SIGNAL = -1.95;
+// A Bluetooth microphone can run for a second or more before its link carries
+// any sound. Silence alone can't tell that from a silent room, so it only holds
+// the tone back, this long at most, once this room is known to make some sound.
+const SILENT_LINK_MS = 3000;
+// The library rebuilds the audio engine on every route change (Bluetooth
+// connecting, another app's sound) and says nothing; whatever was said meanwhile
+// is gone. It shows only as missing level readings, normally ten a second. A
+// wait this many times the usual is looked into, and it is a hole if at least
+// this many readings never came. If they turn up late, all together, the phone
+// was only busy and no sound was missed.
+const LONG_WAIT = 2.4;
+const HOLE_READINGS = 1.4;
+const READING_MS = 100;
+// This many 150ms ticks with no reading at all: the microphone is dead.
+const DEAD_TICKS = 13;
+// A phone that drops out just after opening does it every time. The tone then
+// waits until that has passed, up to this long.
+const MAX_SETTLE_MS = 2000;
+// Words this soon after the microphone opened onto a voice belong to a sentence
+// that had already begun, so its first words are missing.
+const CUT_WORDS_MS = 2500;
 // A voice was heard and has stopped, but the recognizer has given no words: it
 // often holds a short answer back until it is asked to finish. Ask, rather than
 // leave them waiting for the whole no-speech time (up to 20 seconds).
@@ -243,9 +270,31 @@ interface Session {
   unwordedAsks?: number;
   reopens: number;
   askedAt: number; // when iOS was last asked to open the microphone
+  onReopened?: () => void;
+  // The level readings, since the microphone last started.
+  readings: number;
+  readingAt: number;
+  readingMs: number;     // the usual time between two
+  quietTicks: number;
+  hole?: { from: number; to: number; readings: number }; // a long wait, until it is judged
+  gaps: number;
+  // Each time sound began to arrive: was someone already talking?
+  openings: Opening[];
+  lowest?: number;       // the quietest reading, to tell a voice from a noisy room
+  silentReadings: number; // since the tone
+  tonedReadings: number;
+  waitingForLink: boolean;
   watchdog: ReturnType<typeof setInterval>;
   fallback?: ReturnType<typeof setTimeout>;
 }
+
+interface Opening {
+  at: number;
+  levels: number[]; // the first two readings
+  wordAt?: number;  // when the first words after it came
+}
+
+const flowState = () => ({ readings: 0, readingAt: 0, readingMs: Infinity, quietTicks: 0, gaps: 0, openings: [] as Opening[], silentReadings: 0, tonedReadings: 0, waitingForLink: false });
 
 interface BargeInSession {
   id: number;
@@ -285,6 +334,11 @@ export class Listener {
   // We asked iOS to start and it hasn't yet said the mic is open.
   private awaitingStart = false;
   private cancelledAt = -Infinity;
+  // The last turn's microphone never read pure silence, so silence from the
+  // next one means it isn't connected yet.
+  private roomMakesSound = false;
+  // How long after opening the microphone last dropped out; 0 once it hasn't.
+  private settleMs = 0;
 
   constructor(
     private readonly nativeMod: any = native,
@@ -423,6 +477,8 @@ export class Listener {
         restartCount: 0,
         reopens: 0,
         askedAt: now,
+        onReopened: opts.onReopened,
+        ...flowState(),
         echoFiltered: b.echoFiltered,
         echoPrefix: b.echoPrefix,
         interruptedSpeech: true,
@@ -492,6 +548,8 @@ export class Listener {
         restartCount: 0,
         reopens: 0,
         askedAt: now,
+        onReopened: opts.onReopened,
+        ...flowState(),
         echoFiltered: false,
         echoPrefix: [],
         interruptedSpeech: false,
@@ -600,7 +658,85 @@ export class Listener {
     if (s.proving) clearTimeout(s.proving);
     s.flow = 0;
     s.taskAt = now;
-    if (s.onReady) s.proving = setTimeout(() => this.reportReady(s), FLOW_FALLBACK_MS);
+    s.readings = 0;
+    s.readingMs = Infinity;
+    s.quietTicks = 0;
+    s.hole = undefined;
+    s.waitingForLink = false;
+    if (s.onReady) s.proving = setTimeout(() => this.readyAnyway(s), FLOW_FALLBACK_MS);
+  }
+
+  // Every level reading, for spotting holes and sentences already under way.
+  private noteReading(s: Session, level: number, now: number) {
+    const waited = now - s.readingAt;
+    s.readings += 1;
+    s.readingAt = now;
+    s.quietTicks = 0;
+    if (s.hole) s.hole.readings += 1;
+    else if (s.readings > 1 && waited > LONG_WAIT * s.readingMs) s.hole = { from: now - waited, to: now, readings: 1 };
+    else if (s.readings > 1) s.readingMs = Math.max(READING_MS, Math.min(s.readingMs, waited));
+    if (s.readings === 1 || s.hole?.readings === 1) s.openings.push({ at: now, levels: [] });
+    const opening = s.openings[s.openings.length - 1];
+    // Silence before a Bluetooth link connects isn't the opening; what follows is.
+    if (this.roomMakesSound && level <= NO_SIGNAL && !opening.levels.length) opening.at = now;
+    else if (opening.levels.length < 2) opening.levels.push(level);
+    else s.lowest = Math.min(s.lowest ?? level, level);
+    if (!s.onReady) {
+      s.tonedReadings += 1;
+      if (level <= NO_SIGNAL) s.silentReadings += 1;
+    }
+  }
+
+  private watchFlow(s: Session) {
+    const { hole } = s;
+    if (hole && hole.readings > 1 && Date.now() - hole.to >= READING_MS) {
+      s.hole = undefined;
+      if ((s.readingAt - hole.from) / s.readingMs - hole.readings < HOLE_READINGS) s.openings.pop();
+      else this.onGap(s, hole.to);
+    }
+    if (s.nativeStarted && s.readings) s.quietTicks += 1;
+    if (s.quietTicks >= DEAD_TICKS) this.onDeadMicrophone(s);
+  }
+
+  private onGap(s: Session, backAt: number) {
+    s.gaps += 1;
+    const after = backAt - (s.taskAt ?? backAt);
+    if (after < MAX_SETTLE_MS) this.settleMs = Math.max(this.settleMs, after);
+    if (s.onReady || !s.onReopened || this.text(s).trim()) return;
+    s.onReady = s.onReopened;
+    s.flow = 0;
+    s.proving = setTimeout(() => this.readyAnyway(s), FLOW_FALLBACK_MS);
+  }
+
+  private onDeadMicrophone(s: Session) {
+    s.quietTicks = 0;
+    s.gaps += 1;
+    const said = !!this.text(s).trim();
+    // With a command already heard, its own pause ends the turn.
+    if (said && !(s.mode === 'dictation' && this.shouldRestartDictation(s))) return;
+    this.cancelledAt = Date.now();
+    try { this.nativeMod?.abort?.(); } catch {}
+    if (said) this.restartDictation(s);
+    else this.reopen(s);
+  }
+
+  // Someone was mid-sentence when the microphone opened (or came back), and
+  // these words are the rest of it: "don't send it" can arrive as "send it".
+  private lostStart(s: Session): boolean {
+    const quiet = s.lowest;
+    if (quiet === undefined || !s.echoFree) return false;
+    return s.openings.some((o) => o.wordAt !== undefined && o.wordAt - o.at <= CUT_WORDS_MS && o.levels.length === 2
+      && o.levels.every((level) => level >= Math.max(SPEECH_ENERGY_DB, quiet + SPEECH_ABOVE_FLOOR)));
+  }
+
+  private readyAnyway(s: Session) {
+    const left = (s.taskAt ?? 0) + (s.waitingForLink ? SILENT_LINK_MS : this.settleMs) - Date.now();
+    const overdue = s.readings > 0 && Date.now() - s.readingAt > LONG_WAIT * (s.readings > 1 ? s.readingMs : READING_MS);
+    if (left > 0 || s.hole || overdue) {
+      s.proving = setTimeout(() => this.readyAnyway(s), Math.max(left, READING_MS));
+      return;
+    }
+    this.reportReady(s);
   }
 
   // Sound is arriving. Enough of it in a row and the person can be told to speak.
@@ -608,8 +744,13 @@ export class Listener {
     if (!s.onReady) return;
     if (s.flowAt !== undefined && now - s.flowAt > FLOW_GAP_MS) s.flow = 0;
     s.flowAt = now;
+    s.waitingForLink = this.roomMakesSound && level <= NO_SIGNAL;
+    if (s.waitingForLink) {
+      s.flow = 0;
+      return;
+    }
     s.flow = (s.flow ?? 0) + (level > NO_SIGNAL ? 2 : 1);
-    if (s.flow < FLOW_NEEDED) return;
+    if (s.flow < FLOW_NEEDED || s.hole || now - (s.taskAt ?? now) < this.settleMs) return;
     if (now - this.cancelledAt < AFTER_CANCEL_MS && now - (s.taskAt ?? now) < PROVE_LIVE_MS) return;
     this.reportReady(s);
   }
@@ -625,8 +766,9 @@ export class Listener {
   }
 
   // iOS closed the microphone before anything was said and before the person
-  // had their time. That is not their silence, so open it again, unspoken.
-  private reopen(s: Session): boolean {
+  // had their time. That is not their silence, so open it again. The tone said
+  // it was open, so it is given again, except when Tyto closed it (`quietly`).
+  private reopen(s: Session, quietly = false): boolean {
     if (s.intent !== 'listening' || this.text(s).trim()) return false;
     const now = Date.now();
     if (now - (s.readyAt ?? s.startedAt) >= NO_SPEECH_MS[s.mode]) return false;
@@ -640,6 +782,7 @@ export class Listener {
     s.reopens += 1;
     s.restarting = true;
     s.nativeStarted = false;
+    if (!quietly) s.onReady ??= s.onReopened;
     if (s.onReady) s.readyAt = undefined;
     diagnostics.record({ kind: 'listen_restart', mode: s.mode, reason: 'closed_early', restartCount: s.reopens });
     this.startNativeTask(s);
@@ -668,6 +811,7 @@ export class Listener {
     }
     const s = this.session;
     if (s?.nativeStarted) {
+      this.noteReading(s, db, now);
       this.noteFlow(s, db, now);
       micLevelStore.set(Math.max(0, Math.min(1, (db - 1) / 6)));
       s.peakLevel = Math.max(s.peakLevel ?? db, db);
@@ -776,6 +920,8 @@ export class Listener {
       return;
     }
     s.lastChangeAt = now;
+    const opening = s.openings[s.openings.length - 1];
+    if (opening) opening.wordAt ??= now;
     if (s.intent === 'finishing') this.waitForFinal(s);
   }
 
@@ -933,6 +1079,7 @@ export class Listener {
 
   private restartDictation(s: Session): void {
     s.committed = this.text(s).trim();
+    if (!s.committed) s.onReady ??= s.onReopened;
     s.current = '';
     s.currentAlternatives = [];
     s.echoPrefix = [];
@@ -946,6 +1093,8 @@ export class Listener {
   private tick() {
     const s = this.session;
     if (!s || s.intent !== 'listening') return;
+    this.watchFlow(s);
+    if (this.session !== s) return;
     const now = Date.now();
     const said = this.text(s);
 
@@ -1070,7 +1219,7 @@ export class Listener {
       s.stoppedAt = undefined;
       s.trigger = undefined;
       s.intent = 'listening';
-      if (this.reopen(s)) return;
+      if (this.reopen(s, true)) return;
     }
     const resolved = this.resolveFinalHypothesis(s);
     const said = resolved.text.trim();
@@ -1118,6 +1267,7 @@ export class Listener {
             endpointReason: s.endpointReason,
             ...(s.endpointProfile ? { endpointProfile: s.endpointProfile } : {}),
             ...(s.echoFiltered ? { echoFiltered: true } : {}),
+            ...(this.lostStart(s) ? { lostStart: true } : {}),
             ...(s.interruptedSpeech ? { interruptedSpeech: true, bargeInMs: s.bargeInMs } : {}),
             ...(s.restartCount ? { restartCount: s.restartCount } : {}),
             ...(doubt ? { doubt } : {}),
@@ -1152,6 +1302,8 @@ export class Listener {
       peakLevel: s.peakLevel === undefined ? undefined : Math.round(s.peakLevel * 10) / 10,
       unchangedResults: s.unchangedResults,
       restartCount: s.restartCount,
+      gaps: s.gaps,
+      lostStart: result.kind === 'heard' ? result.lostStart : undefined,
     });
   }
 
@@ -1159,6 +1311,10 @@ export class Listener {
     const s = this.session;
     if (!s) return;
     this.recordTiming(s, result, settledBy);
+    if (s.tonedReadings >= 10) {
+      this.roomMakesSound = s.silentReadings === 0;
+      if (!s.gaps) this.settleMs = 0;
+    }
     this.session = null;
     clearInterval(s.watchdog);
     if (s.proving) clearTimeout(s.proving);
