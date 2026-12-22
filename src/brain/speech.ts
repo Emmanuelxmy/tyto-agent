@@ -50,10 +50,12 @@ export function understand(text: string): Heard {
 
 // The request underneath "yeah okay can you just…". Tried only after the
 // sentence itself matched nothing, so "no" and "okay" still mean themselves.
-export function bare(said: string): string {
+// `keepEnd`: leave the end alone. "Tell her I'm leaving now" ends in their words.
+export function bare(said: string, keepEnd = false): string {
   let out = said;
   for (let i = 0; i < 4; i++) {
-    const next = tidy(out.replace(PREAMBLE, '').replace(REQUEST_FRAME, '').replace(/ (?:please|thanks|thank you|for me|now|then|would you|will you|can you|this time|tyto|okay|ok|yeah|yep|right|alright)$/, ''));
+    const front = out.replace(PREAMBLE, '').replace(REQUEST_FRAME, '');
+    const next = tidy(keepEnd ? front : front.replace(/ (?:please|thanks|thank you|for me|now|then|would you|will you|can you|this time|tyto|okay|ok|yeah|yep|right|alright)$/, ''));
     if (next === out || !next) break;
     out = next;
   }

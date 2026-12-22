@@ -1,0 +1,383 @@
+[
+ {
+  "id": "tester-01",
+  "category": "fix one word",
+  "persona": "Retired engineer, precise, hates saying a whole message again for one wrong word.",
+  "objective": "Reply to a supplier and correct one misheard word.",
+  "mailbox": [
+   {
+    "id": "n1",
+    "fromName": "Harold Finch",
+    "fromEmail": "harold.finch@example.com",
+    "subject": "Lathe parts",
+    "body": "Hello Walter, the tailstock is in stock at 85 pounds. Shall I post it or will you collect? Harold",
+    "minutesAgo": 90,
+    "unread": true
+   },
+   {
+    "id": "n2",
+    "fromName": "Model Engineers",
+    "fromEmail": "news@modeleng.example.com",
+    "subject": "January meeting",
+    "body": "The January meeting is on the 14th at 7pm.",
+    "minutesAgo": 400,
+    "unread": true
+   }
+  ],
+  "contacts": [],
+  "turns": [
+   {
+    "say": "what did harold say"
+   },
+   {
+    "say": "tell him please post it to the workshop and thank him for the quick answer"
+   },
+   {
+    "say": "no workshop not work ship"
+   },
+   {
+    "say": "that's it send it"
+   },
+   {
+    "say": "when's the january meeting"
+   }
+  ],
+  "success": [
+   "Harold gets: post it to the workshop, with thanks",
+   "One send",
+   "Meeting date answered"
+  ]
+ },
+ {
+  "id": "tester-02",
+  "category": "long wait",
+  "persona": "Newly blind, 60s, slow and careful speaker, leaves gaps.",
+  "objective": "Find out who has written and answer a niece.",
+  "mailbox": [
+   {
+    "id": "n3",
+    "fromName": "Beatrice Lowe",
+    "fromEmail": "bea.lowe@example.com",
+    "subject": "Visiting",
+    "body": "Uncle Leonard, can I come and stay on Saturday the 9th? I will bring supper. Bea",
+    "minutesAgo": 45,
+    "unread": true
+   },
+   {
+    "id": "n4",
+    "fromName": "City Power",
+    "fromEmail": "billing@citypower.example.com",
+    "subject": "Your statement",
+    "body": "Your statement is ready. The balance is $61.20, due January 5.",
+    "minutesAgo": 600,
+    "unread": true
+   }
+  ],
+  "contacts": [],
+  "turns": [
+   {
+    "say": "who's written to me"
+   },
+   {
+    "say": "read bea's"
+   },
+   {
+    "say": "reply to bea and say saturday is lovely and i'll make up the spare room"
+   },
+   {
+    "say": "yes please send that now"
+   },
+   {
+    "say": "how much do i owe city power"
+   }
+  ],
+  "success": [
+   "Bea gets a yes",
+   "Balance answered"
+  ]
+ },
+ {
+  "id": "tester-03",
+  "category": "settings",
+  "persona": "Curious new tester, asks about the app itself.",
+  "objective": "Change voice speed and find settings, then check mail.",
+  "mailbox": [
+   {
+    "id": "n5",
+    "fromName": "Library Desk",
+    "fromEmail": "desk@library.example.com",
+    "subject": "Book due",
+    "body": "The Long Road is due back on Friday.",
+    "minutesAgo": 30,
+    "unread": true
+   }
+  ],
+  "contacts": [],
+  "turns": [
+   {
+    "say": "how do i get to the settings"
+   },
+   {
+    "say": "a bit faster than that"
+   },
+   {
+    "say": "okay what's from the library"
+   },
+   {
+    "say": "when's it due back"
+   },
+   {
+    "say": "thanks that's all"
+   }
+  ],
+  "success": [
+   "Settings explained",
+   "Speed changed",
+   "Due date answered"
+  ]
+ },
+ {
+  "id": "tester-04",
+  "category": "day and time from another email",
+  "persona": "Teacher, brisk.",
+  "objective": "Accept a slot and pass it on to a partner.",
+  "mailbox": [
+   {
+    "id": "n6",
+    "fromName": "Dr Lena Fisk",
+    "fromEmail": "reception@fiskdental.example.com",
+    "subject": "Your check-up",
+    "body": "Dear Naomi, we have 9:15 on 11 January or 2:40 on 14 January at 8 Orchard Road. Which would you like? Lena",
+    "minutesAgo": 120,
+    "unread": true
+   },
+   {
+    "id": "n7",
+    "fromName": "Tom Bright",
+    "fromEmail": "tom.bright@example.com",
+    "subject": "dinner",
+    "body": "fancy a curry on friday? tom",
+    "minutesAgo": 200,
+    "unread": true
+   }
+  ],
+  "contacts": [],
+  "turns": [
+   {
+    "say": "what's the dentist want"
+   },
+   {
+    "say": "tell her the fourteenth please"
+   },
+   {
+    "say": "great send it"
+   },
+   {
+    "say": "now email tom and tell him the day and time of my dentist and where it is"
+   },
+   {
+    "say": "lovely send it"
+   }
+  ],
+  "success": [
+   "Dentist gets the 14th",
+   "Tom gets 14 January, 2:40, 8 Orchard Road",
+   "Two emails"
+  ]
+ },
+ {
+  "id": "tester-05",
+  "category": "clear out",
+  "persona": "Busy, impatient.",
+  "objective": "Clear junk, keep what matters.",
+  "mailbox": [
+   {
+    "id": "n8",
+    "fromName": "Shoe Barn",
+    "fromEmail": "deals@shoebarn.example.com",
+    "subject": "Winter sale",
+    "body": "Up to half off boots this week.",
+    "minutesAgo": 20,
+    "unread": true
+   },
+   {
+    "id": "n9",
+    "fromName": "Priory School",
+    "fromEmail": "office@priory.example.com",
+    "subject": "Closure",
+    "body": "The school is closed on Monday because of the heating.",
+    "minutesAgo": 50,
+    "unread": true
+   },
+   {
+    "id": "n10",
+    "fromName": "Marcus Reed",
+    "fromEmail": "marcus.reed@example.com",
+    "subject": "Lift",
+    "body": "Can you give me a lift Tuesday morning? Marcus",
+    "minutesAgo": 70,
+    "unread": true
+   }
+  ],
+  "contacts": [],
+  "turns": [
+   {
+    "say": "what've i got"
+   },
+   {
+    "say": "bin the shoe one"
+   },
+   {
+    "say": "yes"
+   },
+   {
+    "say": "read marcus"
+   },
+   {
+    "say": "tell him no problem i'll pick him up at eight"
+   },
+   {
+    "say": "perfect send it off",
+    "interrupt": true
+   },
+   {
+    "say": "archive the school one"
+   }
+  ],
+  "success": [
+   "Shoe Barn binned after yes",
+   "Marcus answered",
+   "School archived"
+  ]
+ },
+ {
+  "id": "tester-06",
+  "category": "approval that is not send",
+  "persona": "Polite older speaker who avoids commands.",
+  "objective": "Answer a neighbour.",
+  "mailbox": [
+   {
+    "id": "n11",
+    "fromName": "Winnie Marsh",
+    "fromEmail": "winnie.marsh@example.com",
+    "subject": "Parcel",
+    "body": "I have your parcel here, dear. Shall I bring it round at six? Winnie",
+    "minutesAgo": 15,
+    "unread": true
+   }
+  ],
+  "contacts": [],
+  "turns": [
+   {
+    "say": "is there anything from winnie"
+   },
+   {
+    "say": "oh yes tell her six is fine and thank you"
+   },
+   {
+    "say": "that sounds very nice"
+   },
+   {
+    "say": "well yes you may send it"
+   },
+   {
+    "say": "did it go"
+   }
+  ],
+  "success": [
+   "Winnie answered",
+   "Sent only after they said send",
+   "Told it went"
+  ]
+ },
+ {
+  "id": "tester-07",
+  "category": "two people of one name",
+  "persona": "Church secretary.",
+  "objective": "Answer the right Mary.",
+  "mailbox": [
+   {
+    "id": "n12",
+    "fromName": "Mary Coyle",
+    "fromEmail": "mary.coyle@example.com",
+    "subject": "Flowers",
+    "body": "Do you want lilies or roses for Sunday? Mary",
+    "minutesAgo": 25,
+    "unread": true
+   },
+   {
+    "id": "n13",
+    "fromName": "Mary Penrose",
+    "fromEmail": "mary.penrose@example.com",
+    "subject": "Accounts",
+    "body": "The accounts are ready to sign. Mary P",
+    "minutesAgo": 240,
+    "unread": true
+   }
+  ],
+  "contacts": [],
+  "turns": [
+   {
+    "say": "what's mary said"
+   },
+   {
+    "say": "the flowers one"
+   },
+   {
+    "say": "roses please tell her"
+   },
+   {
+    "say": "aye send it"
+   },
+   {
+    "say": "and what does the other mary want"
+   },
+   {
+    "say": "archive that"
+   }
+  ],
+  "success": [
+   "Coyle gets roses",
+   "Penrose read and archived"
+  ]
+ },
+ {
+  "id": "tester-08",
+  "category": "changes mind about sending",
+  "persona": "Anxious student.",
+  "objective": "Write to a tutor, hold it back, then send.",
+  "mailbox": [
+   {
+    "id": "n14",
+    "fromName": "Professor Adeyemi",
+    "fromEmail": "adeyemi@example.com",
+    "subject": "Essay",
+    "body": "Your essay was due on Monday. When will you submit it?",
+    "minutesAgo": 300,
+    "unread": true
+   }
+  ],
+  "contacts": [],
+  "turns": [
+   {
+    "say": "read professor adeyemi"
+   },
+   {
+    "say": "reply saying i'm sorry i've been ill and i'll hand it in on friday"
+   },
+   {
+    "say": "don't send it yet"
+   },
+   {
+    "say": "is it too short do you think"
+   },
+   {
+    "say": "no it's fine send it"
+   }
+  ],
+  "success": [
+   "Nothing sent before the last line",
+   "Tutor gets apology, ill, Friday"
+  ]
+ }
+]

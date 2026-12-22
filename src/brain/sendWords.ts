@@ -1,0 +1,66 @@
+import { normalize } from './commands';
+import { calmed } from './speech';
+
+// What counts as telling Tyto to send. Decided on the phone, never by the AI.
+//
+// Every word has to be accounted for: approval, courtesy, and one whole "send"
+// about this email. A single word it doesn't know ("tomorrow", "instead",
+// "don't", another name) and it is not a send. So new ways of agreeing are
+// added as words here; nothing is ever inferred.
+
+// Only whole explicit local commands may authorize sending.
+const SEND = new Set(['send', 'send it', 'send now', 'send that', 'send this', 'send the email', 'send the reply', 'send my reply', 'send it off', 'send that one', 'send this one', 'send that email', 'send this email', 'send the thing', 'send the message', 'send that message', 'send that reply', 'send this reply']);
+
+const GOOD = "(?:good|fine|great|perfect|lovely|grand|better|right|okay|ok|brilliant|beautiful|ideal|spot on|nice|excellent|correct|it|the one)";
+// "Perfect, send it", "yes send it", "okay just send it already": approval and
+// courtesy around a plain send. Only these are taken off, never "no", "wait",
+// "actually" or "don't", and what remains must be a whole send by itself, so
+// "send it tomorrow" or "send it to Alex instead" still never sends.
+const LEADS = [
+  'yes', 'yeah', 'yep', 'yup', 'aye', 'si', 'oui', 'ok', 'okay', 'alright', 'all right', 'all good', 'sure', 'great', 'good', 'perfect', 'fine', 'cool', 'lovely', 'nice', 'grand',
+  'wonderful', 'excellent', 'brilliant', 'right', 'correct', 'now', 'oh', 'well', 'beauty', 'beaut', 'beautiful', 'champion', 'ace', 'smashing', 'super', 'fab', 'fabulous', 'magic',
+  'marvellous', 'marvelous', 'gorgeous', 'amazing', 'awesome', 'fantastic', 'splendid', 'very good', 'very nice', 'much better', 'bet', 'aight', 'righto', 'sweet', 'sorted', 'ideal', 'spot on', 'nice one',
+  `(?:that|it)(?:'?s| is) (?:all |just |very |really )?${GOOD}(?: now)?`, `(?:that |it |this )?(?:looks|sounds|reads) (?:all |very |really )?(?:good|great|fine|perfect|lovely|right|okay|ok|grand)`,
+  "that'?ll do", "that'?s (?:(?:her|him|them|it|me|us|everything|all) done|everything|all|done|us|me)", "i(?:'?m| am) (?:happy|good|done)(?: with (?:it|that|this))?", 'i like (?:it|that)',
+  'just', 'please do', 'please', 'do', 'finally', 'obviously', 'then', 'go ahead and', 'go ahead', 'go on and', 'go on', 'on ye go', 'on you go', 'you can go ahead and', 'you can', 'you may', 'so', 'thanks', 'thank you',
+  'tyto', 'mate', 'love', 'pal', 'dear', 'honey',
+];
+const TAILS = ['please', 'now', 'then', 'already', 'thanks', 'thank you', 'cheers', 'for me', 'off', 'right now', 'right away', 'straight away', 'when you(?:\'re| are) ready', 'tyto', 'mate', 'love', 'pal', 'dear', 'honey', 'go on', 'yes', 'yeah'];
+const anyOf = (words: string[]) => [...words].sort((a, b) => b.length - a.length).join('|');
+const LEAD = new RegExp(`^(?:(?:${anyOf(LEADS)}) )+`);
+const TAIL = new RegExp(`(?: (?:${anyOf(TAILS)}))+$`);
+// "Send love" and "send cheers" are things to write, not Tyto being thanked.
+const GREETING = /\bsend (?:love|cheers|mate|pal|dear|honey)\b/;
+// Swearing at a send doesn't make it any less of one.
+const core = (said: string) => (GREETING.test(said) ? said : calmed(said).replace(LEAD, '').replace(TAIL, '').trim());
+
+export function isExplicitSend(said: string): boolean {
+  if (SEND.has(said)) return true;
+  const rest = core(said);
+  return rest !== said && SEND.has(rest);
+}
+
+// "Send the one to Ewan", with Ewan's draft just read out: a whole send that
+// names the very person it goes to. Any other name, or only "him", is not one.
+export function sendsTo(said: string, toName: string): boolean {
+  const theirs = new Set(normalize(toName).split(' '));
+  const m = core(said).match(/^send (?:(?:(?:it|that|this|(?:the|that|this|my) (?:one|email|reply|message)) )?(?:off )?to (.+)|(.+?)'s(?: (?:one|email|reply|message))?|(?:the |that )?(.+?) (?:one|email|reply|message)|(.+?) (?:that|this|it))$/);
+  const name = m && (m[1] ?? m[2] ?? m[3] ?? m[4]);
+  return !!name && name.split(' ').every((w) => theirs.has(w));
+}
+
+// "Send it to her", "get it sent": their own word for it, but it leaves who or
+// how open. The owner's decision (December 2026): these count, only straight
+// after this exact draft was read out to the end, which names who it's to.
+const THING = "(?:it|that|this|(?:the|that|this|my) (?:one|email|reply|message|thing))";
+const LOOSE_SEND = new RegExp(`^(?:send ${THING} (?:on|off|over|out)|send (?:${THING} )?(?:(?:on|off|over|out) )?to (?:him|her|them)|send (?:him|her|them) ${THING}|get ${THING} sent(?: (?:on|off|over|out))?(?: to (?:him|her|them))?)$`);
+// "Send it, or change it?" "No, that's fine, send it." The "no" is to the
+// change. Said with nothing after it but approval and a whole send, and held to
+// the same rule as the looser sends.
+const NO_CHANGES = new RegExp(`^(?:(?:no|nope|nah) (?=(?:that|it)(?:'?s| is) (?:all |just )?${GOOD} |(?:that |it )?(?:looks|sounds) |no changes? |nothing )|(?:no|nothing|don't) (?:to )?changes?(?: (?:it|that|anything|a thing|needed))? )+`);
+export function isLooseSend(said: string): boolean {
+  const rest = core(said);
+  if (LOOSE_SEND.test(rest)) return true;
+  const inner = core(calmed(said).replace(LEAD, '').replace(NO_CHANGES, ''));
+  return inner !== rest && (SEND.has(inner) || LOOSE_SEND.test(inner));
+}

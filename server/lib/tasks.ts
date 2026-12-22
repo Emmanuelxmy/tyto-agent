@@ -558,8 +558,8 @@ export const INTERPRET6_SYSTEM = swapIn(INTERPRET5_SYSTEM, [
   ['Reads, finds, answers, writes, archives and bins Gmail, one email at a time.', 'Reads, finds, answers (one person or everyone), writes, stars, archives and bins Gmail. It can archive several at once, after checking; it bins one at a time.'],
 ]);
 
-export const REVIEW2_SYSTEM = REVIEW_SYSTEM
-  .replace(
+export const REVIEW2_SYSTEM = swapIn(REVIEW_SYSTEM, [
+  [
     '- elsewhere: about something other than this draft: the email they\'re replying to ("what did she actually say?", "what was the original time?", "who else was on it?"), another email, what\'s new. The phone answers it and keeps the draft.',
     `- If they start a change and take it back in the same breath ("and say I'm vegetarian, no, scrap that"), use question and say something like "Okay, left as it was."
 - undo: take back the last change ("undo that", "forget that last thing I said", "no, how it was before"). redo: put back a change they undid. first_version: the first wording.
@@ -567,8 +567,8 @@ export const REVIEW2_SYSTEM = REVIEW_SYSTEM
 - read_back is also right for "where were we" or "carry on" about this draft.
 - If they say it's too long and it's already a few words, say so with question.
 - elsewhere: about something other than this draft: the email they're replying to ("what did she actually say?", "did he ask anything else?"), another email, the voice, settings, how Tyto works. Say what in command; the draft is kept.`,
-  )
-  .replace('# say\nOnly for question, suggest and clarify:', `# command
+  ],
+  ['# say\nOnly for question, suggest and clarify:', `# command
 Only for elsewhere, otherwise null. What the phone should do: kind, with name, number, text and also filled in as described, else null. another email, another person or another draft all belong here:
 ${CHOICES}
 If it's a question about Tyto itself, leave command null and answer it in say. For a question whose "it" could be this draft or the email being answered ("does it say Thursday?"), they mean the draft they just heard.
@@ -577,7 +577,8 @@ If it's a question about Tyto itself, leave command null and answer it in say. F
 ${ABOUT_TYTO}
 
 # say
-Only for question, suggest, clarify and elsewhere without a command:`);
+Only for question, suggest, clarify and elsewhere without a command:`],
+]);
 
 // ─── Calls ───────────────────────────────────────────────────────────────────
 
@@ -608,8 +609,9 @@ async function ask<T extends z.ZodType>(system: string, user: string, schema: T,
     // A retry would run past the deadline, and there is a fallback anyway.
     { signal, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs, maxRetries: 0 }) },
   );
-  // Counts only. Never log what was said, dictated or drafted.
-  console.log(JSON.stringify({ at: 'ai', tier, model, task, in: message.usage.input_tokens, out: message.usage.output_tokens, cached: message.usage.cache_read_input_tokens ?? 0 }));
+  // Counts only. Never log what was said, dictated or drafted. `wrote` is the
+  // dear one: putting a prompt in the cache costs 25 times reading it back.
+  console.log(JSON.stringify({ at: 'ai', tier, model, task, in: message.usage.input_tokens, out: message.usage.output_tokens, cached: message.usage.cache_read_input_tokens ?? 0, wrote: message.usage.cache_creation_input_tokens ?? 0 }));
   if (message.stop_reason === 'refusal') throw new RefusedError('refused');
   // Anything but a finished answer (cut off, or 'schema_enforcement_failed' on
   // Sonnet 5.6) may be partial, so it must not reach the app.

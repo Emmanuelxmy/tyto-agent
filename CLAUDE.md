@@ -10,8 +10,9 @@ it covers layout, commands, configuration, and how to ship.
   features. No analytics, marketing pages, or account systems. The one
   commercial piece is an annual App Store subscription (`src/billing/`); if
   the store misbehaves, let the user in rather than lock them out.
-- **Never send without an explicit "send".** Send words are an exact-match
-  set in `src/brain/compose.ts`; the AI may suggest "send" but the user's own
+- **Never send without an explicit "send".** Send words are a closed
+  list in `src/brain/sendWords.ts`: every word must be on it, and one that isn't
+  means no send. The AI may suggest "send" but the user's own
   words must contain an affirmative.
 - **Everything must finish.** Every utterance, recognition, and network call
   resolves (callbacks, polling, or timeouts) — a frozen voice app is unusable

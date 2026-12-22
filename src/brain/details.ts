@@ -19,7 +19,7 @@ export interface Filled { blank: string; value: string }
 const KINDS: DetailKind[] = ['time', 'day', 'amount', 'place', 'number', 'link', 'words'];
 const BLANK = /\[email (time|day|amount|place|number|link|words)(?:: ?([^\]\n]{1,60}))?\]/gi;
 export const blankKind = (blank: string) => blank.match(/^\[email (\w+)/i)?.[1].toLowerCase() as DetailKind | undefined;
-export const hasBlank = (text: string) => { BLANK.lastIndex = 0; return BLANK.test(text); };
+export const hasBlank = (text: string) => text.search(BLANK) >= 0;
 
 const HOUR = '(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
 const TIME = new RegExp([
@@ -176,10 +176,15 @@ function choicesFor(kind: DetailKind, cue: string, m: MailMessage | null, now: n
     return best.length ? [`“${best.slice(0, 2).join(' ')}”`] : [];
   }
   const all = detailsIn(m, now).filter((d) => d.kind === kind);
+  // "The seventh": the one on the seventh.
+  const dated = kind === 'day' ? onDate(all.map((d) => d.value), cue) : [];
+  if (dated.length === 1 && !(COUNTS.test(cue) && all.length > 1)) return dated;
   // "The later one", "the second day": which of them, in their own words.
   if (COMPARES.test(cue)) {
     const values = all.map((d) => d.value);
     const picked = values.length > 1 ? compared(kind, values, cue) : null;
+    // "The second" of the month, or the second one offered? Asked if they differ.
+    if (picked && dated.length && !dated.includes(picked)) return values;
     // One on its own isn't "the later one": the other was written some way the
     // phone didn't spot, so it asks rather than put in the wrong one.
     return picked ? [picked] : values.length === 1 ? [values[0], ''] : values;
@@ -192,6 +197,49 @@ function choicesFor(kind: DetailKind, cue: string, m: MailMessage | null, now: n
     if (near.length) return near.map((d) => d.value);
   }
   return all.map((d) => d.value);
+}
+
+const ONES = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth'];
+const ORDINALS = [...ONES, 'tenth', 'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth',
+  ...ONES.map((w) => `twenty ${w}`), 'thirtieth', 'thirty first'];
+const DATE_SAID = new RegExp(`\\b(?:(\\d{1,2})(?:st|nd|rd|th)|${[...ORDINALS].reverse().map((w) => w.replace(' ', '[ -]')).join('|')})\\b`, 'i');
+// Words that may be counting what was offered rather than naming a date.
+const COUNTS = /^(?!.*\b(?:twenty|thirty)\b).*\b(?:first|second|third|fourth)\b/i;
+
+const monthIn = (s: string) => s.match(new RegExp(`\\b${MONTH}\\b`, 'i'))?.[0].slice(0, 3).toLowerCase();
+
+// The days that fall on the date they said.
+function onDate(options: string[], said: string): string[] {
+  const m = said.match(DATE_SAID);
+  if (!m) return [];
+  const date = m[1] ? Number(m[1]) : ORDINALS.indexOf(m[0].toLowerCase().replace('-', ' ')) + 1;
+  const month = monthIn(said);
+  return options.filter((o) => Number(o.match(/\b(\d{1,2})(?:st|nd|rd|th)?\b/)?.[1]) === date && (!month || !monthIn(o) || monthIn(o) === month));
+}
+
+// The one day (or time) of the email's that they agreed to in an answer to it.
+// Only from a plain yes to it: "I can't do the fourteenth", "the eleventh or
+// the fourteenth" and a question settle nothing.
+export function agreedTo(kind: 'day' | 'time', answer: string, m: MailMessage, now: number): string | null {
+  if (UNSETTLED.test(answer)) return null;
+  const options = detailsIn(m, now).filter((d) => d.kind === kind).map((d) => d.value);
+  const hits = options.filter((o) => answer.search(whole(o)) >= 0 || (kind === 'day' && !COUNTS.test(answer) && onDate([o], answer).length > 0));
+  return options.length > 1 && hits.length === 1 ? hits[0] : null;
+}
+const UNSETTLED = /\?|\b(?:not|no|never|\w+n't|cannot|nor|or|but|except|unless|if|instead|rather|other|else|another|unfortunately|sorry|afraid|maybe|might|either|both|any|after|before|until|by)\b/i;
+
+// "11:20 on 7 January or 3:50 on 12 January": the one time that goes with that
+// day. Null unless the email joins exactly one to it and every other time to
+// some other day: "Tuesday at 2 or 4" doesn't say which.
+function timeOn(day: string, m: MailMessage, now: number): string | null {
+  const all = detailsIn(m, now);
+  const body = m.body.replace(/\s+/g, ' ');
+  const joins = (time: string, on: string) => [`${esc(time)},? (?:on|for) (?:the )?${esc(on)}`, `${esc(on)},? (?:at |from )?${esc(time)}`]
+    .some((shape) => new RegExp(`(?<![\\w:])${shape}(?![\\w:])`, 'i').test(body));
+  const times = all.filter((d) => d.kind === 'time').map((d) => d.value);
+  const others = all.filter((d) => d.kind === 'day' && d.value !== day).map((d) => d.value);
+  const mine = times.filter((x) => joins(x, day));
+  return mine.length === 1 && times.every((x) => x === mine[0] || others.some((d) => joins(x, d))) ? mine[0] : null;
 }
 
 // Letters between a detail and a word in its sentence.
@@ -209,12 +257,22 @@ function gapTo({ sentence, value }: Detail, word: string): number {
 export function fill(text: string, m: MailMessage | null, now: number, them = false, settled: (kind: DetailKind) => string | undefined = () => undefined): { text: string; filled: Filled[]; open: Unfilled | null; rest: Unfilled[] } {
   const filled: Filled[] = [];
   const open: Unfilled[] = [];
+  // The day settles the time that goes with it, whichever is written first.
+  BLANK.lastIndex = 0;
+  const asked = [...text.matchAll(BLANK)].filter((b) => b[1].toLowerCase() === 'day').map((b) => b[2] ?? '');
+  const days = asked.length === 1 ? choicesFor('day', asked[0], m, now) : [];
+  const agreed = days.length > 1 && !COMPARES.test(asked[0]) ? settled('day') : undefined;
+  const day = days.length === 1 ? days[0] : agreed && days.includes(agreed) ? agreed : null;
   const done = text.replace(BLANK, (blank: string, k: string, cue = '') => {
     const kind = k.toLowerCase() as DetailKind;
     let options = choicesFor(kind, cue, m, now);
     // Several, and no word of theirs to say which: the one they went for before.
     const before = options.length > 1 && !COMPARES.test(cue) ? settled(kind) : undefined;
     if (before && options.includes(before)) options = [before];
+    const joined = kind === 'time' && day && m ? timeOn(day, m, now) : null;
+    if (joined && options.length > 1 && !cue.trim()) options = [joined];
+    // "The later one", but the email has that on another day.
+    else if (joined && options.length === 1 && options[0] !== joined) options = [joined, options[0]];
     if (options.length === 1) {
       filled.push({ blank, value: options[0] });
       return options[0];
@@ -330,10 +388,14 @@ const ORDER = ['first', 'second', 'third', 'fourth'];
 // Which of the details they mean: by saying it, by its place, or by "later".
 export function choose(options: string[], said: string): string | null {
   const t = said.toLowerCase();
+  const dated = onDate(options, t);
+  // A date none of them has isn't the first or the second of them either.
+  if (DATE_SAID.test(t) && !COUNTS.test(t)) return dated.length === 1 ? dated[0] : null;
   const byKind = compared(options.some((o) => /[£$€]/.test(o) || /^\d{3,}|,\d{3}/.test(o)) ? 'amount' : options.every((o) => clockOf(o)) && !options.some((o) => /day|\b\d{1,2}(?:st|nd|rd|th)\b/i.test(o)) ? 'time' : 'day', options, t);
-  if (byKind) return byKind;
+  if (byKind) return dated.length && !dated.includes(byKind) ? null : byKind;
   const nth = ORDER.findIndex((w) => new RegExp(`\\b${w}\\b`).test(t));
-  if (nth >= 0 && options[nth]) return options[nth];
+  if (nth >= 0 && options[nth]) return dated.length && !dated.includes(options[nth]) ? null : options[nth];
+  if (dated.length === 1) return dated[0];
   if (/\blast\b/.test(t)) return options[options.length - 1];
   const spoken = numerals(t);
   const hits = options.filter((o) => {

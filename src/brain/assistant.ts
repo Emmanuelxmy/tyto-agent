@@ -7,6 +7,7 @@ import { stripAngleBrackets } from '../gmail/mime';
 import { type Address, shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, type FileAct, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
+import { namedRequest } from './namedRequest';
 import { dayNow, detailsIn, hintsFor } from './details';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
@@ -115,6 +116,8 @@ function alters(act: Exclude<FileAct, 'trash'>, m: MailSummary): boolean {
 const MANY = 50;
 
 type Expectation = 'read_first' | 'read_full' | 'reply_open' | 'sign_out' | 'archive' | 'trash' | 'many' | 'read_tabs' | 'keep_reading' | 'delete_data' | 'check_inbox' | 'whose' | 'topic' | 'offer_help' | 'leave_draft' | null;
+// Offers they can pass over by simply asking for something else.
+const JUST_OFFERED = new Set<Expectation>(['read_first', 'read_full', 'reply_open', 'read_tabs', 'keep_reading', 'check_inbox', 'offer_help']);
 
 interface TabUnread {
   tab: Tab;
@@ -1172,7 +1175,7 @@ export class Assistant {
     }
     // "Tell Alex I'm not coming": who and what are plain, so it stays here.
     if (!local && !heard.restarted) {
-      const told = await this.tellByName(text, said);
+      const told = await this.tellByName(text, said) ?? (choice || wanted || (expected && !JUST_OFFERED.has(expected)) ? null : await this.aboutSomeone(text, heard.said));
       if (told) return told;
     }
     // "Reply to…", "read me the one from…": the rest is on its way.
@@ -1312,7 +1315,7 @@ export class Assistant {
     // The "uh" in "uh huh" isn't a filler.
     const whole = matchCommand(text);
     if (whole?.kind === 'yes') return whole;
-    const tidied = () => matchCommand(said) ?? matchCommand(bare(said));
+    const tidied = () => matchCommand(said) ?? matchCommand(bare(said, true)) ?? matchCommand(bare(said));
     // "um so did uh did my mom write": the ums and the stutter aren't part of a name.
     if (restarted || said !== normalize(text)) return tidied() ?? (restarted ? null : matchCommand(text));
     return matchCommand(text) ?? tidied();
@@ -1595,6 +1598,40 @@ export class Assistant {
     // latest email, or starts a new one if there is none.
     if (!known.length && !(await this.deps.contacts.find(m[1]).catch(() => [])).length) return null;
     return this.reply(m[1], asSpoken(text, m[2]));
+  }
+
+  // "Read Owen", "what's Alfie said", "bin the gym one": done here once the
+  // name turns out to be somebody's who has written. Null leaves it to the AI.
+  private async aboutSomeone(text: string, said: string): Promise<Turn | null> {
+    const asked = namedRequest(bare(said, true)) ?? namedRequest(bare(said));
+    if (!asked) return null;
+    const { act, name } = asked;
+    // Their name, not a word in an address: "read gmail" isn't somebody.
+    const theirs = (m: MailSummary) => !!m.from && isFrom({ ...m, from: { ...m.from, email: '' } }, name);
+    const written = async () => {
+      const refs = await this.deps.mail.search(`from:${/\s/.test(name) ? `"${name}"` : name} in:inbox -in:sent`, 5);
+      return refs.length > 0 && (await this.deps.mail.summaries(refs)).some(theirs);
+    };
+    const known = this.known();
+    const one = pickExactly(known, name);
+    if (!known.some(theirs)) {
+      const filing = act === 'archive' || act === 'trash';
+      // Filing something Tyto hasn't mentioned isn't for a guess at a word.
+      if (one < 0 && (filing || !(await written().catch(() => false)))) return null;
+      // "Owen's party" is from Sue. If Owen has written as well, it's not certain.
+      if (one >= 0 && !filing && (await written().catch(() => true))) return null;
+    }
+    // Several emails or people fit, or it's what the email is called.
+    if ((act === 'archive' || act === 'trash') && one < 0) return null;
+    if (act === 'reply') return known.some(theirs) || one < 0 ? this.run({ kind: 'reply', to: name, body: asSpoken(text, asked.body) }, null) : null;
+    if (act === 'archive' || act === 'trash') return this.run({ kind: act, of: { name } }, null);
+    if (act === 'tell') return this.run({ kind: 'gist', sender: name }, null);
+    if (one >= 0) {
+      this.happened(HAPPENED.find);
+      this.lastAct = 'open';
+      return this.openMessage(known[one], this.list.findIndex((r) => r.id === known[one].id));
+    }
+    return this.run({ kind: 'find', sender: name }, null);
   }
 
   // ─── Never trapped in a draft ──────────────────────────────────────────────

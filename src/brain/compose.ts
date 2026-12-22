@@ -6,11 +6,12 @@ import { createSendIdentifiers, replySubject } from '../gmail/mime';
 import { callThem, describePeople, fullSpokenAddress, narrow, searchableHint, splitPerson, wrongPerson } from '../gmail/people';
 import { type Address, spokenName, toSpeakable } from '../gmail/text';
 import type { SpeakOutcome } from '../voice/speaker';
-import { approves, blankKind, blankOut, choose, couldBe, fill, hasBlank, hintsFor, kindName, soft, type Filled, type Unfilled } from './details';
+import { agreedTo, approves, blankKind, blankOut, choose, couldBe, fill, hasBlank, hintsFor, kindName, soft, type Filled, type Unfilled } from './details';
 import { matchCommand, normalize } from './commands';
 import { lostNegation, takenOutNot, unsaidNote } from './drift';
+import { isExplicitSend, isLooseSend, sendsTo } from './sendWords';
 import { asName, closestWord, type Doubt, lettersFrom, memorySpellings, replaceWord, settleDoubt, spelledCorrection, type SpellingMemory, spellOut } from './spelling';
-import { applySwap, calmed, countOf, isLiteral, mendDictation, swapIn, understand } from './speech';
+import { applySwap, bare, countOf, isLiteral, mendDictation, swapIn, understand } from './speech';
 import type { InputMeta, Turn } from './types';
 import { type AskedQuestions, mentionMissed, missedQuestion, questionsIn } from './unanswered';
 import type { DraftStage, DraftView } from './view';
@@ -64,39 +65,10 @@ export type ComposeOutcome =
   | { send: ReadyDraft; identifiers: SendIdentifiers; duplicateConfirmed?: boolean }
   | { checkSent: { draft: ReadyDraft; identifiers: SendIdentifiers | null } };
 
+export { isExplicitSend, isLooseSend, sendsTo };
+
 type Step = 'to' | 'pick' | 'message' | 'confirm' | 'change' | 'subject' | 'body' | 'sending';
 
-// Only whole explicit local commands may authorize sending.
-const SEND = new Set(['send', 'send it', 'send now', 'send that', 'send this', 'send the email', 'send the reply', 'send my reply', 'send it off', 'send that one', 'send this one', 'send that email', 'send this email', 'send the thing']);
-// "Perfect, send it", "yes send it", "okay just send it already": approval and
-// courtesy around a plain send. Only these are taken off, never "no", "wait",
-// "actually" or "don't", and what remains must be a whole send by itself, so
-// "send it tomorrow" or "send it to Alex instead" still never sends.
-const SEND_LEAD = /^(?:(?:yes|yeah|yep|yup|aye|ok|okay|alright|all right|sure|great|good|perfect|fine|cool|lovely|nice|grand|wonderful|excellent|brilliant|right|correct|now|oh|well|that'?s (?:fine|good|great|perfect|it|right|lovely|grand|better)|(?:that |it )?(?:looks|sounds) (?:good|great|fine|perfect|lovely)|just|please do|please|do|finally|obviously|bet|aight|righto|sweet|sorted|ideal|spot on|nice one|that'?ll do|that'?s (?:(?:her|him|them|it|me|us|everything|all) done|everything|all|done|us|me)|then|go ahead and|go ahead|go on|on ye go|on you go|you can|so) )+/;
-const SEND_TAIL = /(?: (?:please|now|then|already|thanks|thank you|for me|off|tyto))+$/;
-export function isExplicitSend(said: string): boolean {
-  if (SEND.has(said)) return true;
-  // Swearing at a send doesn't make it any less of one.
-  const core = calmed(said).replace(SEND_LEAD, '').replace(SEND_TAIL, '').trim();
-  return core !== said && SEND.has(core);
-}
-// "Send the one to Ewan", with Ewan's draft just read out: a whole send that
-// names the very person it goes to. Any other name, or only "him", is not one.
-export function sendsTo(said: string, toName: string): boolean {
-  const theirs = new Set(normalize(toName).split(' '));
-  const core = calmed(said).replace(SEND_LEAD, '').replace(SEND_TAIL, '').trim();
-  const m = core.match(/^send (?:(?:(?:it|that|this|(?:the|that|this|my) (?:one|email|reply|message)) )?(?:off )?to (.+)|(.+?)'s(?: (?:one|email|reply|message))?|(.+?) (?:that|this|it))$/);
-  const name = m && (m[1] ?? m[2] ?? m[3]);
-  return !!name && name.split(' ').every((w) => theirs.has(w));
-}
-// "Send it to her", "get it sent": their own word for it, but it leaves who or
-// how open. The owner's decision (December 2026): these count, only straight
-// after this exact draft was read out to the end, which names who it's to.
-const THING = "(?:it|that|this|(?:the|that|this|my) (?:one|email|reply|message|thing))";
-const LOOSE_SEND = new RegExp(`^(?:send ${THING} (?:on|off|over|out)|send (?:${THING} )?(?:(?:on|off|over|out) )?to (?:him|her|them)|send (?:him|her|them) ${THING}|get ${THING} sent(?: (?:on|off|over|out))?(?: to (?:him|her|them))?)$`);
-export function isLooseSend(said: string): boolean {
-  return LOOSE_SEND.test(calmed(said).replace(SEND_LEAD, '').replace(SEND_TAIL, '').trim());
-}
 // Explicit duplicate-risk confirmation required after an uncertain send.
 const RESEND_ANYWAY = new Set(['send anyway', 'send it anyway', 'resend anyway', 'resend it anyway', 'send duplicate', 'send it again anyway']);
 // Non-authorizing affirmatives are handled locally so they never send and never
@@ -117,6 +89,12 @@ const CANCEL = new Set(['cancel', 'cancel it', 'cancel that', 'cancel the email'
 // Not now. Stops the sending, keeps the writing.
 const NOT_NOW = new Set(['never mind', 'nevermind', 'forget it', 'forget about it', 'leave it', 'leave it for now', 'not now', 'maybe later', 'later']);
 const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read that back', 'read me the draft', 'read the draft', 'read back', 'repeat', 'repeat it', 'say it again', 'what does it say', 'again', 'what did you write', 'read it to me', 'read that', 'read me that', 'read me that back', 'read it back to me', 'read that back to me', 'what have i got so far', 'what have i got']);
+// "Um read it again", "read it me once more". Hearing it again changes nothing.
+const asksForReadback = (text: string): boolean => {
+  const { said, restarted } = understand(text);
+  const plain = bare(said).replace(/ (?:once more|one more time|again|back)$/, '');
+  return !restarted && /^(?:read|say|play) (?:(?:it|that|the draft|the whole thing)(?: (?:back|to|for))?(?: me)?|me (?:it|that|the draft))$/.test(plain);
+};
 // "write exactly: …", "use my exact words …": no tidying, no AI.
 const EXACT = /^\s*(?:please\s+)?(?:(?:write|type|put|say)\s+(?:this\s+|exactly\s+this\s+|these words\s+)?(?:exactly(?:\s+this)?|word for word|verbatim)|use my exact words)\s*[:,]?\s+(?!(?:what|when|where|why|who|which|as|how|the same)\b)(\S[\s\S]*)$/i;
 export const exactWords = (text: string): string | null => EXACT.exec(text)?.[1].replace(/^["“]+|["”]+$/g, '').trim() || null;
@@ -445,7 +423,7 @@ export class Composer {
     if (this.unfinished || this.wanting || (this.step === 'change' && CHANGE_PART.test(said))) return true;
     if (NEW_EMAIL.test(said)) return false;
     if (isExplicitSend(said) || isLooseSend(said)) return true;
-    return [SEND, RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, NOT_NOW, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
+    return [RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, NOT_NOW, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
       || UNDO_CHANGE.test(said) || REDO.test(said) || !!exactWords(said) || FIRST_VERSION.test(said) || BLOCKED_SEND_PHRASE.test(said);
   }
 
@@ -1578,7 +1556,7 @@ export class Composer {
       // and the next one will.
       return { turn: this.makeReadbackTurn(this.blockedSendMessage(lastOutcome)) };
     }
-    if (READ_BACK.has(said)) return { turn: this.makeReadbackTurn() };
+    if (READ_BACK.has(said) || asksForReadback(text)) return { turn: this.makeReadbackTurn() };
     if (START_OVER.has(said)) return { turn: this.startOver() };
     if (FIRST_VERSION.test(said)) return { turn: this.goBack(true) };
     // "Wait, who am I replying to again?" Answered here, at once, and the
@@ -1608,15 +1586,7 @@ export class Composer {
       return { turn: { say: 'What should I change?' } };
     }
     if (NON_AUTHORIZING_AFFIRMATIVES.has(said)) {
-      // A second "yes" gets other words, not the same ones again.
-      this.affirmed = !this.affirmed;
-      return {
-        turn: {
-          say: this.duplicateRisk
-            ? 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.'
-            : this.affirmed ? 'Not sent yet. Just say send.' : "I'm still holding it. The word is send.",
-        },
-      };
+      return { turn: this.sayTheWord() };
     }
     // "Hang on, don't, what time did I put?" has a question in it.
     if (BLOCKED_SEND_PHRASE.test(said) && (said.split(' ').length <= 6 || !this.ai.canReview?.())) {
@@ -1748,6 +1718,15 @@ export class Composer {
     const id = this.source.id;
     this.picks = [...this.picks.filter((p) => p.id !== id || p.kind !== kind), { id, kind, value }].slice(-12);
   }
+  // "The fourteenth, please", sent: that's the day, if they pass it on.
+  private rememberAgreed(): void {
+    const from = this.source;
+    if (!from || !this.draft.reply || this.toSomeoneElse) return;
+    for (const kind of ['day', 'time'] as const) {
+      const value = agreedTo(kind, this.draft.body, from, this.nowFn());
+      if (value) this.settle(`[email ${kind}]`, value);
+    }
+  }
   private settled = (kind: string): string | undefined => this.picks.find((p) => p.id === this.source?.id && p.kind === kind)?.value;
 
   private wantedToo: Unfilled[] = []; // the draft's other gaps, asked about in turn
@@ -1788,6 +1767,16 @@ export class Composer {
   private recipientWords(): string {
     const name = this.draft.toName.trim();
     return `${name || fullSpokenAddress(this.draft.to)}${copied(this.draft, true)}`;
+  }
+
+  // They agree with it but haven't said "send", which uses up that hearing of
+  // the draft. So it is read again now: "yes", "just say send", "send" and only
+  // then the whole email again is how people give up.
+  private sayTheWord(): Turn {
+    if (this.duplicateRisk) return { say: 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.' };
+    // A second "yes" gets other words, not the same ones again.
+    this.affirmed = !this.affirmed;
+    return this.makeReadbackTurn(this.affirmed ? 'Not sent yet. Just say send. ' : "I'm still holding it. The word is send. ");
   }
 
   // A question that leaves the draft exactly as heard doesn't make them hear
@@ -1853,7 +1842,7 @@ export class Composer {
       case 'send':
         // The AI never authorizes a send; only their own "send" does. Reading it
         // now means that one word is then enough, not a word and another reading.
-        return { turn: this.duplicateRisk ? { say: 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.' } : this.makeReadbackTurn('Not sent yet. Just say send. ') };
+        return { turn: this.sayTheWord() };
       case 'cancel':
         if (givesUp(this.lastHeard(text))) return { turn: this.throwAway() };
         return { turn: { say: "I've kept your draft. What isn't right about it?" } };
@@ -1930,6 +1919,7 @@ export class Composer {
     this.completedReadback = null;
     this.pendingReadback = null;
     this.lastReadbackOutcome = null;
+    this.rememberAgreed();
     this.step = 'sending';
     const identifiers = createSendIdentifiers(this.nowFn());
     this.lastSendAttempt = identifiers;

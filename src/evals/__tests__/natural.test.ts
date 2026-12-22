@@ -6,6 +6,14 @@
 //
 //   NATURAL_DIR=/some/folder NATURAL_ONLY=0-11 npx jest src/evals/__tests__/natural.test.ts
 //
+// NATURAL_FILE plays another file of conversations instead, such as
+// ../natural/testers.json: invented ones, about things testers have raised.
+//
+// To compare two versions of the code, add NATURAL_FROM=/the/earlier/folder. An
+// answer given there to the same sentence, in the same conversation, for the
+// same task is used again when the prompt around it has changed. calls.json
+// says which were, and how big every prompt was.
+//
 // Skipped otherwise: the result depends on whoever gave the answers.
 import { createHash } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
@@ -18,6 +26,7 @@ import { makeDeps } from '../../brain/__tests__/fakes';
 import { runTask, TaskRequest } from '../../../server/lib/tasks';
 
 const DIR = process.env.NATURAL_DIR ?? '';
+const FROM = process.env.NATURAL_FROM ?? '';
 const [from, to] = (process.env.NATURAL_ONLY ?? '0-999').split('-').map(Number);
 const read = (file: string, or: unknown) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : or);
 // What the model made of the current turn, for tracing a wrong answer.
@@ -27,22 +36,33 @@ const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 
 (DIR ? it : it.skip)('plays the natural conversations', async () => {
   mkdirSync(DIR, { recursive: true });
   jest.spyOn(console, 'warn').mockImplementation(() => {});
-  const conversations = read(join(__dirname, '../natural/conversations.json'), []).slice(from, to + 1);
+  const conversations = read(process.env.NATURAL_FILE ?? join(__dirname, '../natural/conversations.json'), []).slice(from, to + 1);
   const answers = read(join(DIR, 'answers.json'), {});
+  const earlier: Record<string, unknown> = {};
+  for (const call of FROM ? read(join(FROM, 'calls.json'), []) : []) earlier[call.id] ??= call.answer;
+  const log: unknown[] = [];
   const pending: Record<string, unknown> = {};
   const transcripts: unknown[] = [];
 
   for (const c of conversations) {
     let blocked = false;
     let calls = 0;
+    let task = '';
     const via = async (system: string, user: string, schema: any) => {
       const key = hash(`${system}\n${user}`);
-      const got = schema.safeParse(answers[key]);
-      if (got.success) readings.push(got.data);
-      if (got.success) return got.data;
+      // The last thing they said, without the context that came before it.
+      const said = /(?:The person said|They just said|New instruction): ([\s\S]*)$/.exec(user)?.[1] ?? /"""\n([\s\S]*)\n"""$/.exec(user)?.[1] ?? user;
+      const id = [c.id, task, said].join('|');
+      const own = schema.safeParse(answers[key]);
+      const got = own.success ? own : schema.safeParse(earlier[id]);
+      if (got.success) {
+        readings.push(got.data);
+        log.push({ id, conversation: c.id, task, system: system.length, user: user.length, schema: JSON.stringify(schema.toJSONSchema()).length, answer: got.data, carried: !own.success });
+        return got.data;
+      }
       const systemFile = `system-${hash(system)}.txt`;
       writeFileSync(join(DIR, systemFile), system);
-      pending[key] = { system: systemFile, fields: schema.toJSONSchema(), user, ...(answers[key] ? { rejected: got.error.issues[0] } : {}) };
+      pending[key] = { system: systemFile, fields: schema.toJSONSchema(), user, ...(answers[key] ? { rejected: own.error.issues[0] } : {}) };
       blocked = true;
       throw new Error('pending');
     };
@@ -50,6 +70,7 @@ const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 
       calls += 1;
       const parsed = TaskRequest.safeParse(JSON.parse(init.body));
       if (!parsed.success) return new Response('{"ok":false}', { status: 400 });
+      task = parsed.data.task;
       try {
         return new Response(JSON.stringify({ ok: true, result: await runTask(parsed.data, via as any) }), { status: 200 });
       } catch { return new Response('{"ok":false}', { status: 502 }); }
@@ -115,6 +136,7 @@ const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 
     });
   }
   writeFileSync(join(DIR, 'pending.json'), JSON.stringify(pending, null, 1));
+  writeFileSync(join(DIR, 'calls.json'), JSON.stringify(log, null, 1));
   writeFileSync(join(DIR, 'transcripts.json'), JSON.stringify(transcripts, null, 1));
   console.log(`pending ${Object.keys(pending).length}, complete ${transcripts.filter((t: any) => t.complete).length}/${transcripts.length}`);
 }, 60000);

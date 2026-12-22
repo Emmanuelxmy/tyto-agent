@@ -140,7 +140,7 @@ describe('only their own send, of what they heard', () => {
   it('saying yes twice does not start offering to leave', async () => {
     const t = await drafted('Lunch Friday.');
     const replies = [await t.say('yes'), await t.say('yes'), await t.say('yes')];
-    expect(replies[0]).toBe('Not sent yet. Just say send.');
+    expect(replies[0]).toMatch(/^Not sent yet\. Just say send\. To Alex Chen\./);
     expect(replies[1]).not.toBe(replies[0]);
     expect(replies.join(' ')).not.toMatch(/leave it/);
     expect(t.mail.sent).toHaveLength(0);

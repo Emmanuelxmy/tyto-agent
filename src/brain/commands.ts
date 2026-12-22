@@ -110,10 +110,11 @@ const LEADING_FILLER =
   /^(?:hey tyto|hi tyto|ok tyto|okay tyto|tyto|hey|hi|ok|okay|so|um|uh|er|and|please|can you|could you|would you|will you|i want you to|i'd like you to|i need you to|i want to|i wanna|i'd like to|i would like to|let's|lets|go ahead and|just|now|then)\s+/;
 const TRAILING_FILLER = /\s+(?:please|thanks|thank you|for me|now|tyto)$/;
 
-function stripFillers(s: string): string {
+function stripFillers(s: string, keepEnd = false): string {
   let out = s;
   for (let i = 0; i < 6; i++) {
-    const next = out.replace(LEADING_FILLER, '').replace(TRAILING_FILLER, '');
+    const front = out.replace(LEADING_FILLER, '');
+    const next = keepEnd ? front : front.replace(TRAILING_FILLER, '');
     if (next === out || !next) break;
     out = next;
   }
@@ -432,8 +433,9 @@ export function matchCommand(text: string): Command | null {
   const plain = normalize(text);
   if (!plain) return null;
   // Try the sentence as said first (so "hey" and "please" can match on their
-  // own), then with conversational filler removed.
-  for (const candidate of unique([plain, stripFillers(plain)])) {
+  // own), then with conversational filler removed. From the front first: the
+  // last words may be part of a message ("please tell her I'm leaving now").
+  for (const candidate of unique([plain, stripFillers(plain, true), stripFillers(plain)])) {
     for (const [re, build] of rules) {
       const m = candidate.match(re);
       if (!m) continue;

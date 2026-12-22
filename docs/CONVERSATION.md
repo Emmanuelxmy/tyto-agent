@@ -5,13 +5,22 @@ Written on `feat/conversational-assistant`; part of build 31.
 **Current behaviour (review candidate, December 2026).** Later sections describe how it
 got here; where they differ, this wins. See `docs/REVIEW_HANDOFF.md` for evidence.
 
-- The phone acts alone only on whole, plain commands and exact answers to a question it
-  asked. Everything else goes to the AI first. The keyword guesses in `guess()` run only
+- The phone acts alone only on whole, plain commands, exact answers to a question it
+  asked, and plain requests that name somebody who has written (`src/brain/namedRequest.ts`:
+  "read owen", "bin the gym one", "answer ewan tell him…"). For those every word has to fit
+  and the name has to be found in the mailbox first, which the AI can't check. Everything else goes to the AI first. The keyword guesses in `guess()` run only
   when the AI gives no answer.
-- "Send" with ordinary courtesy around it counts, and so does naming the exact person the
+- "Send" with ordinary courtesy or approval around it counts (`src/brain/sendWords.ts`), and so does naming the exact person the
   draft is to (`sendsTo`). "Send it to her" and "get it sent" (`isLooseSend`) count only
-  straight after this draft was read to the end. Anything less certain gets the draft read again, never sent.
+  straight after this draft was read to the end. So does "no, that's
+  fine, send it". Anything less certain gets the draft read again, never sent. That includes
+  a "yes": it uses up the reading, so the draft is read again there and then, and one "send" does it.
 - Archiving or binning an email found by a guess is confirmed by name.
+- The end of a message is kept: "oh yes, tell her six is fine and thank you" includes the thank you.
+- Days and times from an email (`src/brain/details.ts`): "the seventh" is the one on the 7th; a
+  day brings the one time the email puts with it; and a day they accepted in a reply they sent
+  is the one passed on to somebody else. Two possible answers are still asked about, and the
+  readback says which email the details came from.
 
 ## The decision everything follows from
 
@@ -66,30 +75,28 @@ can't throw a draft away on its own guess.
 
 ## Cost (estimates, not measurements)
 
-Claude Haiku 5.5 at $0.10 per million input tokens and $0.50 output. Assumes no
-cache hits, tokens estimated from prompt length, and 100–250 output tokens per
-request including thinking. Double the figures if thinking runs longer.
+22 December 2026, for the prompts as they are now. Claude Sonnet 5.6: per million tokens
+$2 in, $10 out, $2.50 to put a prompt in the cache, $0.10 to read it back. Tokens are
+characters divided by four, and thinking is left out, so real figures will be higher.
 
-| Request | Input | Output | Cost |
+| Request | Fixed prompt | First in 5 minutes | While cached |
 |---|---|---|---|
-| Understand a sentence | 1,700 | 150 | $0.00025 |
-| Draft | 800 | 200 | $0.00018 |
-| Change a draft | 1,050 | 250 | $0.00023 |
-| Judge an unclear answer to a draft | 600 | 100 | $0.00011 |
+| Understand a sentence | 2,730 | $0.0073 | $0.0008 |
+| Draft | 1,220 | $0.0033 | $0.0004 |
+| Remark about a draft | 4,000 | $0.0107 | $0.0011 |
 
-| Person | A day | A month |
-|---|---|---|
-| Light | 2 sentences, 1 draft, half a change | about $0.02 |
-| Average | 8 sentences, 4 drafts, 3 changes, 1 unclear | about $0.10 |
-| Heavy | 40 sentences, 20 drafts, 20 changes, 5 unclear | about $0.56 |
-| At the 400-a-day cap | all sentences | about $3 |
+The first request of each kind costs about nine times the rest. The cache is shared by
+everyone and lasts five minutes from its last use, so with few users most of the bill is
+starting it up, not the number of requests. That is why:
 
-Briefings, main points, dates, "go back", clarifying and pacing use no AI. "Tell
-him…" and plain edits ("make it shorter") now take one request instead of two. A
-briefing downloads up to 8 emails from Gmail instead of 5 headers.
+- Haiku isn't put in front of Sonnet to save money. It would save under a tenth of a cent
+  a request, and a wrong reading costs the person far more.
+- The one-hour cache costs $4 a million to write instead of $2.50. It pays once about four
+  in ten of the restarts would come within the hour. The server log's `wrote` (cache written)
+  against `cached` (read back) shows when that is; until then, leave it.
 
-No reason to change model yet. Run the live checks first; if one fails, fix the
-prompt before considering a dearer model.
+Briefings, main points, dates, "go back", clarifying, pacing and plain requests about
+somebody by name use no AI.
 
 ## How Tyto talks (natural conversation)
 
@@ -130,7 +137,8 @@ Silence gets silence.
 | "Stop", "wait" | Goes quiet. Nothing is lost |
 | "Was it three or four?" | Answers from the conversation the email belongs to |
 
-**Sending.** Only "send", "send it" or "send now", exactly as said, straight
+**Sending.** (See "Current behaviour" above for the words that count now.) Only "send",
+"send it" or "send now", exactly as said, straight
 after the draft was read out. Cutting the readback short (a tap, "stop") still
 counts: since 20 Dec 2026 Emmanuel chose not to make people sit through the
 whole draft. Only a readback that failed to play at all blocks "send". Tidied-up speech is never used to allow a
