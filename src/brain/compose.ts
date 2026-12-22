@@ -67,13 +67,22 @@ const SEND = new Set(['send', 'send it', 'send now', 'send that', 'send this', '
 // courtesy around a plain send. Only these are taken off, never "no", "wait",
 // "actually" or "don't", and what remains must be a whole send by itself, so
 // "send it tomorrow" or "send it to Alex instead" still never sends.
-const SEND_LEAD = /^(?:(?:yes|yeah|yep|yup|aye|ok|okay|alright|all right|sure|great|good|perfect|fine|cool|lovely|nice|grand|wonderful|excellent|brilliant|right|correct|now|oh|well|that'?s (?:fine|good|great|perfect|it|right|lovely|grand|better)|(?:that |it )?(?:looks|sounds) (?:good|great|fine|perfect|lovely)|just|please do|please|do|finally|obviously|that'?s (?:(?:her|him|them|it|me|us|everything|all) done|everything|all|done|us|me)|then|go ahead and|go ahead|go on|on ye go|on you go|you can|so) )+/;
+const SEND_LEAD = /^(?:(?:yes|yeah|yep|yup|aye|ok|okay|alright|all right|sure|great|good|perfect|fine|cool|lovely|nice|grand|wonderful|excellent|brilliant|right|correct|now|oh|well|that'?s (?:fine|good|great|perfect|it|right|lovely|grand|better)|(?:that |it )?(?:looks|sounds) (?:good|great|fine|perfect|lovely)|just|please do|please|do|finally|obviously|bet|aight|righto|sweet|sorted|ideal|spot on|nice one|that'?ll do|that'?s (?:(?:her|him|them|it|me|us|everything|all) done|everything|all|done|us|me)|then|go ahead and|go ahead|go on|on ye go|on you go|you can|so) )+/;
 const SEND_TAIL = /(?: (?:please|now|then|already|thanks|thank you|for me|off|tyto))+$/;
 export function isExplicitSend(said: string): boolean {
   if (SEND.has(said)) return true;
   // Swearing at a send doesn't make it any less of one.
   const core = calmed(said).replace(SEND_LEAD, '').replace(SEND_TAIL, '').trim();
   return core !== said && SEND.has(core);
+}
+// "Send the one to Ewan", with Ewan's draft just read out: a whole send that
+// names the very person it goes to. Any other name, or only "him", is not one.
+export function sendsTo(said: string, toName: string): boolean {
+  const theirs = new Set(normalize(toName).split(' '));
+  const core = calmed(said).replace(SEND_LEAD, '').replace(SEND_TAIL, '').trim();
+  const m = core.match(/^send (?:(?:(?:it|that|this|(?:the|that|this|my) (?:one|email|reply|message)) )?(?:off )?to (.+)|(.+?)'s(?: (?:one|email|reply|message))?|(.+?) (?:that|this|it))$/);
+  const name = m && (m[1] ?? m[2] ?? m[3]);
+  return !!name && name.split(' ').every((w) => theirs.has(w));
 }
 // Explicit duplicate-risk confirmation required after an uncertain send.
 const RESEND_ANYWAY = new Set(['send anyway', 'send it anyway', 'resend anyway', 'resend it anyway', 'send duplicate', 'send it again anyway']);
@@ -795,7 +804,8 @@ export class Composer {
 
     const priorTurnSeq = this.turnSeq;
     const currentTurnSeq = ++this.turnSeq;
-    const said = normalize(text);
+    const heard = normalize(text);
+    const said = this.step === 'confirm' && !/\?\s*$/.test(text) && sendsTo(heard, this.draft.toName) ? 'send' : heard;
     // They'd rather not make the change after all. The draft stays.
     if (this.step === 'change' && /^(?:never ?mind|forget it|skip it|skip that|leave it|leave it out|i don't know|i don't have it|no|nope|nah|no thanks|no thank you|nothing|nothing really|don't)$/.test(said)) {
       this.unfinished = '';
@@ -826,6 +836,7 @@ export class Composer {
         listen: 'dictation',
       } };
     }
+    if (this.step === 'to' && isExplicitSend(said)) return { turn: { say: "Not yet. I still don't know who it's for. What's their name?" } };
     if (this.held && (this.step === 'message' || this.step === 'body') && !VERIFY_ADDRESS.has(said)) {
       if (START_OVER.has(said)) return { turn: this.startOver() };
       const whole = USE_HELD.has(said) ? this.held : `${this.held} ${text.trim()}`;
@@ -1601,7 +1612,7 @@ export class Composer {
         return { turn: this.keepReview(review, currentTurnSeq, { say: result.say }) };
       case 'send':
         // The AI never authorizes a send; only their own "send" does.
-        return { turn: { say: this.duplicateRisk ? 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.' : 'Not sent yet. Just say send.' } };
+        return { turn: { say: this.duplicateRisk ? 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.' : /\b(?:him|her|them)\b/i.test(text) ? `It's to ${this.draft.toName}, and not sent yet. Just say send.` : 'Not sent yet. Just say send.' } };
       case 'cancel':
         if (givesUp(this.lastHeard(text))) return { turn: this.throwAway() };
         return { turn: { say: "I've kept your draft. What isn't right about it?" } };

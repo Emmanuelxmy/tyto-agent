@@ -1,6 +1,6 @@
 import type { Interpreted } from '../../ai/client';
 import { Assistant } from '../assistant';
-import { isExplicitSend } from '../compose';
+import { isExplicitSend, sendsTo } from '../compose';
 import { makeDeps, type FakeEmail } from './fakes';
 
 const MAIL: FakeEmail[] = [
@@ -144,10 +144,80 @@ describe('says things once, and truthfully', () => {
     expect(d.mail.sent).toEqual([]);
   });
 
-  it.each(['jesus christ finally send', 'send the damn thing', "ok that's her done send it", 'yes do send it'])('"%s" is a send', (s) => {
+  it.each(['jesus christ finally send', 'send the damn thing', "ok that's her done send it", 'yes do send it', 'bet send it', "aight that'll do send it"])('"%s" is a send', (s) => {
     expect(isExplicitSend(s)).toBe(true);
   });
   it.each(["for god's sake don't send it", 'send the damn thing tomorrow', 'finally', "that's her done", 'send it to him instead', 'obviously not send it', 'did you finally send it'])('"%s" is not', (s) => {
     expect(isExplicitSend(s)).toBe(false);
+  });
+});
+
+describe('"the other one", when it is not clear which', () => {
+  const TWO: FakeEmail[] = [
+    { id: 'a', from: 'Sandra Bell <sandra@x.com>', subject: 'Invoice 208', body: 'Invoice 208 for 450. Due the 31st.', minutesAgo: 10 },
+    { id: 'b', from: 'Sandra Bell <sandra@x.com>', subject: 'Invoice 207', body: 'Invoice 207 for 80.', minutesAgo: 20 },
+    { id: 'c', from: 'Tom Reid <tom@x.com>', subject: 'Van', body: 'Is the van free?', minutesAgo: 30 },
+  ];
+  const archiveOther = { 'alright archive the other one': { command: { kind: 'other' }, more: [{ kind: 'archive' }] } } as Record<string, Interpreted>;
+
+  it('never archives the open one instead, and files the one they then name after a yes', async () => {
+    const { say, d } = setup({ ...archiveOther, 'read the van one': { command: { kind: 'find', sender: 'Tom' } } }, [TWO[0], { ...TWO[2], unread: false }]);
+    await say("what's new", 'read the one from Sandra');
+    await say('alright archive the other one');
+    expect(d.mail.actions.filter((x) => x.startsWith('archive'))).toEqual([]);
+  });
+
+  it('is the same person\'s other email, asked about before it is filed', async () => {
+    const { say, d } = setup(archiveOther, TWO.slice(0, 2));
+    await say("what's new", 'open number 1');
+    expect(await say('alright archive the other one')).toBe("Do you want me to archive Sandra Bell's email?");
+    expect(d.mail.actions.filter((x) => x.startsWith('archive'))).toEqual([]);
+    await say('yes');
+    expect(d.mail.actions).toContain('archive:t-b');
+  });
+
+  it('"tell him" after "which other one?" does not go to the first person', async () => {
+    const { a, say } = setup({ 'and the other guy when': { command: { kind: 'other' }, more: [{ kind: 'ask', aspect: 'when' }] } }, [TWO[2]]);
+    await say('read the one from Tom');
+    expect(await say('and the other guy when')).toBe('Which other one?');
+    await say("tell him five's good");
+    expect(a.composer.draftName).toBe('');
+  });
+
+  it('a person described but not found is asked about, not spelled out', async () => {
+    const { say } = setup({ 'say to the professor thanks': { command: { kind: 'compose', to: 'the professor', body: 'thanks' } } }, TWO);
+    const asked = await say('say to the professor thanks');
+    expect(asked).toMatch(/whose email\?/);
+    expect(await say('Tom')).toMatch(/Your reply to Tom Reid\. .*thanks/i);
+  });
+});
+
+describe('sending', () => {
+  it.each(['send the one to ewan', 'send it to ewan', "yes send ewan's now", 'send ewan that', 'send it to ewan baird please'])('"%s" names the person it is to', (s) => {
+    expect(sendsTo(s, 'Ewan Baird')).toBe(true);
+  });
+  it.each(['send the one to alex', 'send it to him', 'yeah send him that', "don't send it to ewan", 'send it to ewan tomorrow', 'send it to ewan and alex', "send ewan's to alex", 'send that to everyone'])('"%s" is not a send', (s) => {
+    expect(sendsTo(s, 'Ewan Baird')).toBe(false);
+  });
+
+  it('works from the draft, and only just after the readback', async () => {
+    const { say, d } = setup();
+    await say("what's new", 'reply to Sam saying ok');
+    expect(await say('send the one to Alex')).not.toContain('Sent');
+    expect(d.mail.sent).toEqual([]);
+    expect(await say('send the one to Sam')).toContain('Let me read it back first');
+    expect(d.mail.sent).toEqual([]);
+    expect(await say('send the one to Sam')).toBe('Sent your reply to Sam Ortiz.');
+  });
+
+  it('"send" before it knows who it is for is not somebody\'s name', async () => {
+    const { say } = setup();
+    await say('email Zebedee', 'send');
+    expect(await say('send')).toContain("don't know who it's for");
+  });
+
+  it('says it cannot send later', async () => {
+    const { say } = setup({ 'write to sam friday is fine and send it first thing tomorrow': { command: { kind: 'reply', to: 'Sam', body: 'friday is fine' } } });
+    expect(await say("what's new", 'write to sam friday is fine and send it first thing tomorrow')).toMatch(/^I can't send it later.*Friday is fine/i);
   });
 });
