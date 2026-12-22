@@ -283,6 +283,7 @@ export class Composer {
   // The person's first name as the user said it ("Alex"), for the writer's
   // greeting. Never taken from Gmail or contacts, so it adds nothing private.
   private greetAs = '';
+  private givenSubject = '';
   private versions: Version[] = [];
   private undone: Version[] = [];
   // Set when the edit just made lost a "not", for that wording's readback.
@@ -621,6 +622,7 @@ export class Composer {
     this.found = [];
     this.askedFor = '';
     this.greetAs = '';
+    this.givenSubject = '';
     this.asked = null;
     this.nudged = false;
     this.nudge = '';
@@ -835,6 +837,12 @@ export class Composer {
           : "There's nothing to send yet. Go ahead.",
         listen: 'dictation',
       } };
+    }
+    // "Subject is swapping shifts" is the subject, not the message.
+    const subject = this.step === 'message' && !this.held && !this.draft.reply && text.trim().match(/^(?:the )?subject(?: line)?(?: is| should be|:)? (?:(?:um|uh|er)[, ]+)*(.{2,80})$/i);
+    if (subject) {
+      this.givenSubject = capitalizeSentence(subject[1]).replace(/[.]$/, '');
+      return { turn: { say: `Subject: ${this.givenSubject}. And the message?`, listen: 'dictation' } };
     }
     if (this.step === 'to' && isExplicitSend(said)) return { turn: { say: "Not yet. I still don't know who it's for. What's their name?" } };
     if (this.held && (this.step === 'message' || this.step === 'body') && !VERIFY_ADDRESS.has(said)) {
@@ -1118,7 +1126,7 @@ export class Composer {
     this.originalDictation = dictation.trim();
     this.said = [dictation];
     this.draft.body = drafted.body;
-    this.draft.subject = this.draft.reply ? replySubject(this.draft.reply.originalSubject) : drafted.subject;
+    this.draft.subject = this.draft.reply ? replySubject(this.draft.reply.originalSubject) : this.givenSubject || drafted.subject;
     this.draftVersion += 1;
     this.step = 'confirm';
     this.spellAsked = false;
@@ -1611,8 +1619,9 @@ export class Composer {
         this.offered = { draft: result.draft, version: this.draftVersion };
         return { turn: this.keepReview(review, currentTurnSeq, { say: result.say }) };
       case 'send':
-        // The AI never authorizes a send; only their own "send" does.
-        return { turn: { say: this.duplicateRisk ? 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.' : /\b(?:him|her|them)\b/i.test(text) ? `It's to ${this.draft.toName}, and not sent yet. Just say send.` : 'Not sent yet. Just say send.' } };
+        // The AI never authorizes a send; only their own "send" does. Reading it
+        // now means that one word is then enough, not a word and another reading.
+        return { turn: this.duplicateRisk ? { say: 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.' } : this.makeReadbackTurn('Not sent yet. Just say send. ') };
       case 'cancel':
         if (givesUp(this.lastHeard(text))) return { turn: this.throwAway() };
         return { turn: { say: "I've kept your draft. What isn't right about it?" } };

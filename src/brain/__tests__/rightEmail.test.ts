@@ -102,7 +102,7 @@ describe('answers the person they mean', () => {
   });
 
   it('"the other one" is not somebody whose email has the word other in it', async () => {
-    const { a, say } = setup({}, MAIL, { people: [{ name: 'Alex Shah', email: 'priya@x.com' }, { name: 'Alex Chen', email: 'c@z.com' }] } as never);
+    const { a, say } = setup({}, MAIL, { people: { alex: [{ name: 'Alex Shah', email: 'priya@x.com', score: 5 }, { name: 'Alex Chen', email: 'c@example.com', score: 5 }] } } as never);
     await say('email Alex', 'the other one');
     expect(a.composer.draftName).not.toContain('priya@x.com');
   });
@@ -219,5 +219,65 @@ describe('sending', () => {
   it('says it cannot send later', async () => {
     const { say } = setup({ 'write to sam friday is fine and send it first thing tomorrow': { command: { kind: 'reply', to: 'Sam', body: 'friday is fine' } } });
     expect(await say("what's new", 'write to sam friday is fine and send it first thing tomorrow')).toMatch(/^I can't send it later.*Friday is fine/i);
+  });
+});
+
+describe('ordinary ways of saying things', () => {
+  const review = (kind: 'send') => ({ canReview: () => true, reviewDraft: async () => ({ kind }) });
+
+  it('"get it sent" reads it once more, and then one "send" is enough', async () => {
+    const { say, d } = setup({}, MAIL, { ai: review('send') } as never);
+    await say("what's new", 'reply to Sam saying ok');
+    const near = await say('get it sent');
+    expect(near).toMatch(/^Not sent yet\. Just say send\. Your reply to Sam Ortiz\./);
+    expect(d.mail.sent).toEqual([]);
+    expect(await say('send')).toBe('Sent your reply to Sam Ortiz.');
+  });
+
+  it.each(['aye', 'och aye', 'uh huh'])('"%s" is a yes to the trash question', async (yes) => {
+    const { say, d } = setup();
+    await say("what's new", 'open the one from Sam', 'delete it', yes);
+    expect(d.mail.actions).toContain('trash:t-s');
+  });
+
+  it('a subject said first is the subject, and the message is asked for', async () => {
+    const { say } = setup({}, MAIL, { people: { beth: [{ name: 'Beth Harrow', email: 'beth@example.com', score: 9 }] } } as never);
+    await say('email Beth');
+    expect(await say('subject is um swapping shifts')).toBe('Subject: Swapping shifts. And the message?');
+    const back = await say('could you do my late on the eighth');
+    expect(back).toContain('Subject: Swapping shifts.');
+    expect(back).toContain('late on the eighth');
+  });
+
+  it('a corrected date in a draft is not the eleventh email', async () => {
+    const { a, say } = setup();
+    await say("what's new", 'reply to Sam saying ok');
+    await say("say i'll do your early on the tenth no sorry the eleventh");
+    expect(a.composer.active).toBe(true);
+  });
+
+  it('"the other Sarah" is the one they were not just talking about', async () => {
+    const two: FakeEmail[] = [
+      { id: 'w', from: 'Sarah Whitcombe <w@example.com>', subject: 'Parents evening', body: 'I have a slot at 6.30.', minutesAgo: 5 },
+      { id: 'l', from: 'Sarah Lindo <l@example.com>', subject: 'Blinds', body: 'Is Friday morning good?', minutesAgo: 9 },
+    ];
+    const { say } = setup({ 'now the other sarah what was she wanting': { command: { kind: 'ask', aspect: 'need', of: { name: 'the other Sarah' } } } }, two);
+    await say("what's new", 'read Sarah Whitcombe');
+    expect(await say('now the other sarah what was she wanting')).toMatch(/Sarah Lindo|Friday/);
+  });
+
+  it('after looking something up mid-reply, "tell him" asks who rather than guess', async () => {
+    const box: FakeEmail[] = [
+      { id: 'd', from: 'Devon Ashby <dev@example.com>', subject: 'Gig', body: 'What time do you get in?', minutesAgo: 5 },
+      { id: 'r', from: 'Northline Rail <bookings@example.com>', subject: 'Booking', body: 'Arrive Castle Quay 18:47.', minutesAgo: 9 },
+    ];
+    const { a, say } = setup({
+      'what time does my train get in': { command: { kind: 'find', sender: 'my train', also: ['arrive', 'castle'] } },
+      "tell him i'm in at quarter to seven": { command: { kind: 'reply', body: "i'm in at quarter to seven" } },
+    }, box);
+    await say("what's new", "reply to Devon saying i'm in", 'what time does my train get in');
+    expect(await say("tell him i'm in at quarter to seven")).toMatch(/Devon Ashby or Northline Rail\?/);
+    await say('Devon');
+    expect(a.composer.draftName).toBe('Devon Ashby');
   });
 });

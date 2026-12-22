@@ -1,4 +1,4 @@
-// WALK-004: "there's also no intro how to use it or anything". A new person
+// WALK-004: there was no usable introduction. A new person
 // learns by doing one real thing, and hears how to cut in when it first matters.
 import { Assistant } from '../assistant';
 import { INBOX, makeDeps, type FakeEmail } from './fakes';

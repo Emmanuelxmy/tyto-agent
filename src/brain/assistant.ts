@@ -13,6 +13,7 @@ import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VO
 import { asSpoken, Composer, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
 import { differentSenders, isFrom, oneLetterOut, pick, pickByText, pickExactly, plainName } from './references';
+import { isAutomated } from '../gmail/contacts';
 import { bare, eitherOr, isComplaint, isWrong, JUST_ACKNOWLEDGING, lookFor, meantInstead, mentions, pastComplaint, TOO_LONG, understand, WANTS_LESS_TALK } from './speech';
 import { memorySpellings, type SpellingMemory } from './spelling';
 import type { InputMeta, Turn } from './types';
@@ -385,6 +386,9 @@ export class Assistant {
   // The question a plain "yes" would do something lasting to answer.
   private vital: { expect: Expectation; say: string } = { expect: null, say: '' };
   private parkedAt = -1;
+  private setAsideFor: MailSummary | null = null;
+  private guessed = '';
+  private lastOpen: MailSummary | null = null;
   private fragment = '';               // an unfinished sentence waiting for the rest
   private lastAct: 'tell' | 'open' = 'tell';
   private conversations = 0;
@@ -712,6 +716,8 @@ export class Assistant {
     this.gistOf = null;
     this.rivals = [];
     this.people = [];
+    this.setAsideFor = null;
+    this.lastOpen = null;
     this.expect = null;
     this.choice = null;
     this.wanted = null;
@@ -1258,6 +1264,9 @@ export class Assistant {
   // half taken off. If they changed their mind, only the second half counts.
   private match(text: string): Command | null {
     const { said, restarted } = understand(text);
+    // The "uh" in "uh huh" isn't a filler.
+    const whole = matchCommand(text);
+    if (whole?.kind === 'yes') return whole;
     const tidied = () => matchCommand(said) ?? matchCommand(bare(said));
     // "um so did uh did my mom write": the ums and the stutter aren't part of a name.
     if (restarted || said !== normalize(text)) return tidied() ?? (restarted ? null : matchCommand(text));
@@ -1538,6 +1547,7 @@ export class Assistant {
   // Set the draft aside for what they asked about instead.
   private setAside(turn: () => Promise<Turn>): Promise<Turn> {
     const name = this.composer.draftName;
+    this.setAsideFor = this.composer.isReply ? this.replyingTo : null;
     this.composer.park();
     this.parkedAt = this.turnCount;
     return turn().then((t) => after(name ? `I'll keep your draft to ${name}.` : "I'll keep that email for later.", t));
@@ -1673,7 +1683,9 @@ export class Assistant {
     }
 
     if (stage !== 'review' || this.composer.owns(said)) return null;
-    const cmd = this.match(text);
+    // "…on the tenth, no sorry, the eleventh" is a date in the draft, not the
+    // eleventh email.
+    const cmd = understand(text).restarted ? matchCommand(text) : this.match(text);
     if (!cmd) return null;
     if (cmd.kind === 'resume_draft') return this.composer.resumePrompt();
     const elsewhere = ['check_inbox', 'list_inbox', 'next', 'open', 'open_latest', 'find', 'other', 'read_all'].includes(cmd.kind)
@@ -2232,6 +2244,7 @@ export class Assistant {
       this.leave();
     }
     this.open = message;
+    this.lastOpen = message;
     this.openIndex = index;
     const speakable = toSpeakable(message.body);
     const count = message.attachments?.length ?? 0;
@@ -2393,7 +2406,10 @@ export class Assistant {
     this.leave();
     this.mentioned = [];
     if (!/ from /.test(lost.say)) return lost; // a topic, not a person
-    const people = await this.whoWrote();
+    const everyone = await this.whoWrote();
+    // "That girl" isn't a streaming service.
+    const real = everyone.filter((m) => !m.from || !isAutomated(m.from));
+    const people = real.length ? real : everyone;
     if (!people.length) return lost;
     const act = wanted ?? this.lostAct ?? ((m: MailSummary) => this.tell(m));
     this.choice = { options: people, act, asked: 0 };
@@ -2426,6 +2442,13 @@ export class Assistant {
   private async bySender(asked: string, act: Choice['act'], newest = false, strict = false): Promise<Turn | null> {
     const name = plainName(asked);
     this.lostAct = act;
+    // "The other Sarah."
+    const another = name.match(/^(?:the )?other (.+)$/);
+    if (another) {
+      const rest = this.known().filter((m) => isFrom(m, another[1]) && (!this.lastOpen || differentSenders(m, this.lastOpen, '')));
+      if (rest.length && rest.every((m) => !differentSenders(m, rest[0], ''))) return act(rest[0]);
+      return this.bySender(another[1], act, newest, strict);
+    }
     const among = (found: MailSummary[]): Promise<Turn> | Turn => {
       const people = found.filter((m, i) => found.findIndex((o) => !differentSenders(o, m, name)) === i);
       this.rivals = people;
@@ -2924,6 +2947,7 @@ export class Assistant {
     this.rivals = people;
     if (people.length > 1) return this.askWhich(people, act);
     // A guess is said to be one, so they can tell at once if it's wrong.
+    if (!direct.length) this.guessed = people[0].id;
     return direct.length ? act(people[0]) : after('This might be it.', await act(people[0]));
   }
 
@@ -2987,6 +3011,16 @@ export class Assistant {
       // "The professor": nobody is called that, and nobody can spell it.
       this.leave();
       this.mentioned = [];
+    }
+    // They stopped mid-reply to look something up, and "tell him" could be
+    // either person. The one answer that can't be guessed is who gets it.
+    const from = this.setAsideFor;
+    if (!to && said && this.open && from && this.composer.parkedName && this.turnCount - this.parkedAt <= 2
+      && this.guessed === this.open.id && from.id !== this.open.id && /\b(?:him|her|them)\b/.test(this.heardNow)) {
+      const words = this.heardNow;
+      return this.askWhich([from, this.open], async (m) => (m.id === from.id
+        ? this.run({ kind: 'resume_draft', to: spokenName(from.from), change: words }, null)
+        : start(m)));
     }
     if (!this.open && !this.mentioned.length) {
       // What to say is kept while they answer, and after it if they don't.
