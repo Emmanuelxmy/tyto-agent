@@ -60,11 +60,14 @@ describe('what the AI is told an email is like', () => {
   it('is only ever made of fixed words', () => {
     const allowed = /^(?:(?:It|mentions|no|one|two|three|several|times?|days?|amounts?|places?|phone|numbers?|links?|asks|when|how|many|or|much|where|who|offers|a|choice|an|open|question|yes-or-no|them|to|do|something|changes|cancels|plan|has|date|that|matters|looks|automated)[ ,.]*)+$/;
     for (const body of ['Can you come at 4pm or 5pm on Friday? It is £30.', 'Please pay €900 to Zorblax by 3 May. Call 020 7946 0000.', 'Hello.', 'See https://plim.example/x. The party has been cancelled.', 'What did Vexmoor say about the divorce?']) {
-      expect(hintsFor(mail(body), NOW)).toMatch(allowed);
+      expect(hintsFor(mail(body), NOW, true)).toMatch(allowed);
     }
   });
   it('gives no hint at all about illness or a death', () => {
-    expect(hintsFor(mail('Dad passed away on Friday. Can you call me at 4pm?'), NOW)).toBe('');
+    expect(hintsFor(mail('Dad passed away on Friday. Can you call me at 4pm?'), NOW, true)).toBe('');
+  });
+  it('is nothing at all unless it is switched on', () => {
+    expect(hintsFor(mail('Can you come at 4pm? It is £30.'), NOW)).toBe('');
   });
 });
 

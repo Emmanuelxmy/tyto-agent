@@ -21,7 +21,8 @@ never leaves the phone. So:
 - **The phone understands email.** `src/gmail/digest.ts` picks out sentences that
   ask, request, change a plan or give a date. It only quotes; it never rewrites.
 - **Claude understands the person.** It gets their words and a generic note
-  ("an email is open"), as before.
+  ("an email is open"), as before. To use a detail from an email it writes a
+  blank, "[email time]", and the phone fills it in (`src/brain/details.ts`).
 
 Instructions hidden in an email therefore never reach the AI. The price is that
 Tyto quotes the key line instead of paraphrasing it. Paraphrasing would mean

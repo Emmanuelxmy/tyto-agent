@@ -60,6 +60,12 @@ without a paid security assessment (CASA), so keep it true:
 - Gmail is called directly from the phone. Email content, senders, addresses
   and subjects are never sent to the server or the AI — only what the user
   said or dictated, plus a generic note like "an email is open".
+- To use a detail from an email in a draft, the AI writes a blank such as
+  "[email time]" and the phone fills it in, then blanks it out again before the
+  draft goes back for a change (`src/brain/details.ts`).
+- `EXPO_PUBLIC_EMAIL_HINTS=on` would also tell the AI roughly what an email is
+  like ("it mentions one time"). It is off, because that is worked out from
+  Gmail data and would weaken this promise.
 - The server authenticates with a Google **ID token** (`openid` scope), which
   identifies the user but can't open their mailbox. It never sees the Gmail
   access token.

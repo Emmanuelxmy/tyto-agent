@@ -67,8 +67,8 @@ async function talk() {
   for (const line of TALK) (await a.handle(line)).onSpoken?.('done');
 }
 
-// The only words a hint about an email can be made of (brain/details.ts).
-const FIXED_WORDS = /^(?:(?:It|mentions|no|one|two|three|several|times?|days?|amounts?|places?|phone|numbers?|links?|asks|when|how|many|or|much|where|who|offers|a|choice|an|open|question|yes-or-no|them|to|do|something|changes|cancels|plan|has|date|that|matters|looks|automated|Nothing|is|known|about|it)[ ,.]*)+$/;
+// With hints switched off, as they ship, nothing about the email is said.
+const FIXED_WORDS = /^Nothing is known about it\.$/;
 
 const ALLOWED: Record<string, string[]> = {
   interpret: ['task', 'v', 'text', 'asked', 'situation', 'recent', 'log'],

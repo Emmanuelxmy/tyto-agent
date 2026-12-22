@@ -1,3 +1,4 @@
+import { EMAIL_HINTS } from '../config';
 import type { MailMessage } from '../gmail/api';
 import { GRAVE, digest, sentencesOf } from '../gmail/digest';
 import { mentions } from './speech';
@@ -6,7 +7,8 @@ import { mentions } from './speech';
 // time's fine", "tell Bob what she said about the boiler") without the AI ever
 // seeing the email. The AI writes a blank, "[email time]"; the phone fills it
 // in from the email, here, and blanks it out again before the draft goes back
-// to the AI for a change. All the AI is ever told is which kinds of detail the
+// to the AI for a change. If hints are switched
+// on (EMAIL_HINTS, off by default) the AI is also told which kinds of detail the
 // email has and how many (`hintsFor`): never a word, a name or a figure.
 
 export type DetailKind = 'time' | 'day' | 'amount' | 'place' | 'number' | 'link' | 'words';
@@ -121,7 +123,8 @@ function shapeOf(question: string): string {
 // many, and the shape of what it asks. Built only from the fixed words here, so
 // nothing written in an email can find its way in. News of illness or a death
 // gives no hint at all: that it is there is private in itself.
-export function hintsFor(m: MailMessage, now: number): string {
+export function hintsFor(m: MailMessage, now: number, on = EMAIL_HINTS): string {
+  if (!on) return '';
   const found = detailsIn(m, now);
   const parts = (Object.keys(NAMES) as (keyof typeof NAMES)[]).flatMap((k) => {
     const n = found.filter((d) => d.kind === k).length;
