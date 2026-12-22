@@ -131,6 +131,11 @@ from `npx eas-cli env:list --environment production`).
 | `app.json`, native packages, icons | `npx eas-cli build -p ios --profile production --auto-submit` | ~25 min → TestFlight |
 | `server/` | `cd server && vercel deploy --prod`, then `vercel alias set <deployment-url> tyto-landing.vercel.app` | ~1 min |
 
+To try something on one iPhone first, build with `--profile preview --auto-submit-with-profile preview`.
+It goes to TestFlight on its own `preview` channel. Don't add that build to the
+testers' group: it only gets updates published with `--branch preview`, never the
+`production` ones.
+
 `tyto-landing.vercel.app` is a pinned alias, not the project's automatic
 production domain, so it has to be moved to each new deployment by hand (the
 app and the privacy-policy links use it).

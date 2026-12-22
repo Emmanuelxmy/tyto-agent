@@ -10,6 +10,11 @@
       "channel": "development",
       "environment": "development"
     },
+    "preview": {
+      "autoIncrement": true,
+      "channel": "preview",
+      "environment": "production"
+    },
     "production": {
       "autoIncrement": true,
       "channel": "production",
@@ -17,6 +22,12 @@
     }
   },
   "submit": {
+    "preview": {
+      "ios": {
+        "ascAppId": "6769623123",
+        "appleTeamId": "7Z558GDPQY"
+      }
+    },
     "production": {
       "ios": {
         "ascAppId": "6769623123",
