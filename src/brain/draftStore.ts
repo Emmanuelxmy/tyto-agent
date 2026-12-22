@@ -35,6 +35,7 @@ function parseOne(saved: any): SavedDraft | null {
     const r = d.reply;
     if (r && ![r.threadId, r.messageId, r.references, r.originalSubject].every(isStr)) return null;
     const { step, original, held, duplicateRisk, replyNote, attempt } = saved;
+    const filled = Array.isArray(saved.filled) ? saved.filled.filter((f: any) => isStr(f?.blank) && isStr(f?.value) && f.value).map((f: any) => ({ blank: f.blank, value: f.value })) : [];
     return {
       step: step === 'message' || step === 'body' ? step : 'confirm',
       draft: { to: d.to, toName: d.toName, subject: d.subject, body: d.body, reply: r ? { ...r } : null },
@@ -45,6 +46,7 @@ function parseOne(saved: any): SavedDraft | null {
       attempt: isStr(attempt?.clientMessageId) && isStr(attempt?.sendAttemptId)
         ? { clientMessageId: attempt.clientMessageId, sendAttemptId: attempt.sendAttemptId }
         : null,
+      ...(filled.length ? { filled } : {}),
     };
   } catch {
     return null;

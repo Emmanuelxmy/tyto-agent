@@ -162,12 +162,12 @@ describe('after deciding they have finished', () => {
     const t = open();
     t.say('next');
     t.listener.finish('button');
-    await advance(STOP_GRACE_TAP_MS - 100);
+    await advance(1000);
     t.say('next one');
-    await advance(STOP_GRACE_TAP_MS - 100);
+    await advance(STOP_FALLBACK_MS - 1100);
     expect(t.result.value).toBeUndefined();
     t.say('next one please now');
-    await advance(STOP_FALLBACK_MS - 2 * (STOP_GRACE_TAP_MS - 100));
+    await advance(100);
     expect(t.result.value).toMatchObject({ kind: 'heard', text: 'next one please now' });
   });
 

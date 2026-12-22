@@ -7,6 +7,7 @@ import { stripAngleBrackets } from '../gmail/mime';
 import { shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
+import { detailsIn, hintsFor } from './details';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
 import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VOICES_ARE } from '../voice/voices';
@@ -176,6 +177,10 @@ const ABOUT_CHOICES = new Set<Command['kind']>(['other', 'open_current', 'reread
 const SEND_LATER = /\band send (?:it|that|this)(?: off| out)? (?:first thing|later|tomorrow|tonight|next week|in the |on (?:mon|tues|wednes|thurs|fri|satur|sun)day|at \w+|when )/;
 const THE_OTHER = /^(?:the )?other(?: one| guy| person| man| woman| email)?$/;
 // Someone described rather than named.
+// "That girl", "my manager": a person, so not a surgery or a streaming service.
+const PEOPLE_WORDS = /\bfrom (?:the|my|that|this|his|her|their) (?:\w+ )?(?:girl|boy|guy|man|woman|lady|lad|lassie|bloke|kid|friend|boss|manager|doctor|teacher|neighbou?r|colleague|landlord|landlady|brother|sister|son|daughter|cousin|uncle|aunt|auntie)\b/i;
+const ORGANISATION = /\b(?:team|support|surgery|clinic|hospital|school|college|university|council|club|bank|insurance|services?|office|group|ltd|inc|llc|co|company|shop|store|centre|center|society|church|library|agency|department|payroll|hr|billing|plus|online|water|energy|gas|electric)\b/i;
+const soundsHuman = (name: string) => /^\S+ \S+(?: \S+)?$/.test(name.trim()) && !ORGANISATION.test(name);
 const BY_DESCRIPTION = /^(?:the|my|that|his|her|their) /;
 const PLAIN_YES = 'I need a plain yes or no for that.';
 const NEEDS_FRESH_YES = new Set<Expectation>(['delete_data', 'sign_out', 'archive', 'trash']);
@@ -868,6 +873,9 @@ export class Assistant {
       parts.push(`${where} is open${this.parts.length > 1 ? ` (part ${this.partIndex + 1} of ${this.parts.length})` : ''}.`);
     }
     if (!this.open && this.mentioned.length) parts.push(`Tyto has just mentioned ${this.mentioned.length === 1 ? 'one email' : `${this.mentioned.length} emails`} but not read ${this.mentioned.length === 1 ? 'it' : 'them'}.`);
+    // Its kinds of detail and the shape of what it asks, never what it says.
+    const hints = this.open ? hintsFor(this.open, this.now) : '';
+    if (hints) parts.push(`About the open email: ${hints}`);
     if (this.open && this.gistOf === this.open.id) parts.push('Only its main point has been given so far.');
     if (this.composer.parkedName) parts.push('A draft email is set aside.');
     const draft = this.composer.describe();
@@ -1498,7 +1506,29 @@ export class Assistant {
     const near = all.map((s) => ({ s, hits: hints.filter((w) => mentions(s, w)).length + (/\b(?:how (?:much|many|long|late)|price|cost|fee|total)\b/.test(this.heardNow) && /\d/.test(s) ? 1 : 0) }));
     const best = Math.max(0, ...near.map((x) => x.hits));
     if (best && (also.length || open)) return { say: quote(near.filter((x) => x.hits === best).map((x) => x.s)) };
+    // "What time?", "how much?": the one sentence that has such a thing in it.
+    const kind = /\bwhat time\b/.test(this.heardNow) ? 'time' : /\b(?:how much|price|cost)\b/.test(this.heardNow) ? 'amount' : /\bwhere\b/.test(this.heardNow) ? 'place' : /\b(?:phone |his |her |their )number\b/.test(this.heardNow) ? 'number' : null;
+    const having = kind ? [...new Set(detailsIn(message, this.now).filter((d) => d.kind === kind).map((d) => d.sentence))] : [];
+    if (having.length && having.length <= 2) return { say: quote(having) };
     return { say: `I don't see ${open ? 'that' : text} in ${spokenName(message.from)}'s email.` };
+  }
+
+  // Asked about something the email being discussed doesn't mention, while one
+  // other they've heard does: that is the one they mean, and it is named.
+  // Only when exactly one fits. A likely answer from the wrong email is worse
+  // than none.
+  private async lookInTheRightOne(text: string, also?: string[]): Promise<Turn> {
+    const words = text.toLowerCase().split(' ').filter((w) => w.length > 3 && !/^(?:what|when|where|time|much|many|that|this|they|said|have|does)$/.test(w));
+    if (!words.length) return this.withFocus(async (n) => this.lookUp(n, text, also));
+    const says = (m: MailMessage) => sentencesOf(m.body).filter((s) => words.every((w) => mentions(s, w)));
+    const heard = [this.open, ...this.known().map((m) => this.cache.get(m.id))].filter((m): m is MailMessage => !!m);
+    const having = heard.filter((m, i) => heard.findIndex((o) => o.id === m.id) === i && says(m).length);
+    const [only] = having;
+    if (having.length !== 1 || only.id === this.open?.id || (this.composer.active && this.replyingTo?.id !== only.id)) {
+      return this.withFocus(async (n) => this.lookUp(n, text, also));
+    }
+    this.enter(only, this.list.findIndex((r) => r.id === only.id));
+    return { say: `${spokenName(only.from)} wrote: “${clip(says(only).slice(0, 2).join(' ')).text}”` };
   }
 
   private inBrief(n: Noted): Turn {
@@ -1853,7 +1883,7 @@ export class Assistant {
       case 'ask': return this.withFocus(async (n) => ({ say: this.answerAbout(n, cmd.aspect) }));
       case 'other': return this.other();
       case 'which': return this.withFocus((n) => this.between(n, cmd.a, cmd.b));
-      case 'look': return this.withFocus(async (n) => this.lookUp(n, cmd.text, cmd.also));
+      case 'look': return this.lookInTheRightOne(cmd.text, cmd.also);
       case 'shorter': return this.withFocus(async (n) => this.inBrief(n));
       case 'wrong': return cmd.instead ? (await this.correct(cmd.instead)) ?? this.wrong() : this.wrong();
       case 'one_at_a_time':
@@ -1904,7 +1934,7 @@ export class Assistant {
       case 'reply': return this.reply(cmd.to, cmd.body, cmd.also);
       case 'compose':
         if (cmd.to && (THE_OTHER.test(normalize(cmd.to)) || BY_DESCRIPTION.test(normalize(cmd.to)))) return this.reply(cmd.to, cmd.body);
-        return this.composer.start({ to: cmd.to, message: cmd.body });
+        return this.composer.start({ to: cmd.to, message: cmd.body, about: this.open });
       case 'archive': return this.archiveOrTrash('archive');
       // "Delete it" in answer to "Move it to the trash?" is their yes.
       case 'trash': return this.archiveOrTrash('trash', expected === 'trash' && fromAi === undefined);
@@ -2410,7 +2440,8 @@ export class Assistant {
     const everyone = await this.whoWrote();
     // "That girl" isn't a streaming service.
     const real = everyone.filter((m) => !m.from || !isAutomated(m.from));
-    const people = real.length ? real : everyone;
+    const human = PEOPLE_WORDS.test(lost.say) ? real.filter((m) => m.from && soundsHuman(m.from.name)) : [];
+    const people = human.length ? human : real.length ? real : everyone;
     if (!people.length) return lost;
     const act = wanted ?? this.lostAct ?? ((m: MailSummary) => this.tell(m));
     this.choice = { options: people, act, asked: 0 };
@@ -3010,7 +3041,7 @@ export class Assistant {
     if (to) {
       const found = await this.bySender(to, start) ?? (also.length ? await this.findDescribed(undefined, plainName(to), also, start) : null);
       if (found) return found;
-      if (!BY_DESCRIPTION.test(normalize(to)) || (await this.deps.contacts.find(plainName(to)).catch(() => [])).length) return this.composer.start({ to, message: body });
+      if (!BY_DESCRIPTION.test(normalize(to)) || (await this.deps.contacts.find(plainName(to)).catch(() => [])).length) return this.composer.start({ to, message: body, about: this.open });
       // "The professor": nobody is called that, and nobody can spell it.
       this.leave();
       this.mentioned = [];

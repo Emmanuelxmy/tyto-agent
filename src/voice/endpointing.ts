@@ -11,11 +11,14 @@
 
 import type { ListenMode } from './listener';
 
-export type EndpointProfile = 'complete_command' | 'standard_command' | 'dictation_starter' | 'hesitation' | 'dictation' | 'dictation_hesitation';
+export type EndpointProfile = 'complete_command' | 'standard_command' | 'likely_finished' | 'dictation_starter' | 'hesitation' | 'dictation' | 'dictation_hesitation';
 
 // Base silence windows (ms after last transcript update or active speech energy).
 export const COMPLETE_COMMAND_PAUSE_MS = 1200;
 export const STANDARD_COMMAND_PAUSE_MS = 1800;
+// Sounds finished, but could still go on ("send it to her … sister"). A wait is
+// cheaper than a sentence cut in half.
+export const LIKELY_FINISHED_PAUSE_MS = 3000;
 export const DICTATION_STARTER_PAUSE_MS = 4200;
 export const HESITATION_COMMAND_PAUSE_MS = 5200;
 export const DICTATION_PAUSE_MS = 5200;
@@ -34,6 +37,20 @@ const STRONG_HESITATION_END = /(?:,|;|:|\.\.\.|…|\b(?:um+|uh+|er+|hmm+|well|li
 
 // Very short filler-only fragments ("I'm going to", "Wait,", "Actually,").
 const INCOMPLETE_FRAGMENT = /^(?:i'?m|i am|we'?re|i want|i'd like|let me|can you|could you|reply|tell|email|change|actually|wait|um+|uh+|so|well|no,?\s*wait)$/i;
+
+// Finished sentences that happen to end in one of those words: "archive that",
+// "who's it from", "send it to her", "leave it then". Treating them as cut
+// short made Tyto wait over five seconds after people had plainly finished.
+// "Tell him that", "change it to" and "what did Sam say about" stay unfinished.
+const FINISHED = new RegExp([
+  /\b(?:read|open|archive|delete|bin|trash|undo|repeat|skip|keep|leave|stop|do|cancel|forget|close|play|check|reread|file|remove|save|send|mark)(?: (?:me|him|her|them|us))? (?:that|this|it)(?: then)?$/,
+  /\b(?:to|for|from|with|phone|ring|call|pay|email) (?:her|him|them)$/,
+  /\b(?:who|what|where|which)\b.*(?:'s|\bis|\bwas|\bare|\bwere) (?:\S+ ){0,2}(?:it|that|this|they|he|she|one)(?: \S+)? (?:about|from|for|to|at|in|on|with)$/,
+  /\b(?:carry|go|come|coming|get|move) (?:on|in)$/,
+  /\b(?:do|did|don't|would) (?:you|they|he|she) think$/,
+  /\S \S.* and (?:when|who)$/,
+  /\S \S.*(?<!\b(?:and|but|or|so|if|when|until|by|since)) then$/,
+].map((r) => r.source).join('|'), 'i');
 
 function cleanForEndpoint(text: string): string {
   return text
@@ -59,7 +76,8 @@ export function adaptivePauseThreshold(mode: ListenMode, rawText: string): Adapt
 
   const normalized = cleanForEndpoint(trimmed);
   const hasTrailingPunctuation = /(?:[,;:]|\.\.\.|…)$/.test(trimmed);
-  const hasHesitation = hasTrailingPunctuation || STRONG_HESITATION_END.test(normalized) || INCOMPLETE_FRAGMENT.test(normalized);
+  const mightEnd = mode !== 'dictation' && FINISHED.test(normalized);
+  const hasHesitation = hasTrailingPunctuation || (!mightEnd && STRONG_HESITATION_END.test(normalized)) || INCOMPLETE_FRAGMENT.test(normalized);
 
   if (mode === 'dictation') {
     return hasHesitation
@@ -72,6 +90,10 @@ export function adaptivePauseThreshold(mode: ListenMode, rawText: string): Adapt
   //    4-5 second thinking pauses never cut the user off.
   if (hasHesitation && !COMPLETE_SHORT_COMMAND.test(normalized)) {
     return { pauseMs: HESITATION_COMMAND_PAUSE_MS, profile: 'hesitation' };
+  }
+
+  if (mightEnd && !COMPLETE_SHORT_COMMAND.test(normalized) && !DICTATION_STARTER.test(normalized)) {
+    return { pauseMs: LIKELY_FINISHED_PAUSE_MS, profile: 'likely_finished' };
   }
 
   // 2. Clearly complete short commands finish briskly (~1.2s).

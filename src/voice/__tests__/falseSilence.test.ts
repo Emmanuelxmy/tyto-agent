@@ -107,13 +107,9 @@ it('gives the tone once, for the microphone that stayed on', async () => {
   emit('end'); // the old task's late callback took it down
   emit('start');
   await advance(300);
-  expect(turn.ready).toBe(1);
-});
-
-it('gives the tone at once when nothing was cancelled just before', () => {
-  const { emit, listen } = rig();
-  const turn = listen();
-  emit('start');
+  emit('volumechange', { value: 0.4 });
+  await advance(100);
+  emit('volumechange', { value: 0.4 });
   expect(turn.ready).toBe(1);
 });
 

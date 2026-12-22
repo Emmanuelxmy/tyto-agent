@@ -104,6 +104,7 @@ export const ENERGY_MAX_HOLD_MS = 4000;
 const ENERGY_HOLD_BY_PROFILE: Record<EndpointProfile, number> = {
   complete_command: 1000,
   standard_command: 1500,
+  likely_finished: 2000,
   dictation_starter: 2500,
   hesitation: ENERGY_MAX_HOLD_MS,
   dictation: ENERGY_MAX_HOLD_MS,
@@ -128,6 +129,20 @@ const MAX_DICTATION_RESTARTS = 8;
 // this soon after a cancel has to stay on this long before the tone is given.
 const AFTER_CANCEL_MS = 2000;
 const PROVE_LIVE_MS = 200;
+// iOS says recognition has "started" before the microphone has delivered any
+// sound, and it can restart the audio engine just after. Words said then are
+// lost, so the tone waits until sound is really arriving: two level readings in
+// a row (a tenth of a second each), or four if they are pure silence. If iOS
+// never reports levels, the tone is given anyway after the last of these.
+const FLOW_NEEDED = 4;
+const FLOW_GAP_MS = 350;
+const FLOW_FALLBACK_MS = 1000;
+const NO_SIGNAL = -1.95;
+// A voice was heard and has stopped, but the recognizer has given no words: it
+// often holds a short answer back until it is asked to finish. Ask, rather than
+// leave them waiting for the whole no-speech time (up to 20 seconds).
+const UNWORDED_PAUSE_MS = 3500;
+const MAX_UNWORDED_ASKS = 2;
 // A turn that iOS ends early with nothing said is reopened quietly.
 const MAX_QUIET_REOPENS = 4;
 const AFTER_TONE_MS = 400;
@@ -137,8 +152,9 @@ export const STOP_FALLBACK_MS = 1800;
 // Shorter waits when the words already look complete: after they have been
 // still long enough to end the turn, or after a tap (which can land before the
 // last partial). New words restart the wait, never past STOP_FALLBACK_MS.
-export const STOP_GRACE_MS = 600;
-export const STOP_GRACE_TAP_MS = 900;
+// The final is the more accurate version, so it gets a fair chance to arrive.
+export const STOP_GRACE_MS = 1200;
+export const STOP_GRACE_TAP_MS = 1400;
 // Words that act on mail get the recognizer's final answer if it can give one.
 const ACTS_ON_MAIL = /\b(?:send|delete|trash|discard)\b/i;
 
@@ -168,7 +184,7 @@ function wordsOf(text: string): string {
 }
 
 type SettledBy = 'end' | 'grace' | 'other';
-type Trigger = 'quiet' | 'sound_cap' | 'no_speech' | 'max_length' | 'asked';
+type Trigger = 'quiet' | 'sound_cap' | 'unworded' | 'no_speech' | 'max_length' | 'asked';
 const MAX_ALTERNATIVES = 5;
 // A microphone that opened this long after Tyto's voice stopped cannot have
 // recorded it: loudspeaker output and room echo are gone well within it. Such
@@ -221,6 +237,10 @@ interface Session {
   bargeInMs?: number;
   onReady?: () => void;
   proving?: ReturnType<typeof setTimeout>;
+  flow?: number;     // level readings since the microphone last started
+  flowAt?: number;
+  taskAt?: number;   // when iOS last said it started
+  unwordedAsks?: number;
   reopens: number;
   askedAt: number; // when iOS was last asked to open the microphone
   watchdog: ReturnType<typeof setInterval>;
@@ -578,15 +598,27 @@ export class Listener {
     }
     s.restarting = false;
     if (s.proving) clearTimeout(s.proving);
-    if (s.onReady && now - this.cancelledAt < AFTER_CANCEL_MS) {
-      s.proving = setTimeout(() => this.reportReady(s), PROVE_LIVE_MS);
-    } else {
-      this.reportReady(s);
-    }
+    s.flow = 0;
+    s.taskAt = now;
+    if (s.onReady) s.proving = setTimeout(() => this.reportReady(s), FLOW_FALLBACK_MS);
+  }
+
+  // Sound is arriving. Enough of it in a row and the person can be told to speak.
+  private noteFlow(s: Session, level: number, now: number) {
+    if (!s.onReady) return;
+    if (s.flowAt !== undefined && now - s.flowAt > FLOW_GAP_MS) s.flow = 0;
+    s.flowAt = now;
+    s.flow = (s.flow ?? 0) + (level > NO_SIGNAL ? 2 : 1);
+    if (s.flow < FLOW_NEEDED) return;
+    if (now - this.cancelledAt < AFTER_CANCEL_MS && now - (s.taskAt ?? now) < PROVE_LIVE_MS) return;
+    this.reportReady(s);
   }
 
   private reportReady(s: Session) {
     if (this.session !== s || !s.nativeStarted) return;
+    if (s.proving) clearTimeout(s.proving);
+    // Their time to speak starts with the tone, not with iOS's word for it.
+    if (s.onReady) s.readyAt = Date.now();
     const ready = s.onReady;
     s.onReady = undefined;
     try { ready?.(); } catch {}
@@ -636,6 +668,7 @@ export class Listener {
     }
     const s = this.session;
     if (s?.nativeStarted) {
+      this.noteFlow(s, db, now);
       micLevelStore.set(Math.max(0, Math.min(1, (db - 1) / 6)));
       s.peakLevel = Math.max(s.peakLevel ?? db, db);
       if (s.noise.isSpeech(db, now)) {
@@ -846,6 +879,7 @@ export class Listener {
       return this.settle({ kind: 'error', reason: s.nativeStarted ? 'audio_route' : 'other' });
     }
     if (code === 'no-speech' || code === 'speech-timeout' || code === 'aborted') {
+      if (s.trigger === 'unworded') return this.settleWithText(s);
       if (this.reopen(s)) return;
       return this.settle({ kind: 'silence' });
     }
@@ -941,6 +975,14 @@ export class Listener {
     }
     // Counted from when the mic opened: setting it up is not their silence.
     const waited = now - (s.readyAt ?? s.startedAt);
+    if (!said && s.nativeStarted && (s.loudReadings ?? 0) >= VOICE_READINGS && (s.unwordedAsks ?? 0) < MAX_UNWORDED_ASKS
+      && now - s.lastSpeechEnergyAt > UNWORDED_PAUSE_MS && waited <= NO_SPEECH_MS[s.mode]) {
+      s.unwordedAsks = (s.unwordedAsks ?? 0) + 1;
+      s.loudReadings = 0;
+      s.endpointReason = 'silence';
+      s.trigger = 'unworded';
+      return this.stopNative(s, 'finishing');
+    }
     if (!said && waited > NO_SPEECH_MS[s.mode] + (recentlySpoke ? ENERGY_MAX_HOLD_MS : 0)) {
       s.endpointReason = 'silence';
       s.trigger = 'no_speech';
@@ -1021,6 +1063,15 @@ export class Listener {
 
   private settleWithText(s: Session, settledBy: SettledBy = 'other') {
     if (this.session !== s) return;
+    // It was only a noise after all. Their turn isn't over: listen again, unspoken.
+    if (s.trigger === 'unworded' && s.intent === 'finishing' && s.endpointReason === 'silence' && !this.text(s).trim()) {
+      if (s.fallback) clearTimeout(s.fallback);
+      s.fallback = undefined;
+      s.stoppedAt = undefined;
+      s.trigger = undefined;
+      s.intent = 'listening';
+      if (this.reopen(s)) return;
+    }
     const resolved = this.resolveFinalHypothesis(s);
     const said = resolved.text.trim();
     const now = Date.now();

@@ -67,11 +67,14 @@ async function talk() {
   for (const line of TALK) (await a.handle(line)).onSpoken?.('done');
 }
 
+// The only words a hint about an email can be made of (brain/details.ts).
+const FIXED_WORDS = /^(?:(?:It|mentions|no|one|two|three|several|times?|days?|amounts?|places?|phone|numbers?|links?|asks|when|how|many|or|much|where|who|offers|a|choice|an|open|question|yes-or-no|them|to|do|something|changes|cancels|plan|has|date|that|matters|looks|automated|Nothing|is|known|about|it)[ ,.]*)+$/;
+
 const ALLOWED: Record<string, string[]> = {
   interpret: ['task', 'v', 'text', 'asked', 'situation', 'recent', 'log'],
-  draft: ['task', 'v', 'dictation', 'isReply', 'greet', 'style'],
-  review: ['task', 'v', 'log', 'situation', 'text', 'subject', 'body', 'isReply', 'said', 'greet', 'style'],
-  revise: ['task', 'v', 'subject', 'body', 'instruction', 'isReply', 'said', 'greet', 'style'],
+  draft: ['task', 'v', 'dictation', 'isReply', 'greet', 'style', 'hints'],
+  review: ['task', 'v', 'log', 'situation', 'text', 'subject', 'body', 'isReply', 'said', 'greet', 'style', 'hints'],
+  revise: ['task', 'v', 'subject', 'body', 'instruction', 'isReply', 'said', 'greet', 'style', 'hints'],
   confirm: ['task', 'text', 'subject', 'body'],
 };
 
@@ -85,6 +88,7 @@ it.each([
   for (const body of sent) {
     expect(Object.keys(body).filter((k) => !ALLOWED[body.task as string].includes(k))).toEqual([]);
     expect(JSON.stringify(body)).not.toMatch(SENTINELS);
+    if (body.hints) expect(body.hints).toMatch(FIXED_WORDS);
   }
   // The account of what has happened did travel, so the check above covered it.
   expect(sent.some((b) => Array.isArray(b.log) && b.log.length > 2)).toBe(true);

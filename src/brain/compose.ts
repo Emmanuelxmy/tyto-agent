@@ -6,6 +6,7 @@ import { createSendIdentifiers, replySubject } from '../gmail/mime';
 import { callThem, describePeople, fullSpokenAddress, narrow, searchableHint, splitPerson, wrongPerson } from '../gmail/people';
 import { spokenName, toSpeakable } from '../gmail/text';
 import type { SpeakOutcome } from '../voice/speaker';
+import { blankOut, choose, fill, hasBlank, hintsFor, kindName, soft, type Filled, type Unfilled } from './details';
 import { matchCommand, normalize } from './commands';
 import { lostNegation, takenOutNot, unsaidNote } from './drift';
 import { asName, closestWord, type Doubt, lettersFrom, memorySpellings, replaceWord, settleDoubt, spelledCorrection, type SpellingMemory, spellOut } from './spelling';
@@ -47,6 +48,8 @@ export interface SavedDraft {
   replyNote: string;
   duplicateRisk: boolean;
   attempt: SendIdentifiers | null;
+  // What the phone put in from an email, so it is blanked out for the AI again.
+  filled?: Filled[];
   // Drafts set aside behind this one, oldest first.
   others?: SavedDraft[];
 }
@@ -222,6 +225,9 @@ interface Work {
   originalDictation: string;
   held: string;
   replyNote: string;
+  source: MailMessage | null; // the email its details come from
+  filled: Filled[];
+  wanting: Unfilled | null;
   // Goes wherever the draft goes: setting it aside must not lose the warning.
   duplicateRisk: boolean;
   lastSendAttempt: SendIdentifiers | null;
@@ -293,6 +299,12 @@ export class Composer {
   private greetAs = '';
   private givenSubject = '';
   private questionHeard = false;
+  // The email they may use details from, what the phone put in from it, a detail
+  // it is asking them about, and what to say about where the last ones came from.
+  private source: MailMessage | null = null;
+  private filled: Filled[] = [];
+  private wanting: Unfilled | null = null;
+  private tookFrom = '';
   private versions: Version[] = [];
   private undone: Version[] = [];
   // Set when the edit just made lost a "not", for that wording's readback.
@@ -400,7 +412,7 @@ export class Composer {
   owns(said: string): boolean {
     if (this.spellAsk) return true;
     // Answers to "what should I change?" and "what should I put?".
-    if (this.unfinished || (this.step === 'change' && CHANGE_PART.test(said))) return true;
+    if (this.unfinished || this.wanting || (this.step === 'change' && CHANGE_PART.test(said))) return true;
     if (NEW_EMAIL.test(said)) return false;
     if (isExplicitSend(said) || isLooseSend(said)) return true;
     return [SEND, RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, NOT_NOW, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
@@ -448,11 +460,11 @@ export class Composer {
   private snapshot(): Work {
     const {
       step, draft, candidates, found, pendingMessage, askedFor, greetAs, asked, nudged, versions, undone, said, unfinished,
-      originalDictation, held, replyNote, duplicateRisk, lastSendAttempt,
+      originalDictation, held, replyNote, duplicateRisk, lastSendAttempt, source, filled, wanting,
     } = this;
     return {
       step, draft, candidates, found, pendingMessage, askedFor, greetAs, asked, nudged, versions, undone, said, unfinished,
-      originalDictation, held, replyNote, duplicateRisk, lastSendAttempt,
+      originalDictation, held, replyNote, duplicateRisk, lastSendAttempt, source, filled, wanting,
     };
   }
 
@@ -596,6 +608,7 @@ export class Composer {
       replyNote: w.replyNote,
       duplicateRisk: w.duplicateRisk,
       attempt: w.lastSendAttempt,
+      ...(w.filled.length ? { filled: w.filled } : {}),
     };
   }
 
@@ -619,6 +632,9 @@ export class Composer {
     this.greetAs = first && saved.draft.body.includes(first) ? first : '';
     this.held = saved.held;
     this.replyNote = saved.replyNote;
+    this.source = null;
+    this.wanting = null;
+    this.filled = saved.filled ?? [];
   }
 
   cancel(): void {
@@ -635,6 +651,10 @@ export class Composer {
     this.greetAs = '';
     this.givenSubject = '';
     this.questionHeard = false;
+    this.source = null;
+    this.filled = [];
+    this.wanting = null;
+    this.tookFrom = '';
     this.asked = null;
     this.nudged = false;
     this.nudge = '';
@@ -680,12 +700,13 @@ export class Composer {
     this.invalidateReview();
   }
 
-  async start(opts: { to?: string; message?: string; replyTo?: MailMessage; spoken?: string }): Promise<Turn> {
+  async start(opts: { to?: string; message?: string; replyTo?: MailMessage; spoken?: string; about?: MailMessage | null }): Promise<Turn> {
     this.cancel();
     this.thrown = null;
     this.signal = undefined;
     this.greetAs = firstWord(opts.spoken ?? opts.to ?? '');
     const message = opts.message?.trim() ?? '';
+    this.source = opts.replyTo ?? opts.about ?? null;
     if (opts.replyTo) {
       this.draft = this.replyDraft(opts.replyTo);
       this.asked = questionsIn(opts.replyTo);
@@ -723,6 +744,7 @@ export class Composer {
     this.askedFor = '';
     this.greetAs = '';
     this.asked = questionsIn(m);
+    this.source = m;
     this.nudged = false;
     this.found = [];
     this.candidates = [];
@@ -823,9 +845,11 @@ export class Composer {
     const said = this.step === 'confirm' && !/\?\s*$/.test(text) && sendsTo(heard, this.draft.toName) ? 'send' : heard;
     // They'd rather not make the change after all. The draft stays.
     if (this.step === 'change' && /^(?:never ?mind|forget it|skip it|skip that|leave it|leave it out|i don't know|i don't have it|no|nope|nah|no thanks|no thank you|nothing|nothing really|don't)$/.test(said)) {
+      const wanted = this.wanting;
       this.unfinished = '';
+      this.wanting = null;
       this.step = 'confirm';
-      return { turn: this.makeReadbackTurn("Okay, I've left the draft as it was. ") };
+      return { turn: this.makeReadbackTurn(wanted ? 'Okay. ' : "Okay, I've left the draft as it was. ") };
     }
     if (CANCEL.has(said)) {
       return { turn: this.throwAway() };
@@ -1114,7 +1138,7 @@ export class Composer {
     if (clean.length > AI_LIMITS.dictation) {
       return { draft: fallback, notice: 'That was too long for AI polishing, so I kept all of your exact words. ' };
     }
-    const drafted = this.unmaskDraft(await this.ai.draftEmail({ dictation: this.mask(clean), isReply: !!this.draft.reply, ...(this.greetAs ? { greet: true } : {}), style: this.styleNotes() }));
+    const drafted = this.unmaskDraft(await this.ai.draftEmail({ dictation: this.mask(clean), isReply: !!this.draft.reply, ...(this.greetAs ? { greet: true } : {}), style: this.styleNotes(), ...this.hints() }));
     if (!drafted) return { draft: fallback, notice: '' };
     if (looksTruncated(clean, drafted.body)) {
       return { draft: fallback, notice: 'AI cut part of your message, so I kept all of your exact words instead. ' };
@@ -1139,13 +1163,15 @@ export class Composer {
     this.held = '';
     this.originalDictation = dictation.trim();
     this.said = [dictation];
-    this.draft.body = drafted.body;
-    this.draft.subject = this.draft.reply ? replySubject(this.draft.reply.originalSubject) : this.givenSubject || drafted.subject;
+    this.draft.body = this.putIn(drafted.body);
+    this.draft.subject = this.draft.reply ? replySubject(this.draft.reply.originalSubject) : this.givenSubject || this.putIn(drafted.subject);
     this.draftVersion += 1;
     this.step = 'confirm';
     this.spellAsked = false;
     if (lostNegation(dictation, drafted.body)) this.lostNot = this.draftVersion;
     this.considerNudge();
+    const ask = this.askFor(notice);
+    if (ask) return ask;
     return this.checkSpelling(this.pendingDoubt, this.pendingKnown) ?? this.makeReadbackTurn(notice);
   }
 
@@ -1221,10 +1247,12 @@ export class Composer {
     this.keepVersion();
     this.said = [text];
     this.originalDictation = text.trim();
-    this.draft.body = polished.body;
+    this.draft.body = this.putIn(polished.body);
     this.draftVersion += 1;
     this.step = 'confirm';
     this.spellAsked = false;
+    const ask = this.askFor(notice);
+    if (ask) return ask;
     return this.checkSpelling(this.pendingDoubt, this.pendingKnown) ?? this.makeReadbackTurn(notice || 'Okay. ');
   }
 
@@ -1232,9 +1260,9 @@ export class Composer {
   // are agreeing to when they say "send".
   readback(): string {
     const body = toSpeakable(this.draft.body);
-    const note = unsaidNote(`${this.draft.reply ? '' : this.draft.subject}\n${this.draft.body}`, this.said.join(' '));
+    const note = unsaidNote(`${this.draft.reply ? '' : this.draft.subject}\n${this.draft.body}`, [...this.said, ...this.filled.map((f) => f.value)].join(' '));
     const lost = this.lostNot === this.draftVersion ? `${takenOutNot} ` : '';
-    const check = `${lost}${this.said.length && note ? `${note} ` : ''}`;
+    const check = `${this.tookFrom ? `${this.tookFrom} ` : ''}${lost}${this.said.length && note ? `${note} ` : ''}`;
     const warning = this.duplicateRisk ? DUPLICATE_WARNING : '';
     // Asked once for each draft. After that the tone says "go ahead".
     const prompt = this.duplicateRisk ? DUPLICATE_CONFIRM_PROMPT : this.questionHeard ? '' : CONFIRM_PROMPT;
@@ -1288,6 +1316,7 @@ export class Composer {
     this.pendingReadback = { token, draftVersion: version, snapshot };
     this.lastReadbackOutcome = 'pending';
     const say = `${prefix}${this.readback()}`;
+    this.tookFrom = '';
     // Everything up to who it goes to (and where, if replies go elsewhere).
     const who = this.replyNote || this.draft.toName;
     const mustHear = countWords(say.slice(0, say.indexOf(who, prefix.length) + who.length));
@@ -1342,6 +1371,7 @@ export class Composer {
     if (review.draftVersion !== this.draftVersion) return false;
     if (review.snapshot !== draftSnapshot(this.draft)) return false;
     if (!this.draft.to.trim() || !this.draft.body.trim()) return false;
+    if (this.wanting || hasBlank(`${this.draft.subject} ${this.draft.body}`)) return false;
     if (!this.draft.reply && !this.draft.subject.trim()) return false;
     return true;
   }
@@ -1520,7 +1550,7 @@ export class Composer {
     if (reviewed) return reviewed;
     // A reply's subject is the original email's; don't send it.
     const startVersion = this.draftVersion;
-    const decision = await this.ai.decideOnDraft(this.mask(text), this.mask(this.draft.reply ? '' : this.draft.subject), this.mask(this.draft.body));
+    const decision = await this.ai.decideOnDraft(this.mask(text), this.forAi(this.draft.reply ? '' : this.draft.subject), this.forAi(this.draft.body));
     if (this.step !== 'confirm' || this.moved(startVersion, currentTurnSeq)) {
       return { turn: { say: "Something changed while I was working, so I didn't send it." } };
     }
@@ -1561,11 +1591,73 @@ export class Composer {
     return text.replace(new RegExp(`(?<![A-Za-z'])${name}(?![A-Za-z])`, flags), '[name]');
   }
 
-  private unmask(text: string): string {
+  private unmask(raw: string): string {
+    // A blank it already filled reads as itself; drafts are filled separately.
+    const text = this.filled.reduce((t, f) => t.split(f.blank).join(f.value), raw);
     if (!text.includes('[name]')) return text;
     if (this.greetAs) return text.replace(/\[name\]/g, this.greetAs);
     // No name to put back: drop a placeholder greeting rather than invent one.
     return text.replace(/\b(?:hi|hey|hello|dear) \[name\],?\s*/gi, '').replace(/\s*\[name\]/g, '').trim();
+  }
+
+  // The draft on its way to the AI: their name and anything from an email out.
+  private forAi(text: string): string {
+    return this.mask(blankOut(text, this.filled, this.said.join(' ')));
+  }
+
+  // Shape only, never content. Absent when there is no email to take from.
+  private hints(): { hints?: string } {
+    if (!this.source && !this.filled.length) return {};
+    return { hints: (this.source && hintsFor(this.source, this.nowFn())) || 'Nothing is known about it.' };
+  }
+
+  private filledIn<T extends Draft | null>(d: T): T {
+    return d && { ...d, subject: this.putIn(d.subject), body: this.putIn(d.body) };
+  }
+
+  // Fills the AI's blanks from the email, here on the phone.
+  private putIn(text: string): string {
+    if (!hasBlank(text)) return text;
+    // One it has filled before stays what it was.
+    let known = text;
+    for (const { blank, value } of this.filled) known = known.split(blank).join(value);
+    const { text: done, filled, open } = fill(known, this.source, this.nowFn());
+    if (filled.length) {
+      this.filled.push(...filled);
+      const values = filled.map((f) => (f.value.startsWith('“') ? 'the quote' : f.value));
+      this.tookFrom = `I took ${values.length > 1 ? `${values.slice(0, -1).join(', ')} and ${values[values.length - 1]}` : values[0]} from ${spokenName(this.source?.from ?? null)}'s email.`;
+    }
+    if (open) this.wanting = open;
+    return done;
+  }
+
+  // One detail the phone couldn't settle. The draft is kept with ordinary words
+  // in its place, so whatever they say next it is still a proper email.
+  private askFor(prefix = ''): Turn | null {
+    const w = this.wanting;
+    if (!w) return null;
+    this.step = 'change';
+    this.invalidateReview();
+    const whose = this.source ? `${spokenName(this.source.from)}'s email` : 'the email';
+    if (w.options.length > 1) return { say: `${prefix}Which ${kindName(w.kind)}: ${w.options.slice(0, -1).join(', ')} or ${w.options[w.options.length - 1]}?` };
+    return { say: `${prefix}I can't find the ${kindName(w.kind)} in ${whose}. What should I put?` };
+  }
+
+  // Their answer goes straight in. Nothing to wait for, and nothing to send.
+  private onWanted(text: string, said: string): Turn | null {
+    const w = this.wanting!;
+    const picked = choose(w.options, text);
+    if (!picked && (/\?\s*$/.test(text) || said.split(' ').length > 8 || CHANGE_PART.test(said))) return null;
+    const value = picked ?? text.trim().replace(/^(?:(?:um|uh|er|no|it's|it was|put|say|just|make it|neither)[ ,]+)+/i, '').replace(/[.\s]+$/, '');
+    if (!value || (!picked && w.options.length > 1 && /^(?:either|both|any|whichever)\b/.test(said))) return this.askFor();
+    this.wanting = null;
+    this.draft.body = this.draft.body.replace(soft(w.kind), value);
+    if (!this.draft.reply) this.draft.subject = this.draft.subject.replace(soft(w.kind), value);
+    if (picked) this.filled.push({ blank: w.blank, value });
+    else this.said.push(text);
+    this.draftVersion += 1;
+    this.step = 'confirm';
+    return this.makeReadbackTurn('Okay. ');
   }
 
   private unmaskDraft(d: Draft | null): Draft | null {
@@ -1602,8 +1694,8 @@ export class Composer {
     const startVersion = this.draftVersion;
     const isReply = !!this.draft.reply;
     const raw = await this.ai.reviewDraft(
-      this.mask(text), { subject: this.mask(isReply ? '' : this.draft.subject), body: this.mask(this.draft.body) }, isReply, this.said.map((w) => this.mask(w)), !!this.greetAs,
-      this.styleNotes(), this.context(),
+      this.mask(text), { subject: this.forAi(isReply ? '' : this.draft.subject), body: this.forAi(this.draft.body) }, isReply, this.said.map((w) => this.mask(w)), !!this.greetAs,
+      this.styleNotes(), { ...this.context(), ...this.hints() },
     );
     const result = !raw ? null
       : raw.kind === 'revise' ? { ...raw, draft: this.unmaskDraft(raw.draft)! }
@@ -1616,7 +1708,8 @@ export class Composer {
       // in older ways would only keep them waiting for the same thing.
       return { turn: this.keepReview(review, currentTurnSeq, { say: "I heard you, but I couldn't work on that just now. Your draft hasn't changed. Try again in a moment." }) };
     }
-    if (result.remember) this.style.add(this.unmask(result.remember));
+    // Kept for good and sent with later drafts, so never anything from an email.
+    if (result.remember && !hasBlank(result.remember)) this.style.add(this.unmask(result.remember));
     if (!this.active || this.step !== 'confirm' || this.moved(startVersion, currentTurnSeq)) {
       return { turn: { say: "Something changed while I was working, so I didn't send it." } };
     }
@@ -1682,7 +1775,8 @@ export class Composer {
   }
 
   // A changed draft from the AI, checked the same way as any other edit.
-  private applyRevision(next: Draft, instruction: string): Turn {
+  private applyRevision(raw: Draft, instruction: string): Turn {
+    const next = this.filledIn(raw);
     const isReply = !!this.draft.reply;
     if (looksTruncated(this.draft.body, next.body, instruction)) {
       this.invalidateReview();
@@ -1700,7 +1794,7 @@ export class Composer {
     this.draftVersion += 1;
     if (lost) this.lostNot = this.draftVersion;
     this.step = 'confirm';
-    return this.makeReadbackTurn('Okay. ');
+    return this.askFor() ?? this.makeReadbackTurn('Okay. ');
   }
 
   // It stays unsent, and the same question is never put twice running.
@@ -1736,6 +1830,11 @@ export class Composer {
   }
 
   private async onChange(text: string, said: string, currentTurnSeq: number): Promise<Turn> {
+    if (this.wanting && !READ_BACK.has(said) && !isExplicitSend(said) && !START_OVER.has(said)) {
+      const answered = this.onWanted(text, said);
+      if (answered) return answered;
+    }
+    this.wanting = null;
     if (READ_BACK.has(said)) {
       this.unfinished = '';
       this.step = 'confirm';
@@ -1831,10 +1930,10 @@ export class Composer {
     }
     // Only their own words again: the dictation and the changes asked for so far.
     const masked = await this.ai.reviseEmail(
-      { subject: this.mask(isReply ? '' : this.draft.subject), body: this.mask(this.draft.body) }, this.mask(instruction), isReply, this.said.map((w) => this.mask(w)), !!this.greetAs,
-      this.styleNotes(),
+      { subject: this.forAi(isReply ? '' : this.draft.subject), body: this.forAi(this.draft.body) }, this.mask(instruction), isReply, this.said.map((w) => this.mask(w)), !!this.greetAs,
+      this.styleNotes(), this.hints().hints,
     );
-    const revised = masked?.missing ? { ...masked, missing: this.unmask(masked.missing) } : this.unmaskDraft(masked);
+    const revised = masked?.missing ? { ...masked, missing: this.unmask(masked.missing) } : this.filledIn(this.unmaskDraft(masked));
     if (!this.active || this.moved(startVersion, expectedTurnSeq)) {
       return { say: 'That draft is no longer active.' };
     }
@@ -1864,6 +1963,6 @@ export class Composer {
     if (!this.draft.reply) this.draft.subject = revised.subject;
     this.draftVersion += 1;
     if (lost) this.lostNot = this.draftVersion;
-    return this.makeReadbackTurn('Okay. ');
+    return this.askFor() ?? this.makeReadbackTurn('Okay. ');
   }
 }
