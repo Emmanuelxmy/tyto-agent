@@ -120,6 +120,18 @@ export function detailsIn(m: MailMessage, now: number): Detail[] {
   return out;
 }
 
+// Clock times to the minute, however they're put: "5:40", "5.40", "five forty".
+const CLOCK_HOURS = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+const MINUTES: Record<string, number> = { 'oh five': 5, ten: 10, fifteen: 15, twenty: 20, 'twenty five': 25, thirty: 30, 'thirty five': 35, forty: 40, 'forty five': 45, fifty: 50, 'fifty five': 55 };
+const SPOKEN_CLOCK = new RegExp(`\\b(${CLOCK_HOURS.slice(1).join('|')}) (${Object.keys(MINUTES).sort((a, b) => b.length - a.length).join('|')})\\b`, 'g');
+export function clocksIn(text: string): string[] {
+  const t = text.toLowerCase().replace(/-/g, ' ');
+  return [
+    ...Array.from(t.matchAll(/(?<![£$€\d.:])\b(\d{1,2})[:.]([0-5]\d)\b(?![.:]?\d)/g), (m) => `${Number(m[1]) % 12}:${Number(m[2])}`),
+    ...Array.from(t.matchAll(SPOKEN_CLOCK), (m) => `${CLOCK_HOURS.indexOf(m[1]) % 12}:${MINUTES[m[2]]}`),
+  ];
+}
+
 const same = (a: string, b: string) => tidy(a) === tidy(b);
 const tidy = (v: string) => v.toLowerCase().replace(/[.,\s]+/g, '').replace(/^the/, '');
 

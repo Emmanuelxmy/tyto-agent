@@ -8,7 +8,7 @@ import { type Address, shortSubject, splitSentences, spokenName, spokenTime, toS
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, type FileAct, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
 import { namedRequest } from './namedRequest';
-import { dayNow, detailsIn, hintsFor, madeUpGap } from './details';
+import { clocksIn, dayNow, detailsIn, hintsFor, madeUpGap } from './details';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
 import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VOICES_ARE } from '../voice/voices';
@@ -1371,6 +1371,7 @@ export class Assistant {
       this.heldBody = '';
       return this.describedLoosely ? after('This might be it.', await act(described)) : act(described);
     }
+    if (heldBody && !this.choice && ai.command.kind === 'resume_draft' && !this.composer.parkedName) return (this.expect = 'whose', { say: `So far you've said: ${heldBody.replace(/[.?!]+$/, '')}. Who is it for?` });
     if (!SIDE_QUESTIONS.has(ai.command.kind)) {
       this.expect = null;
       this.choice = null;
@@ -1414,11 +1415,12 @@ export class Assistant {
 
   // "The work one about opening up", when asked which. One of those on offer, by
   // what it says; null unless exactly one fits.
+  private justSent = ''; // the last email sent, in words, until Tyto closes
   private describedLoosely = false; // chosen by words they didn't use themselves
   private async describedAmong(options: MailSummary[], cmd: Command): Promise<MailSummary | null> {
-    if (options.length < 2 || (cmd.kind !== 'find' && cmd.kind !== 'gist')) return null;
+    if (options.length < 2 || (cmd.kind !== 'find' && cmd.kind !== 'gist' && cmd.kind !== 'wrong')) return null;
     const full = await Promise.all(options.map(async (m) => ({ m, body: (await this.fetch(m).catch(() => null))?.body ?? '' })));
-    const { i, sure } = pickDescribed(full, cmd.sender ? plainName(cmd.sender) : '', (cmd.kind === 'find' && cmd.about) || '', cmd.also ?? []);
+    const { i, sure } = pickDescribed(full, cmd.kind !== 'wrong' && cmd.sender ? plainName(cmd.sender) : '', (cmd.kind === 'find' && cmd.about) || (cmd.kind === 'wrong' && cmd.instead) || '', (cmd.kind !== 'wrong' && cmd.also) || []);
     this.describedLoosely = i >= 0 && !sure;
     return i >= 0 ? options[i] : null;
   }
@@ -1598,6 +1600,12 @@ export class Assistant {
   // Only when exactly one fits. A likely answer from the wrong email is worse
   // than none.
   private async lookInTheRightOne(text: string, also?: string[]): Promise<Turn> {
+    // "What address did the parcel one come from?" is about who sent it.
+    if (/\b(?:what|which|whose) (?:e-?mail )?address\b.*\b(?:from|sen[dt])\b/.test(this.heardNow)) {
+      const which = this.heardNow.match(/\b(?:the|that) (.+?) (?:one|e-?mail|message)\b/)?.[1];
+      const said = which ? pick(this.known(), which) : -1;
+      return said >= 0 ? this.sayWho(await this.fetch(this.known()[said])) : this.withFocus(async (n) => this.sayWho(n.message));
+    }
     const words = text.toLowerCase().split(' ').filter((w) => w.length > 3 && !/^(?:what|when|where|time|much|many|that|this|they|said|have|does)$/.test(w));
     if (!words.length) return this.withFocus(async (n) => this.lookUp(n, text, also));
     const says = (m: MailMessage) => sentencesOf(m.body).filter((s) => words.every((w) => mentions(s, w)));
@@ -1609,6 +1617,10 @@ export class Assistant {
     }
     this.enter(only, this.list.findIndex((r) => r.id === only.id));
     return { say: `${spokenName(only.from)} wrote: “${clip(says(only).slice(0, 2).join(' ')).text}”` };
+  }
+
+  private sayWho(m: MailMessage): Turn {
+    return { say: this.answerAbout(note(m), 'who') };
   }
 
   private inBrief(n: Noted): Turn {
@@ -1839,6 +1851,12 @@ export class Assistant {
       if (wholeThing || theirsAgain || (stage === 'review' && about && !/\bit (?:say|says|read)\b/.test(said))) return this.aboutOriginal(wholeThing ? { kind: 'reread' } : cmd ?? { kind: 'gist' });
     }
 
+    // "Is Ben on it?"
+    const on = stage === 'review' && this.replyingTo && said.match(/^(?:(?:and|wait|so|um|oh) )*(?:is|was) (\S+) (?:on|in|copied(?: in| on)?|included(?: in| on)?) (?:it|this|that|the e-?mail)(?: (?:too|as well))?$/)?.[1];
+    if (on && !PRONOUN.test(on) && [...(this.replyingTo!.to ?? []), ...(this.replyingTo!.cc ?? [])].some((p) => normalize(`${p.name} ${p.email}`).split(/[ @.]/).includes(on))) {
+      const their = await this.included(this.replyingTo!);
+      return { say: `${their.say} ${this.composer.copiesTo ? '' : `Your reply goes only to ${this.composer.draftName}.`}`.trim() };
+    }
     if (stage !== 'review' || this.composer.owns(said)) return null;
     // "…on the tenth, no sorry, the eleventh" is a date in the draft, not the
     // eleventh email.
@@ -2120,6 +2138,8 @@ export class Assistant {
         const others = cmd.to && !BY_DESCRIPTION.test(normalize(cmd.to)) ? this.composer.noneTo(plainName(cmd.to)) : null;
         if (others) return { say: `I don't have a draft to ${cmd.to}. The one I've kept is to ${others.join(', and another to ')}.` };
         const back = this.composer.unpark(cmd.to) ?? this.composer.recover();
+        // "What did I just tell her?", with it gone.
+        if (!back && this.justSent && !cmd.change && /\b(?:what|which) (?:did|have) (?:i|we)\b/.test(this.heardNow)) return { say: `${this.justSent} It's been sent.` };
         if (!back) return { say: "You don't have a draft open." };
         if (!cmd.change || !this.composer.active) return back;
         const changed = await this.composer.handle(cmd.change);
@@ -2153,7 +2173,7 @@ export class Assistant {
       case 'forward': return { say: "I can't forward email yet. I can write to someone for you, if you tell me who and what to say." };
       case 'reply': return this.reply(cmd.to, cmd.body, cmd.also);
       case 'compose':
-        if (cmd.to && (THE_OTHER.test(normalize(cmd.to)) || BY_DESCRIPTION.test(normalize(cmd.to)))) return this.reply(cmd.to, cmd.body);
+        if (cmd.to && (THE_OTHER.test(normalize(cmd.to)) || BY_DESCRIPTION.test(normalize(cmd.to)))) return this.reply(cmd.to, cmd.body, cmd.also);
         return this.composer.start({ to: cmd.to, message: cmd.body, about: this.open });
       case 'archive': return this.archiveOrTrash('archive');
       // "Delete it" in answer to "Move it to the trash?" is their yes.
@@ -2845,9 +2865,12 @@ export class Assistant {
     const clock = /\bwhat time\b/.test(this.heardNow);
     const timed = new Set(clock ? detailsIn(message, this.now).filter((d) => d.kind === 'time').map((d) => d.sentence) : []);
     const asked = Array.from(new Set(`${this.heardNow} ${about}`.split(' '))).filter((w) => w.length > 3 && !WHEN_WORDS.has(w));
-    const says = (s: string, w: string) => mentions(s, w) || (w.length > 4 && new RegExp(`\\b${w.replace(/(?:ing|ed|es|s)$/, '').replace(/[^a-z0-9]/g, '.')}`, 'i').test(s));
+    const says = (s: string, w: string) => mentions(s, w) || (w.length > 4 && new RegExp(`\\b${w.replace(/(?<=\w{3})(?:ing|ed|es|s)$/, '').replace(/[^a-z0-9]/g, '.')}`, 'i').test(s));
     const pool = Array.from(new Set([...dated, ...timed])).map((s) => ({ s, hits: (timed.has(s) ? 10 : 0) + asked.filter((w) => says(s, w)).length }));
     const best = Math.max(0, ...pool.map((x) => x.hits));
+    // "When is the bonfire?" "It won't be held this year." Not somebody else's day.
+    const topical = best % 10 || clock ? [] : digest.sentences.filter((s) => asked.some((w) => w.length > 4 && says(s, w)));
+    if (topical.length === 1) return topical;
     const ranked = pool.sort((a, b) => b.hits - a.hits);
     return (best >= 10 ? ranked.filter((x) => x.hits === best) : ranked).slice(0, 2).map((x) => x.s);
   }
@@ -3369,6 +3392,18 @@ export class Assistant {
     const called = this.calledThat?.id === this.open?.id ? this.calledThat?.name ?? '' : '';
     const notThem = (/\b(?:guy|man|bloke|dude|lad|fella|boy)\b/.test(called) && /\bher\b/.test(this.heardNow) && !/\b(?:him|his|he)\b/.test(this.heardNow))
       || (/\b(?:woman|lady|girl|lass|lassie)\b/.test(called) && /\bhim\b/.test(this.heardNow) && !/\bher\b/.test(this.heardNow));
+    // The time they're agreeing to is in the email before this one, not here.
+    if (!to && said && this.open && !PRONOUN.test(this.heardNow)) {
+      const open = this.open;
+      const [clock] = clocksIn(said);
+      const has = (m: MailMessage | null | undefined) => !!m && clocksIn(m.body).includes(clock);
+      const others = clock && !has(this.cache.get(open.id)) ? this.known().filter((m) => m.id !== open.id && has(this.cache.get(m.id))) : [];
+      if (others.length === 1) {
+        this.wanted = start;
+        this.heldBody = body ?? '';
+        return this.askWhich([others[0], open], start);
+      }
+    }
     if (!to && said && this.open && notThem) {
       const open = this.open;
       const others = this.known().filter((m) => m.id !== open.id && m.from && soundsHuman(m.from) && (this.cache.has(m.id) || this.mentioned.includes(m.id)));
@@ -3384,7 +3419,7 @@ export class Assistant {
       this.heldBody = body ?? '';
       const people = this.held.length ? this.held : await this.whoWrote();
       // "There's email from Elle. That one?" "Tell her…" says yes.
-      if (this.held.length === 1 && said && (!/\b(?:him|her)\b/.test(this.heardNow) || !this.held[0].from || soundsHuman(this.held[0].from))) return start(this.held[0]);
+      if (this.held.length === 1 && said && (!/\b(?:tell|ask|let|give|answer|write|email|message|text|to|with) (?:him|her)\b/.test(this.heardNow) || !this.held[0].from || soundsHuman(this.held[0].from))) return start(this.held[0]);
       if (people.length < 2) return (this.expect = 'whose', { say: 'Reply to whose email?' });
       this.choice = { options: people, act: start, asked: 0 };
       this.rivals = people;
@@ -3604,6 +3639,7 @@ export class Assistant {
     }
     // Gmail has it. Nothing from here on may turn that into a failure.
     this.composer.markSent();
+    this.justSent = `You told ${draft.toName}: “${toSpeakable(draft.body)}”`;
     // Before the pending record goes: if Tyto dies between the two, the worst
     // case is an extra "check sent", never a sent draft offered again.
     await this.keepDraft();

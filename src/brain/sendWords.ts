@@ -16,6 +16,8 @@ const GOOD = "(?:good|fine|great|perfect|lovely|grand|better|right|okay|ok|brill
 // courtesy around a plain send. Only these are taken off, never "no", "wait",
 // "actually" or "don't", and what remains must be a whole send by itself, so
 // "send it tomorrow" or "send it to Alex instead" still never sends.
+// What people call whoever they're talking to. Not "butt": that's "but…".
+const FRIENDLY = ['tyto', 'mate', 'love', 'pal', 'dear', 'honey', 'pet', 'hen', 'hun', 'duck', 'darling', 'bud', 'buddy', 'chuck', 'cariad', 'bach', 'bruv', 'bro', 'fam', 'lad', 'lass', 'boss', 'chief', 'petal', 'flower', 'sweetheart', 'sweetie', 'doll', 'cobber', 'yaar'];
 const LEADS = [
   'yes', 'yeah', 'yep', 'yup', 'aye', 'si', 'oui', 'ok', 'okay', 'alright', 'all right', 'all good', 'sure', 'great', 'good', 'perfect', 'fine', 'cool', 'lovely', 'nice', 'grand',
   'wonderful', 'excellent', 'brilliant', 'right', 'correct', 'now', 'oh', 'well', 'beauty', 'beaut', 'beautiful', 'champion', 'ace', 'smashing', 'super', 'fab', 'fabulous', 'magic',
@@ -23,14 +25,14 @@ const LEADS = [
   `(?:that|it)(?:'?s| is) (?:all |just |very |really )?${GOOD}(?: now)?`, `(?:that |it |this )?(?:looks|sounds|reads) (?:all |very |really )?(?:good|great|fine|perfect|lovely|right|okay|ok|grand)`,
   "that'?ll do", "that'?s (?:(?:her|him|them|it|me|us|everything|all) done|everything|all|done|us|me)", "i(?:'?m| am) (?:happy|good|done)(?: with (?:it|that|this))?", 'i like (?:it|that)',
   'just', 'please do', 'please', 'do', 'finally', 'obviously', 'then', 'go ahead and', 'go ahead', 'go head and', 'go head', 'deadly', 'sound', 'go on and', 'go on', 'on ye go', 'on you go', 'you can go ahead and', 'you can', 'you may', 'so', 'thanks', 'thank you',
-  'tyto', 'mate', 'love', 'pal', 'dear', 'honey',
+  'off it goes', 'off you go', 'this one', 'that one', 'now you', ...FRIENDLY,
 ];
-const TAILS = ['please', 'now', 'then', 'already', 'thanks', 'thank you', 'cheers', 'for me', 'off', 'right now', 'right away', 'straight away', 'when you(?:\'re| are) ready', 'tyto', 'mate', 'love', 'pal', 'dear', 'honey', 'pet', 'hen', 'hun', 'duck', 'darling', 'go on', 'yes', 'yeah'];
+const TAILS = ['please', 'now', 'then', 'already', 'thanks', 'thank you', 'cheers', 'for me', 'off', 'right now', 'right away', 'straight away', 'when you(?:\'re| are) ready', 'go on', 'yes', 'yeah', 'once more', 'innit', 'awa', ...FRIENDLY];
 const anyOf = (words: string[]) => [...words].sort((a, b) => b.length - a.length).join('|');
 const LEAD = new RegExp(`^(?:(?:${anyOf(LEADS)}) )+`);
 const TAIL = new RegExp(`(?: (?:${anyOf(TAILS)}))+$`);
 // "Send love" and "send cheers" are things to write, not Tyto being thanked.
-const GREETING = /\bsend (?:love|cheers|mate|pal|dear|honey|pet|hen|hun|duck|darling)\b/;
+const GREETING = new RegExp(`\\bsend (?:cheers|${FRIENDLY.join('|')})\\b`);
 // Swearing at a send doesn't make it any less of one.
 const core = (said: string) => (GREETING.test(said) ? said : calmed(said).replace(LEAD, '').replace(TAIL, '').trim());
 
@@ -72,4 +74,13 @@ export function isLooseSend(said: string): boolean {
   if (LOOSE_SEND.test(rest)) return true;
   const inner = core(calmed(said).replace(LEAD, '').replace(NO_CHANGES, ''));
   return inner !== rest && (SEND.has(inner) || LOOSE_SEND.test(inner));
+}
+
+// "Send it sunshine": a send with a word on the end that Tyto doesn't know. It
+// never sends, but nor is it a condition ("send it tomorrow", "send it to
+// Alex"), so they're simply told the word to say.
+const CONDITION = /\b(?:not?|don't|dont|never|later|after|before|when|once|if|unless|until|till|but|and|or|instead|to|at|on|in|with|without|as|from|for|back|again|next|soon|first|last|today|tonight|tomorrow|morning|afternoon|evening|night|week|weekend|month|noon|midday|midnight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d+|hours?|minutes?|one|two|three|four|five|six|seven|eight|nine|ten|wait|stop|cancel)\b/;
+export function almostSend(said: string): boolean {
+  const m = core(said).match(/^send (?:it|that|this)(?: off| now)? (\S+(?: \S+)?)$/);
+  return !!m && !CONDITION.test(m[1]);
 }

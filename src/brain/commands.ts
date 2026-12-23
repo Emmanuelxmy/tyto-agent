@@ -61,7 +61,7 @@ export type Command =
   | { kind: 'forward' }                                // can't yet, said plainly
   | { kind: 'intro' }
   | { kind: 'reply'; to?: string; body?: string; also?: string[] }
-  | { kind: 'compose'; to?: string; body?: string }
+  | { kind: 'compose'; to?: string; body?: string; also?: string[] }
   | { kind: 'archive'; of?: Whose }
   | { kind: 'trash'; of?: Whose }
   | { kind: 'undo' }

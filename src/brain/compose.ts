@@ -9,7 +9,7 @@ import type { SpeakOutcome } from '../voice/speaker';
 import { agreedTo, approves, blankKind, blankOut, choose, couldBe, fill, hasBlank, hintsFor, kindName, madeUpGap, soft, type Filled, type Unfilled } from './details';
 import { matchCommand, normalize } from './commands';
 import { lostNegation, takenOutNot, unsaidNote } from './drift';
-import { isApproval, isExplicitSend, isLooseSend, sendsTo } from './sendWords';
+import { almostSend, isApproval, isExplicitSend, isLooseSend, sendsTo } from './sendWords';
 import { asName, closestWord, type Doubt, lettersFrom, memorySpellings, replaceWord, settleDoubt, spelledCorrection, type SpellingMemory, spellOut } from './spelling';
 import { applySwap, bare, countOf, isLiteral, mendDictation, swapIn, understand } from './speech';
 import type { InputMeta, Turn } from './types';
@@ -89,7 +89,7 @@ const CHANGE_PART = /^(?:the )?(?:subject(?: line)?|message|body|whole message|t
 const CANCEL = new Set(['cancel', 'cancel it', 'cancel that', 'cancel the email', 'discard', 'discard it', 'delete the draft', 'throw it away', 'scrap it', 'delete it', 'delete that']);
 // Not now. Stops the sending, keeps the writing.
 const NOT_NOW = new Set(['never mind', 'nevermind', 'forget it', 'forget about it', 'leave it', 'leave it for now', 'not now', 'maybe later', 'later']);
-const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read that back', 'read me the draft', 'read the draft', 'read back', 'repeat', 'repeat it', 'say it again', 'what does it say', 'again', 'what did you write', 'read it to me', 'read that', 'read me that', 'read me that back', 'read it back to me', 'read that back to me', 'what have i got so far', 'what have i got']);
+const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read that back', 'read me the draft', 'read the draft', 'read back', 'repeat', 'repeat it', 'say it again', 'what does it say', "what's that say", 'whats that say', 'what does that say', 'again', 'what did you write', 'read it to me', 'read that', 'read me that', 'read me that back', 'read it back to me', 'read that back to me', 'what have i got so far', 'what have i got']);
 // "Um read it again", "read it me once more". Hearing it again changes nothing.
 export const asksForReadback = (text: string): boolean => {
   const { said, restarted } = understand(text);
@@ -487,7 +487,7 @@ export class Composer {
     // Answers to "what should I change?" and "what should I put?".
     if (this.unfinished || this.wanting || (this.step === 'change' && CHANGE_PART.test(said))) return true;
     if (NEW_EMAIL.test(said)) return false;
-    if (isExplicitSend(said) || isLooseSend(said)) return true;
+    if (isExplicitSend(said) || isLooseSend(said) || (this.step === 'confirm' && this.figureIn(said))) return true;
     return [RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, NOT_NOW, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
       || UNDO_CHANGE.test(said) || REDO.test(said) || SAYS_NOW.test(said) || !!exactWords(said) || FIRST_VERSION.test(said) || BLOCKED_SEND_PHRASE.test(said);
   }
@@ -636,6 +636,16 @@ export class Composer {
 
   // Everyone on the original email, or with none, the sender alone. Read out
   // again with every name before it can be sent.
+  // A number they name that is in the draft: "the number eight".
+  private figureIn(said: string): string | null {
+    const figure = said.match(/^(?:(?:yes|yeah|no|it's|its|as in|i said|i meant) )*(?:the )?(?:number|figure) (\w+)$/)?.[1];
+    return figure && normalize(this.draft.body).split(' ').includes(figure) ? figure : null;
+  }
+
+  get copiesTo(): number {
+    return this.draft.cc?.length ?? 0;
+  }
+
   copyIn(cc: Address[]): Turn {
     this.draft = { ...this.draft, cc: cc.length ? cc : undefined };
     this.draftVersion += 1;
@@ -1174,6 +1184,12 @@ export class Composer {
       }
     }
     if (matchCommand(text)?.kind === 'resume_draft') return { say: 'You were starting an email. Who should it go to?' };
+    // Nor is "read it back to me", or putting right a word of the message.
+    if (READ_BACK.has(said) || asksForReadback(text)) {
+      const words = this.pendingMessage || this.held || this.draft.body;
+      return { say: `${words ? `So far you've said: ${words.replace(/[.?!]+$/, '')}. ` : ''}Who should it go to?` };
+    }
+    if (said.split(' ').length > 3 && /^(?:that's|thats|it's|its|no|not|i said|i meant) .*\bnot\b/.test(said)) return { say: "Let's find who it's for, then we'll fix the words. What's their name?" };
     if (approves(said)) return { say: "I still don't know who it's for. What's their name, or their address?" };
     // "Who does it say it's going to?" is asking, not somebody's name.
     if (said.split(' ').length > 2 && /^(?:(?:and|so|wait|um|but) )*(?:who|who's|what|what's|when|where|how|why|which|is|are|does|did|have|has)\b/.test(said)) {
@@ -1743,6 +1759,10 @@ export class Composer {
     if (NON_AUTHORIZING_AFFIRMATIVES.has(said) || isApproval(said)) {
       return { turn: this.sayTheWord() };
     }
+    if (almostSend(said)) return { turn: this.sayTheWord() };
+    // "It says eight, and I didn't hear you say that." "The number eight."
+    const figure = this.figureIn(said);
+    if (figure) return { turn: this.keepReview(review, currentTurnSeq, { say: `Yes, it says ${figure}.` }) };
     // "Hang on, don't, what time did I put?" has a question in it.
     if (BLOCKED_SEND_PHRASE.test(said) && (said.split(' ').length <= 6 || !this.ai.canReview?.())) {
       if (/\b(?:don't|dont|do not|never|not)\b/.test(said)) return { turn: { say: "Okay, I won't." } };

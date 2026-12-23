@@ -153,7 +153,7 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
       return { command: { kind: 'reply', ...(name ? { to: name, ...also } : {}), ...(text ? { body: text } : {}) } };
     case 'compose':
       if (pronoun) return { command: { kind: 'reply', ...(text ? { body: text } : {}) } };
-      return { command: { kind: 'compose', ...(name ? { to: name } : {}), ...(text ? { body: text } : {}) } };
+      return { command: { kind: 'compose', ...(name ? { to: name, ...also } : {}), ...(text ? { body: text } : {}) } };
     case 'answer':
       return say ? { command: { kind: 'unknown' }, say } : null;
     case 'unknown':

@@ -33,7 +33,8 @@ function question(s: string): string | null {
   m = s.match(/^(are|were|have) you (.+)\?$/i);
   if (m) return `if you ${m[1].toLowerCase()} ${shift(m[2])}`;
   m = s.match(/^(is|was) (it|that|this|[A-Z][a-z]+) (.+)\?$/i);
-  if (m) return `if ${/^(?:it|that|this)$/i.test(m[2]) ? m[2].toLowerCase() : m[2]} ${m[1].toLowerCase()} ${shift(m[3])}`;
+  // "Is the gate wide enough": where the gate ends can't be told, so it's quoted.
+  if (m && !/^(?:the|a|an|my|your|our|his|her|their|there|any|anyone|some|all|every|one|no)$/i.test(m[2])) return `if ${/^(?:it|that|this)$/i.test(m[2]) ? m[2].toLowerCase() : m[2]} ${m[1].toLowerCase()} ${shift(m[3])}`;
   m = s.match(/^(?:does|do) ([a-z0-9 ]{1,20}?) (suit|work for) you\??$/i);
   if (m) return `if ${m[1].toLowerCase()} ${m[2].toLowerCase()}s you`.replace('work fors', 'works for');
   return null;

@@ -67,7 +67,7 @@ export function soundsLikeSender(m: MailSummary, said: string): boolean {
 // about opening up". Their words first; then words such an email might use.
 export function pickDescribed(options: { m: MailSummary; body: string }[], sender: string, about: string, also: string[]): { i: number; sure: boolean } {
   const could = options.map(({ m }) => !sender || isFrom(m, sender) || soundsLikeSender(m, sender));
-  const root = (w: string) => w.replace(/(?:ing|ed|es|s)$/, '');
+  const root = (w: string) => w.replace(/(?:ing|er|ed|es|s)$/, '');
   const count = (list: string[], text: string) => {
     const theirs = words(text).map(root);
     return new Set(list.map(root).filter((w) => w.length > 2 && !/^(?:the|one|that|this|about|from|with|and)$/.test(w) && theirs.includes(w))).size;
