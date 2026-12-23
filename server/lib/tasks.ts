@@ -29,7 +29,7 @@ const WRITING_TASKS = new Set(['draft', 'review', 'revise']);
 // same for everyone, so all callers share them. Five minutes is cheapest while
 // Tyto is quiet; from about a dozen sittings a day, AI_CACHE_TTL=1h costs less,
 // because the first request of a sitting no longer pays to put them back.
-const CACHE = { type: 'ephemeral', ...(process.env.AI_CACHE_TTL === '1h' ? { ttl: '1h' } : {}) } as const;
+const CACHE = { type: 'ephemeral', ...(process.env.AI_CACHE_TTL === '1h' ? { ttl: '1h' as const } : {}) } as const;
 
 const client = new Anthropic({ timeout: 20_000, maxRetries: 1 });
 
