@@ -334,6 +334,7 @@ function describedIn(plain: string): { what: string; read: boolean } | null {
 const SEVERAL = /\b(?:all|every|everything|these|those|them|both|the rest)\b/;
 // A request that stops on a word that needs another after it. Only a request:
 // "anything I need to deal with" and "who is it for" are finished.
+const FINISHES = /^(?:the |a |on the |on |at )?(?:(?:first|second|third|(?:four|fif|six|seven|eigh|nin|ten|eleven|twelf|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twentie|thirtie)th|twenty|thirty|\d{1,2}(?:st|nd|rd|th)?)(?: (?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth))?)(?: of \w+| \w+uary| march| april| may| june| july| august| \w+ber)?$/;
 const DANGLING = /\s+(?:to|the|a|an|for|with|saying|that says|my|and|of)$/;
 const UNFINISHED_REQUEST = /^(?:reply|respond|answer|send|write|e-?mail|message|tell|let|find|read|open|look|search|forward|compose|draft|what about|how about|and|what did)\b/;
 
@@ -1109,6 +1110,8 @@ export class Assistant {
     if (oriented) return oriented;
     const mended = meta?.stale || meta?.forThem || meta?.mended ? null : await this.mended(text, said, meta);
     if (mended) return mended;
+    // "The eighteenth", finishing "I'll be back on the": not the eighteenth email.
+    if (this.composer.trailsOff && FINISHES.test(said)) return this.noteDraftTurn(this.composer.carryOn(text), false);
     if (this.composer.active) {
       // "Stop" and "wait" stop Tyto. They never cost anyone their email.
       if (matchCommand(text)?.kind === 'pause' || isRepeatedStop(text)) return this.pauseTurn();
@@ -1902,6 +1905,11 @@ export class Assistant {
     const open = /\b(?:how|what|where|which|who|when|why)\b/.test(this.heardNow);
     if (lines.length) return { say: open ? quote(lines) : `Yes. ${quote(lines)}` };
     const hints = [...words, ...also];
+    // "Which was the morning one?", when the email says "9am".
+    const part = this.heardNow.match(/\b(morning|afternoon|evening)\b/)?.[1];
+    const hours = part && (part === 'morning' ? /\b\d{1,2}(?:[:.]\d\d)?\s?a\.?m\b/i : part === 'afternoon' ? /\b(?:12|[1-5])(?:[:.]\d\d)?\s?p\.?m\b/i : /\b(?:[5-9]|1[01])(?:[:.]\d\d)?\s?p\.?m\b/i);
+    const then = hours ? all.filter((s) => hours.test(s)) : [];
+    if (then.length) return { say: quote(then) };
     const money = /\b(?:how much(?! (?:time|longer|notice))|price|cost|fee|total)\b/.test(this.heardNow);
     const sums = new Set(detailsIn(message, this.now).filter((d) => d.kind === 'amount').map((d) => d.sentence));
     const near = all.map((s) => ({ s, hits: hints.filter((w) => mentions(s, w)).length + ((money ? sums.has(s) : /\bhow (?:many|long|late)\b/.test(this.heardNow) && /\d/.test(s)) ? 1 : 0) }));
@@ -2276,6 +2284,7 @@ export class Assistant {
     if (ai.command.kind === 'sign_out') return this.confirmFirst('sign_out');
     if (ABOUT_TYTO.has(ai.command.kind)) return this.run(ai.command, null, text);
     if (ai.command.kind === 'back') return this.composer.resumePrompt();
+    if (ai.command.kind === 'repeat' && this.composer.stage === 'recipient' && this.lastSaid) return { say: this.lastSaid };
     if (ai.command.kind === 'resume_draft' || ai.command.kind === 'check_sent') return this.run(ai.command, null, text);
     // "What was the original time?", "what did she actually say?", "who else
     // was on it?": about the email being answered. Answered, draft kept.
@@ -2536,6 +2545,11 @@ export class Assistant {
         // sent instead.
         const others = cmd.to && !BY_DESCRIPTION.test(normalize(cmd.to)) ? this.composer.noneTo(plainName(cmd.to)) : null;
         if (others) return { say: `I don't have a draft to ${cmd.to}. The one I've kept is to ${others.join(', and another to ')}.` };
+        // "Have I left anything half done?" is a question. It brings nothing back.
+        const thrown = this.composer.thrownName;
+        if (thrown && !this.composer.parkedName && /^(?:(?:um|uh|so|and|ok|okay|wait|right|now) )*(?:have|did|do|is|are|was) (?:i|we|there|you|anything|any)\b/.test(this.heardNow)) {
+          return { say: `No. You threw away the one to ${thrown}. Undo if you want it back.` };
+        }
         const back = this.composer.unpark(cmd.to) ?? this.composer.recover();
         // "What did I just tell her?", with it gone.
         if (!back && this.justSent && !cmd.change && /\b(?:what|which) (?:did|have) (?:i|we)\b/.test(this.heardNow)) return { say: `${this.justSent} It's been sent.` };
@@ -3273,7 +3287,9 @@ export class Assistant {
     const dated = dateSentences(digest);
     const clock = /\bwhat time\b/.test(this.heardNow);
     const timed = new Set(clock ? detailsIn(message, this.now).filter((d) => d.kind === 'time').map((d) => d.sentence) : []);
-    const asked = Array.from(new Set(`${this.heardNow} ${about}`.split(' '))).filter((w) => w.length > 3 && !WHEN_WORDS.has(w));
+    // Whose email it is says nothing about which line of it answers.
+    const sender = new Set(normalize(message.from?.name ?? '').split(' '));
+    const asked = Array.from(new Set(`${this.heardNow} ${about}`.split(' '))).filter((w) => w.length > 3 && !WHEN_WORDS.has(w) && !sender.has(w));
     const says = (s: string, w: string) => mentions(s, w) || (w.length > 4 && new RegExp(`\\b${w.replace(/(?<=\w{3})(?:ing|ed|es|s)$/, '').replace(/[^a-z0-9]/g, '.')}`, 'i').test(s));
     const pool = Array.from(new Set([...dated, ...timed])).map((s) => ({ s, hits: (timed.has(s) ? 10 : 0) + asked.filter((w) => says(s, w)).length }));
     const best = Math.max(0, ...pool.map((x) => x.hits));
@@ -3757,6 +3773,14 @@ export class Assistant {
     // "Yes please, tell her, and I have the stand": the yes is part of the answer.
     const led = said && /^and\b/i.test(said) ? this.heardNow.match(/^(?:oh |um |uh )?(yes please|yes|yeah|yep|aye|no thanks|no thank you|no)\b/)?.[1] : null;
     if (led) said = `${led}, ${said}`;
+    // "No, not going to make it": said again, not said as well.
+    if (said && this.heldBody && /^(?:no|nah|nope|not)\b/.test(this.heardNow) && !/^and\b/i.test(said)) {
+      const before = normalize(this.heldBody).split(' ');
+      const again = normalize(said).split(' ');
+      if (before.filter((w) => again.includes(w)).length * 2 > before.length) this.heldBody = '';
+    }
+    // "Reply with four eight two": the "with" was said to Tyto.
+    if (said && /\b(?:reply|respond|answer|write back|get back)(?: to \w+)? with\b/.test(this.heardNow)) said = said.replace(/^with (?!(?:pleasure|regret|love|respect|thanks|regards|me|my|our|us|you|your)\b)/i, '');
     const body = (to && said ? said : [this.heldBody, said].filter(Boolean).join('. ')) || undefined;
     this.heldBody = '';
     const start = async (m: MailSummary, spoken = to) => {
@@ -3766,6 +3790,9 @@ export class Assistant {
       this.toldDraftKept = false;
       return this.composer.start({ replyTo: message, message: body, spoken });
     };
+    // "Write back to her then" is not to somebody called Her Then.
+    if (to) to = to.replace(/(?:[ ,]+(?:then|now|please|though|instead))+$/i, '');
+    if (to && /^(?:him|her|them|it|that|this|that one|this one)$/i.test(to.trim())) to = undefined;
     if (to && THE_OTHER.test(normalize(to))) {
       const before = this.open?.id;
       const turn = await this.other();
@@ -3835,6 +3862,13 @@ export class Assistant {
       if (this.held.length === 1 && said && (!/\b(?:tell|ask|let|give|answer|write|email|message|text|to|with) (?:him|her)\b/.test(this.heardNow) || !this.held[0].from || soundsHuman(this.held[0].from))) return start(this.held[0]);
       const person = this.onlyPerson(people, said);
       if (person) return start(person);
+      // "I want to answer", to "That one?": yes.
+      if (this.held.length === 1 && !said) return start(this.held[0]);
+      if (people.length === 1) {
+        this.choice = { options: people, act: start, asked: 0 };
+        this.rivals = people;
+        return { say: `Reply to ${spokenName(people[0].from)}?` };
+      }
       if (people.length < 2) return (this.expect = 'whose', { say: 'Reply to whose email?' });
       this.choice = { options: people, act: start, asked: 0 };
       this.rivals = people;
@@ -3963,13 +3997,18 @@ export class Assistant {
       }
       // "Did that go?" about the draft they were just working on.
       if (!to && (this.composer.active || this.parkedAt === this.turnCount)) return { say: "No, that one hasn't been sent." };
+      // Nothing has gone since that draft was put aside or thrown away.
+      const waiting = this.composer.hasDuplicateRisk || this.composer.parkedRisk ? null : this.composer.parkedName ?? this.composer.thrownName;
+      if (!to && waiting && !this.justSent && /\b(?:it|that|this|them|nothing|any(?:thing)?)\b/.test(this.heardNow) && !/\blast\b|\bwhat\b/.test(this.heardNow)) {
+        return { say: `No, it wasn't sent. ${this.composer.parkedName ? `Your draft to ${waiting} is kept.` : `The draft to ${waiting} was thrown away.`}` };
+      }
       const who = to && capital(plainName(to));
       const [ref] = await this.deps.mail.search(who ? `in:sent to:(${plainName(to!)})` : 'in:sent', 1);
       if (!ref) return this.mentionParked({ say: who ? `I can't find anything you've sent to ${who}.` : "I didn't find any recent emails in your Sent folder." });
       const last = await this.deps.mail.message(ref.id);
       const name = last.to[0] ? spokenName(last.to[0]) : who;
       const topic = about(last);
-      if (/\bwhat (?:did|have|had) i (?:just |actually |already )?(?:say|said|write|wrote|written|put|tell|told|send|sent)\b/.test(this.heardNow) && last.body.trim()) {
+      if (/\bwhat (?:did|have|had) i (?:just |actually |already )?(?:say|said|write|wrote|written|put|tell|told|send|sent)\b|\bwhat (?:did|does) (?:it|that) say\b|\bwhat i (?:sent|said|wrote|put)\b/.test(this.heardNow) && last.body.trim()) {
         return this.mentionParked({ say: `You wrote${name ? ` to ${name}` : ''}, ${spokenTime(last.date, this.now)}: “${clip(toSpeakable(last.body), 600).text}”` });
       }
       return this.mentionParked({ say: `The last email you sent${name ? ` to ${name}` : ''}${topic ? ` was about ${topic}, and` : ''} went ${spokenTime(last.date, this.now)}.` });
@@ -4107,6 +4146,11 @@ export class Assistant {
   // undone. One email at a time, never permanently: Tyto's Gmail permission
   // (gmail.modify) can move mail to the trash and back but cannot erase it.
   private async archiveOrTrash(kind: 'archive' | 'trash', confirmed = false): Promise<Turn> {
+    // They've just been told their draft is kept, so "bin it" is the draft.
+    if (kind === 'trash' && !confirmed && /\bdraft\b/i.test(this.lastSaid) && /^(?:(?:just|ok|okay|no|oh|right|please|then) )*(?:bin|trash|delete|scrap|ditch|lose|chuck|get rid of) (?:it|that)(?: (?:then|please|now))?$/.test(this.heardNow)) {
+      const gone = this.composer.throwParked();
+      if (gone) return gone;
+    }
     if (!this.open && this.mentioned.length) return this.withFocus(() => this.archiveOrTrash(kind, confirmed));
     if (!confirmed && this.sinceBreak === this.turnCount && this.open) return this.confirmFirst(kind);
     if (!this.open) return (this.expect = 'whose', { say: 'Which email?' });

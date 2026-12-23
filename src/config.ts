@@ -19,6 +19,6 @@ export const OAUTH_SCHEME = 'com.emmanuelxmy.tyto';
 // is settled and the privacy policy says so. Blanks are filled in either way.
 export const EMAIL_HINTS = process.env.EXPO_PUBLIC_EMAIL_HINTS === 'on';
 // Lets the AI name a question about where things stand, or a mishearing, that
-// the phone didn't recognise by itself. Needs a server that knows these words,
-// and hasn't been tried on the real model, so it's off.
-export const AWARE_PROMPTS = process.env.EXPO_PUBLIC_AWARE_PROMPTS === 'on';
+// the phone didn't recognise by itself. The server has known these words since
+// 23 December 2026; one that doesn't ignores them. 'off' goes back.
+export const AWARE_PROMPTS = process.env.EXPO_PUBLIC_AWARE_PROMPTS !== 'off';

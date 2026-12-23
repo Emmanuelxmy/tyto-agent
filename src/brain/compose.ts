@@ -145,7 +145,7 @@ const EDIT = /^(?:make (?:it|that|this|the)|say\b|add\b|also (?:say|mention|add|
 const ASKING = /^(?:(?:ok|okay|yes|yeah|no|actually|wait|um|uh|and|but|hmm|maybe|please|can you|could you|would you|can we|could we|i want to|i'd like to|i want you to|let's|just) )+/;
 // "Who am I replying to again?", "who's this going to", "who is it for".
 const WHO_TO = /^(?:(?:wait|sorry|um|hang on|remind me)\s+)*who(?:'s| is| am i| are we| was i)?\s*(?:this|it|that|the (?:email|reply|draft|message))?\s*(?:going|sending|writing|replying|addressed|being sent)?\s*(?:to|for)(?: again| exactly)?$/;
-const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|dump|get rid|never ?mind|(?:don't|do not) (?:want|send|bother)|changed my mind)\b/;
+const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|dump|ditch|kill (?:it|that|this)|get rid|never ?mind|(?:don't|do not) (?:want|send|bother)|changed my mind)\b/;
 
 // "Forget that last thing I said" is about the last change, not the email.
 const PART_OF_IT = /\b(?:last|that) (?:thing|bit|part|change|line|sentence|word|edit)\b|\bwhat (?:i|you) just\b/;
@@ -156,6 +156,8 @@ const namesFit = (name: string, asked: string) => {
   return normalize(asked).split(' ').every((w) => theirs.includes(w));
 };
 
+// Words no sentence ends on.
+const TRAILS_OFF = /\b(?:the|a|an|my|your|and|but|because|i'll|we'll|i've|we've)[\s,.…]*$/i;
 const CONFIRM_PROMPT = 'Send it, or change it?';
 // Spoken with every bit of help inside a draft, so the way out is never a secret.
 export const LEAVE_HINT = 'To stop, say "leave the draft". I\'ll keep it.';
@@ -1121,7 +1123,7 @@ export class Composer {
 
     switch (this.step) {
       case 'to':
-        return { turn: await this.onRecipientAnswer(text, currentTurnSeq) };
+        return this.onRecipientAnswer(text, currentTurnSeq);
       case 'pick':
 {
         const before = this.candidates;
@@ -1202,7 +1204,16 @@ export class Composer {
 
   // ─── Recipient ─────────────────────────────────────────────────────────────
 
-  private async onRecipientAnswer(text: string, expectedTurnSeq: number): Promise<Turn> {
+  private async onRecipientAnswer(text: string, expectedTurnSeq: number): Promise<ComposeOutcome> {
+    const said = normalize(text);
+    // "Leave it, don't send anything": out, not somebody called that.
+    if (said.split(' ').length > 3 && !this.pendingMessage && !this.held && (givesUp(said) || WALKING_AWAY.test(said))) return { turn: this.throwAway() };
+    const meant: { wants?: Interpreted } = {};
+    const turn = await this.whoFor(text, expectedTurnSeq, meant);
+    return meant.wants ? { turn, unclear: true, wants: meant.wants } : { turn };
+  }
+
+  private async whoFor(text: string, expectedTurnSeq: number, meant: { wants?: Interpreted }): Promise<Turn> {
     const startVersion = this.draftVersion;
     const said = normalize(text);
     // People often re-say the whole request ("send an email to Alex about
@@ -1220,6 +1231,12 @@ export class Composer {
       if (ai?.command.kind === 'compose' && ai.command.to) {
         if (ai.command.body) this.pendingMessage = ai.command.body;
         return this.findRecipient(ai.command.to, expectedTurnSeq);
+      }
+      // They've asked for something else. It is never looked up as a name.
+      if (ai && ai.command.kind !== 'compose' && (ai.command.kind !== 'unknown' || (ai.chat && ai.say))
+        && !READ_BACK.has(said) && !asksForReadback(text) && !approves(said) && !swapIn(said) && ai.command.kind !== 'resume_draft') {
+        meant.wants = ai;
+        return { say: "Who's the email for? Or say leave it." };
       }
     }
     if (matchCommand(text)?.kind === 'resume_draft') return { say: 'You were starting an email. Who should it go to?' };
@@ -1241,6 +1258,7 @@ export class Composer {
       return { say: "I don't know who it's for yet. What's their name?" };
     }
     const name = said.replace(/^(?:to|it'?s|it is|send it to|email|it goes to)\s+/, '');
+    if (name.split(' ').length > 6 && !spokenToEmail(name)) return { say: "Who's the email for? Just their name, or say leave it." };
     return this.findRecipient(name, expectedTurnSeq);
   }
 
@@ -1519,7 +1537,7 @@ export class Composer {
   // Always names the recipient and gives the whole message: this is what they
   // are agreeing to when they say "send".
   readback(): string {
-    const body = toSpeakable(this.draft.body);
+    const body = this.trailsOff ? `${toSpeakable(this.draft.body).replace(/[.,…\s]+$/, '')}…` : toSpeakable(this.draft.body);
     const unheard = unsaidNote(`${this.draft.reply ? '' : this.draft.subject}\n${this.draft.body}`, [...this.said, ...this.filled.map((f) => f.value)].join(' '));
     const nobody = this.draft.reply && /^(?:no-?_?reply|do-?_?not-?_?reply)\b/i.test(this.draft.to) ? "That address doesn't usually take replies." : '';
     this.warnings = [unheard, nobody].filter((n) => n && !this.warned.has(n));
@@ -1528,11 +1546,48 @@ export class Composer {
     const check = `${this.tookFrom ? `${this.tookFrom} ` : ''}${lost}${this.said.length && note ? `${note} ` : ''}`;
     const warning = this.duplicateRisk ? DUPLICATE_WARNING : '';
     // Asked once for each draft. After that the tone says "go ahead".
-    const prompt = this.duplicateRisk ? DUPLICATE_CONFIRM_PROMPT : this.questionHeard ? '' : CONFIRM_PROMPT;
+    const prompt = this.duplicateRisk ? DUPLICATE_CONFIRM_PROMPT : this.trailsOff ? 'What comes next?' : this.questionHeard ? '' : CONFIRM_PROMPT;
     // A reply keeps the original's subject, so there is nothing there to check.
     const nudge = this.nudge ? `${this.nudge} ` : '';
     if (this.draft.reply) return `${warning}Your reply to ${this.draft.toName}${copied(this.draft)}. ${this.replyNote}${body} ${check}${nudge}${prompt}`.trim();
     return `${warning}To ${this.draft.toName}. Subject: ${this.draft.subject}. ${body} ${check}${prompt}`.trim();
+  }
+
+  // "Thank you for the": they lost the thread, or the microphone did.
+  get trailsOff(): boolean {
+    return this.step === 'confirm' && TRAILS_OFF.test(this.draft.body.trim());
+  }
+
+  // "The eighteenth", after "I'm planning to be back on the".
+  carryOn(text: string): Turn {
+    this.keepVersion();
+    this.said.push(text);
+    const more = text.trim().replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase());
+    const before = this.draft.body.trim().replace(/[.,…\s]+$/, '');
+    const twice = /\b(the|a|an|my|your)$/i.test(before) && /^(?:the|a|an|my|your) /.test(more);
+    this.draft = { ...this.draft, body: `${twice ? before.replace(/\s+\S+$/, '') : before} ${more}${/[.?!]$/.test(more) ? '' : '.'}` };
+    this.draftVersion += 1;
+    this.invalidateReview();
+    return this.makeReadbackTurn('Okay. ');
+  }
+
+  get parkedRisk(): boolean {
+    return this.parked.some((w) => w.duplicateRisk);
+  }
+
+  // Dropped a draft on purpose, and can still have it back.
+  get thrownName(): string | null {
+    return this.thrown && !this.thrown.duplicateRisk && !this.step ? this.thrown.draft.toName || 'someone' : null;
+  }
+
+  // "Bin it", just after hearing that the draft was kept.
+  throwParked(): Turn | null {
+    const last = this.parked[this.parked.length - 1];
+    if (this.step || !last || last.duplicateRisk) return null;
+    this.parked.pop();
+    this.thrown = { ...last, step: 'confirm', unfinished: '' };
+    this.cameBack = false;
+    return { say: `Okay, your draft to ${last.draft.toName} is gone. Undo if you want it back.` };
   }
 
   private keepVersion(): void {

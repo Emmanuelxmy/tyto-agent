@@ -163,7 +163,12 @@ describe('orientation and repair through the AI', () => {
       return body.v > 5 ? new Response('{"ok":false}', { status: 400 })
         : new Response(JSON.stringify({ ok: true, result: { kind: 'next', number: null, name: null, text: null, say: null } }), { status: 200 });
     }) as any;
-    await interpret('is this thing on', '', '');
+    process.env.EXPO_PUBLIC_AWARE_PROMPTS = 'off';
+    try {
+      let fresh!: typeof import('../client');
+      jest.isolateModules(() => { fresh = require('../client'); });
+      await fresh.interpret('is this thing on', '', '');
+    } finally { delete process.env.EXPO_PUBLIC_AWARE_PROMPTS; }
     expect(seen.map((b) => [b.v, b.can])).toEqual([[6, undefined], [5, undefined]]);
   });
 
@@ -175,7 +180,6 @@ describe('orientation and repair through the AI', () => {
       return body.v > 5 ? new Response('{"ok":false}', { status: 400 })
         : new Response(JSON.stringify({ ok: true, result: { kind: 'next', number: null, name: null, text: null, say: null } }), { status: 200 });
     }) as any;
-    process.env.EXPO_PUBLIC_AWARE_PROMPTS = 'on';
     try {
       let fresh!: typeof import('../client');
       jest.isolateModules(() => { fresh = require('../client'); });
