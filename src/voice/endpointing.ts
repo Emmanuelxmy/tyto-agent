@@ -33,7 +33,7 @@ const DICTATION_STARTER = /^(?:(?:ok|okay|hey|wait|actually|please)\s+)*(?:reply
 
 // Unfinished sentences, hesitation words, fillers, and trailing conjunctions/
 // prepositions/modals that strongly indicate more speech is coming.
-const STRONG_HESITATION_END = /(?:,|;|:|\.\.\.|…|\b(?:um+|uh+|er+|hmm+|well|like|actually|wait|let me think|hold on|i'm going to|im going to|i am going to|going to|gonna|want to|wanna|would like to|reply saying|saying|tell (?:him|her|them)|make that|change (?:it|that) to|probably|maybe|perhaps|might|should|could|would|will|can|think|guess|suppose|and|but|or|so|because|if|when|while|although|unless|that|which|who|to|about|at|on|for|with|from|in|of|into|the|a|an|my|our|their|his|her|instead|except|also|plus|then))\s*$/i;
+const STRONG_HESITATION_END = /(?:,|;|:|\.\.\.|…|\b(?:um+|uh+|er+|erm+|hmm+|mm+|well|like|actually|wait|let me think|let me see|let me just|hold on|bear with me|(?:give me |just )(?:a|one) (?:sec|second|minute|moment)|one sec(?:ond)?|the thing is|i mean|i was wondering|so anyway|i'm going to|im going to|i am going to|going to|gonna|want to|wanna|would like to|reply saying|saying|tell (?:him|her|them)|make that|change (?:it|that) to|probably|maybe|perhaps|might|should|could|would|will|can|think|guess|suppose|and|but|or|so|because|if|when|while|although|unless|that|which|who|to|about|at|on|for|with|from|in|of|into|the|a|an|my|our|their|his|her|instead|except|also|plus|then))\s*$/i;
 
 // Very short filler-only fragments ("I'm going to", "Wait,", "Actually,").
 const INCOMPLETE_FRAGMENT = /^(?:i'?m|i am|we'?re|i want|i'd like|let me|can you|could you|reply|tell|email|change|actually|wait|um+|uh+|so|well|no,?\s*wait)$/i;
