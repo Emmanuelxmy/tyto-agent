@@ -246,7 +246,7 @@ const DAY = /^(?:on )?(?:last |this )?(mon|tues|wednes|thurs|fri|satur|sun)day$|
 // Done in passing, so a second request can follow in the same breath.
 const QUICK = new Set<Command['kind']>(['archive', 'trash', 'undo', 'mark_read', 'mark_unread', 'star', 'unstar', 'at', 'faster', 'slower', 'prefer']);
 // Answering these leaves whatever Tyto was asking still open.
-const SIDE_QUESTIONS = new Set<Command['kind']>(['repeat', 'faster', 'slower', 'louder', 'quieter', 'settings', 'close_settings', 'how_sign_out', 'use_voice', 'previous_voice', 'change_voice', 'volume', 'version', 'help', 'privacy', 'which', 'look']);
+const SIDE_QUESTIONS = new Set<Command['kind']>(['repeat', 'faster', 'slower', 'louder', 'quieter', 'settings', 'close_settings', 'how_sign_out', 'use_voice', 'previous_voice', 'change_voice', 'volume', 'version', 'help', 'privacy', 'which', 'look', 'orient']);
 // About Tyto rather than any email. Answered from anywhere, draft left open.
 const ABOUT_TYTO = new Set<Command['kind']>(['faster', 'slower', 'louder', 'quieter', 'volume', 'change_voice', 'use_voice', 'previous_voice', 'list_voices', 'which_voice', 'settings', 'close_settings', 'how_sign_out', 'version']);
 // Too common to say which sentence "when" is about.
@@ -270,6 +270,7 @@ function whichQuestion(options: MailSummary[]): string {
   const names = options.map((m) => spokenName(m.from));
   const distinct = new Set(names).size === names.length;
   const labels = options.map((m, i) => (distinct || !about(m) ? names[i] : `${names[i]}, about ${about(m)}`));
+  if (labels.length === 1) return `${labels[0]}?`;
   return `${labels.slice(0, -1).join(distinct ? ', ' : '; ')}${distinct ? '' : ';'} or ${labels[labels.length - 1]}?`;
 }
 
@@ -1108,6 +1109,8 @@ export class Assistant {
     }
     const oriented = meta?.stale ? null : await this.whatsGoingOn(text, said, meta);
     if (oriented) return oriented;
+    const left = this.composer.active || this.heldBody ? null : this.leftUndone(said);
+    if (left) return left;
     const mended = meta?.stale || meta?.forThem || meta?.mended ? null : await this.mended(text, said, meta);
     if (mended) return mended;
     // "The eighteenth", finishing "I'll be back on the": not the eighteenth email.
@@ -1631,6 +1634,15 @@ export class Assistant {
       return { ...answer, say: `${answer.say} If that was for ${m.draft?.to || 'them'}, say "write that".` };
     }
     return answer;
+  }
+
+  // "Have I left anything half done?": every draft there is, and nothing opened.
+  private leftUndone(said: string): Turn | null {
+    if (!/\b(?:half (?:done|finished|written)|unfinished|still (?:hanging|unsent|to send))\b|\b(?:any|my) (?:\w+ )?drafts (?:left|waiting|open|still)\b/.test(said)
+      || !/^(?:(?:um|uh|so|and|ok|okay|wait|right|now|oh) )*(?:have|did|do|is|are|was|were|any|anything|what|what's)\b/.test(said)) return null;
+    const { parkedName, thrownName } = this.composer;
+    if (parkedName) return { say: `Your draft to ${parkedName}. It's kept, not sent.` };
+    return { say: thrownName ? `No. You threw away the one to ${thrownName}. Undo if you want it back.` : 'No, nothing half written.' };
   }
 
   // "Did you delete it?" gets a yes or no about that, not about the last thing.

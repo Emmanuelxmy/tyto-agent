@@ -66,6 +66,25 @@ describe('said again while Tyto asks who it is for', () => {
   });
 });
 
+describe('where things stand, when only the AI recognised the question', () => {
+  const ask = 'is it in the post yet or what';
+  const known = { [ask]: { command: { kind: 'orient', ask: 'sent' } } };
+  it('keeps the choice and the words while Tyto asks who it is for', async () => {
+    const { a, say } = rig(INBOX, known);
+    await say("reply saying i'll bring the cake");
+    expect(await say(ask)).not.toMatch(/Nothing's open|sent just now/);
+    expect(await say('sarah')).toMatch(/bring the cake/i);
+    expect(a.view().draft?.toName).toBe('Sarah Jones');
+  });
+  it('never sends by being asked', async () => {
+    const { mail, say } = rig(INBOX, known);
+    await say('email sarah');
+    await say('see you at noon');
+    await say(ask);
+    expect(mail.sent).toHaveLength(0);
+  });
+});
+
 describe('half a sentence', () => {
   it('asks for the rest, and a bare date finishes it', async () => {
     const { mail, say } = rig();

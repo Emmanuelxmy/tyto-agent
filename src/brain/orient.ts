@@ -128,7 +128,7 @@ function state(m: Moment): string {
     case 'review':
     case 'ready': return m.draft?.mayHaveGone ? `I can't tell whether ${yours(m)} went.` : `${cap(yours(m))} is written, not sent.`;
     case 'recipient': return "You're writing an email, and I don't know who it's for yet.";
-    case 'choosing': return `I asked which you meant: ${orList(m.options)}.`;
+    case 'choosing': return m.options.length === 1 ? `Did you mean ${m.options[0]}?` : `I asked which you meant: ${orList(m.options)}.`;
     case 'confirming': return m.question;
     case 'message': return m.message ? `You're on ${m.message.who}'s email${m.message.subject ? `, about ${m.message.subject.replace(/[.?!]+$/, '')}` : ''}.` : 'An email is open.';
     case 'list': return "You're in your emails.";
@@ -147,7 +147,7 @@ function step(m: Moment): string {
     case 'review': return m.draft?.mayHaveGone ? 'Say "check sent" and I\'ll look.' : 'Say "read it back" to hear it.';
     case 'ready': return m.draft?.mayHaveGone ? 'Say "check sent" and I\'ll look.' : 'Say send, or tell me what to change.';
     case 'recipient': return m.options.length > 1 ? `Which one: ${orList(m.options)}?` : 'Tell me who it\'s for.';
-    case 'choosing': return `Which one: ${orList(m.options)}?`;
+    case 'choosing': return m.options.length === 1 ? state(m) : `Which one: ${orList(m.options)}?`;
     case 'confirming': return m.question;
     case 'message': return m.message?.moreToHear ? 'Say "keep going" for the rest.' : 'Say "reply" to answer it, or "next".';
     case 'list': return "Say a name, and I'll tell you what they said.";
@@ -256,7 +256,7 @@ export function orient(kind: OrientKind, m: Moment, lost = false): string {
     case 'where': {
       const parked = m.parked && !drafting(m) ? ` Your draft to ${m.parked} is set aside.` : '';
       const help = lost || m.doing === 'nothing' || m.doing === 'choosing' || m.doing === 'dictating' || m.isNew || m.misses > 0;
-      if (m.doing === 'choosing') return `${state(m)} Which one?`;
+      if (m.doing === 'choosing') return m.options.length === 1 ? state(m) : `${state(m)} Which one?`;
       return `${state(m)}${parked}${m.doing === 'confirming' || !help ? '' : ` ${nudge(m)}`}`;
     }
     case 'worked': return worked(m);

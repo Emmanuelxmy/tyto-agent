@@ -2193,6 +2193,8 @@ export class Composer {
         return { turn: this.keepForLater() };
       case 'elsewhere':
         if (this.goesThereAlready(result.wants?.command)) return { turn: this.keepReview(review, currentTurnSeq, { say: `${this.recipientWords()}. That's who it's going to.` }) };
+        // Asking where things stand changes nothing: the draft they heard stays ready.
+        if (result.wants?.command.kind === 'orient') return { turn: this.keepReview(review, currentTurnSeq, { say: '' }), unclear: true, wants: result.wants };
         return { turn: this.notFollowing(), unclear: true, ...(result.wants ? { wants: result.wants } : {}) };
       case 'unclear':
         return { turn: this.notFollowing(), unclear: true, asked: true };
