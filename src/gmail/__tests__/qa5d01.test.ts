@@ -7,9 +7,11 @@ const MAIL: FakeEmail[] = [
   { id: 'r1', from: 'Sarah Webb <webb@example.com>', subject: 'Quote', body: 'Here it is.', minutesAgo: 4000 },
 ];
 
+// The fake's headers leave out From, which the real API returns.
 const gmail = (over: Record<string, unknown> = {}) => {
   const { mail } = makeMail(MAIL);
-  return { ...mail, myAddress: async () => 'me@example.com', ...over } as any;
+  const headers = async (id: string) => [...(await mail.headers!(id, [])), { name: 'From', value: MAIL.find((e) => e.id === id)!.from }];
+  return { ...mail, headers, myAddress: async () => 'me@example.com', ...over } as any;
 };
 
 describe('a contact search that only partly worked', () => {
