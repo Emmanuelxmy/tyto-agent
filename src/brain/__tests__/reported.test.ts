@@ -60,3 +60,12 @@ it('never loses or adds a word of substance, in any of the test emails', () => {
   }
   expect(told).toBeGreaterThan(60);
 });
+
+it.each([
+  ['Is Mary Jane coming Sunday?', null],
+  ["Don't you worry about the fence.", null],
+  ['Please can you bring the forms.', null],
+  ['Is Mum coming Sunday?', 'Sam is asking if Mum is coming Sunday.'],
+  ['Is Saturday OK for you?', 'Sam is asking if Saturday is OK for you.'],
+  ["Don't worry about the fence.", 'Sam says not to worry about the fence.'],
+])('never garbles "%s"', (quote, line) => expect(reported(quote, 'Sam')).toBe(line));

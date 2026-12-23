@@ -144,3 +144,22 @@ describe('spelling in a draft', () => {
     expect((await draftWith(a, 'Lunch with Tito today')).say).toMatch(/^To Sarah Jones\./);
   });
 });
+
+describe('the ways people really spell', () => {
+  it.each([
+    ['t for tommy o m', 'tom'],
+    ['b as in bravo, o, b', 'bob'],
+    ['m a treble l', 'malll'],
+    ['haitch a l', 'hal'],
+  ])('%s → %s', (said, word) => expect(lettersFrom(said)).toBe(word));
+
+  it('does not read a sentence as letters', () => expect(lettersFrom('a for effort')).toBeNull());
+
+  it.each([
+    ["it's spelled T O M, not D O N", { word: 'tom', target: 'don' }],
+    ["it's spelled T O M not Don", { word: 'tom', target: 'Don' }],
+    ['no no its spelled T O M', { word: 'tom' }],
+  ])('%s', (said, out) => expect(spelledCorrection(said)).toEqual(out));
+
+  it('fixes a possessive and leaves "don\'t"', () => expect(replaceWord("Don's car. Don't ask Don.", 'Don', 'tom')).toBe("Tom's car. Don't ask Tom."));
+});
