@@ -1,5 +1,5 @@
 jest.mock('../../auth/google', () => ({ getIdentityToken: async () => 'token' }));
-import { _resetProtocolForTest, _resetWarmForTest, warm, AI_LIMITS, decideOnDraft, draftEmail, interpret, reviseEmail, toCommand } from '../client';
+import { _resetProtocolForTest, _resetWarmForTest, warm, AI_LIMITS, decideOnDraft, draftEmail, interpret, reviewDraft, reviseEmail, toCommand } from '../client';
 
 const answer = (result: unknown) => {
   global.fetch = jest.fn(async () => new Response(JSON.stringify({ ok: true, result }), { status: 200 })) as any;
@@ -141,5 +141,35 @@ describe('waking the server as Tyto opens', () => {
     _resetWarmForTest();
     global.fetch = jest.fn(async () => { throw new Error('offline'); }) as any;
     await expect(warm()).resolves.toBeUndefined();
+  });
+});
+
+describe('orientation and repair through the AI', () => {
+  beforeEach(() => _resetProtocolForTest());
+  const raw = (kind: string, extra = {}) => toCommand({ kind, number: null, name: null, text: null, say: null, ...extra });
+
+  it('only names the question or the mistake; the phone answers', () => {
+    expect(raw('orient', { aspect: 'listening', say: 'Yes, and your email is fine.' })).toEqual({ command: { kind: 'orient', ask: 'listening' } });
+    expect(raw('orient')).toEqual({ command: { kind: 'orient', ask: 'where' } });
+    expect(raw('misheard')).toEqual({ command: { kind: 'repair', repair: { kind: 'heard_wrong' } } });
+    expect(raw('not_for_me')).toEqual({ command: { kind: 'repair', repair: { kind: 'not_for_you' } } });
+  });
+
+  it('says what it can do in fixed words, and not to a server too old to know version 6', async () => {
+    const seen: { v: number; can?: string[] }[] = [];
+    global.fetch = jest.fn(async (_u: string, init: any) => {
+      const body = JSON.parse(init.body);
+      seen.push(body);
+      return body.v > 5 ? new Response('{"ok":false}', { status: 400 })
+        : new Response(JSON.stringify({ ok: true, result: { kind: 'next', number: null, name: null, text: null, say: null } }), { status: 200 });
+    }) as any;
+    await interpret('is this thing on', '', '');
+    expect(seen.map((b) => [b.v, b.can])).toEqual([[6, ['orient', 'repair']], [5, undefined]]);
+  });
+
+  it('keeps the answer to a question asked along with a change', async () => {
+    answer({ kind: 'revise', subject: null, body: 'See you Friday.', missing: null, say: 'It said Thursday.' });
+    expect(await reviewDraft('does it say friday, if not make it friday', { subject: '', body: 'See you Thursday.' }, true))
+      .toEqual({ kind: 'revise', draft: { subject: '', body: 'See you Friday.' }, say: 'It said Thursday.' });
   });
 });
