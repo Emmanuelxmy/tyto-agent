@@ -178,7 +178,7 @@ function toMessage(msg: any): MailMessage {
     cc: parseAddressList(header(headers, 'Cc')),
     messageId: header(headers, 'Message-ID') || header(headers, 'Message-Id'),
     references: header(headers, 'References'),
-    body: cleanBody(extractBody(msg.payload as GmailPart)),
+    body: cleanBody(extractBody(msg.payload as GmailPart), /^\s*(?:fwd?|tr|wg)\s*:/i.test(header(headers, 'Subject'))),
     bulk: !!header(headers, 'List-Unsubscribe') || !!header(headers, 'List-Id')
       || /^(?:bulk|list|junk)$/i.test(header(headers, 'Precedence'))
       || /^auto-(?:generated|replied)/i.test(header(headers, 'Auto-Submitted')),

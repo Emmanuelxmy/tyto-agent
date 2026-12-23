@@ -159,8 +159,43 @@ const CUT_PATTERNS: RegExp[] = [
 
 const NOISE_LINES = /^(?:sent from my (?:iphone|ipad|android|phone|mobile|samsung[^\n]*)|get outlook for (?:ios|android)|sent from (?:yahoo mail|mail for windows|outlook)[^\n]*|sent via [^\n]+|[-=_*~·•.]{3,})$/i;
 
-export function cleanBody(raw: string): string {
+// What was forwarded is what the email is for. Gmail and Apple Mail mark where
+// it starts; Outlook's header block looks just like reply history, so there the
+// subject ("FW:") has to say which it is.
+const FORWARD_MARK = /^(?:-{2,} ?Forwarded message ?-{2,}|Begin forwarded message:) *$/mi;
+const HEADER_BLOCK = /^(?:-{2,} ?Original Message ?-{2,}\n)?From: [^\n]+\n(?:Sent|Date): /m;
+const HEADER_LINE = /^(?:From|Sent|Date|To|Cc|Subject|Reply-To|-{2,}[^\n]*-{2,}|Begin forwarded message):/i;
+const QUOTE_START = /^(?:>|(?:On|Le) [^\n]{4,200}(?:\n[^\n]{0,200})?\s?(?:wrote|a écrit)\s?:\s*$)/m;
+
+function splitForward(text: string, forwardSubject: boolean): { note: string; from: string; rest: string } | null {
+  const mark = FORWARD_MARK.exec(text) ?? (forwardSubject ? HEADER_BLOCK.exec(text) : null);
+  if (!mark) return null;
+  const note = text.slice(0, mark.index);
+  if (QUOTE_START.test(note)) return null; // further down somebody's history
+  const lines = text.slice(mark.index).split('\n');
+  let i = 0;
+  let from = '';
+  let sawHeader = false;
+  for (; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) { if (sawHeader) break; continue; }
+    const marker = FORWARD_MARK.test(line) || /^-{2,}.*-{2,}$/.test(line) || /^Begin forwarded/i.test(line);
+    if (!marker && !HEADER_LINE.test(line) && !/^[^\n]*<[^>]*>,?$/.test(line)) break;
+    if (!marker) sawHeader = true;
+    const who = line.match(/^From:\s*"?([^"<]*)/i)?.[1].trim();
+    if (who && !who.includes('@')) from = who;
+  }
+  return { note, from, rest: lines.slice(i).join('\n') };
+}
+
+export function cleanBody(raw: string, forwardSubject = false): string {
   const text = tidyWhitespace(raw.replace(/\r\n?/g, '\n'));
+  const forward = splitForward(text, forwardSubject);
+  if (forward && forward.rest.trim()) {
+    const note = forward.note.trim() ? cleanBody(forward.note) : '';
+    const lead = `Forwarded${forward.from ? ` from ${forward.from}` : ''}:`;
+    return [note, lead, cleanBody(forward.rest)].filter(Boolean).join('\n\n');
+  }
   let cut = text.length;
   for (const re of CUT_PATTERNS) {
     const m = re.exec(text);
