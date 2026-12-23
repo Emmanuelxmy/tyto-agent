@@ -168,7 +168,7 @@ function cleanName(raw: string): string | undefined {
   if (!name || name.split(' ').length > 4) return undefined;
   if (PRONOUN_RE.test(name)) return undefined;
   // A description of a person ("the guy who wrote about the lease") isn't a name.
-  if (/\b(?:who|whom|whose|which|wrote|sent|person|guy|lady|someone|somebody|everyone|everybody|people|whoever)\b/.test(name)) return undefined;
+  if (/\b(?:who|whom|whose|which|wrote|sent|person|guy|lady|anyone|anybody|nobody|someone|somebody|everyone|everybody|people|whoever)\b/.test(name)) return undefined;
   return name;
 }
 
@@ -271,6 +271,7 @@ const rules: Rule[] = [
     return found?.kind === 'find' && found.sender && !found.about ? { kind: 'gist', sender: found.sender } : found;
   }],
   [new RegExp(`^(?:read\\s+|open\\s+)?(?:me\\s+)?(.+?)'s\\s+(?:latest\\s+|last\\s+|newest\\s+|most recent\\s+|new\\s+)?(?:e-?mail|message|mail)(?:\\s+${TOPIC_WORD}\\s+(.+))?$`), (m) => findCommand(m[1], m[2])],
+  [/^(?:did|has) (?:anyone|anybody|someone|somebody) (?:e-?mail(?:ed)?|write|wrote|written|message(?:d)?|get in touch|got in touch)(?: (?:me|to me))?(?: today| yet)?$/, () => ({ kind: 'check_inbox' })],
   [new RegExp(`^(?:did|has)\\s+(.+?)\\s+(?:e-?mail(?:ed)?|written|write|wrote|reply|replied|respond|responded|answer|answered|get back to me|gotten back to me|got back to me)(?:\\s+(?:me|back|yet|to me))*(?:\\s+${TOPIC_WORD}\\s+(.+?))?(?:\\s+yet)?$`), (m) => {
     // A yes-or-no question: answer it with what they said, not a whole reading.
     const found = findCommand(m[1], m[2]);
