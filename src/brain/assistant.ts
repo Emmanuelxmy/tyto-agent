@@ -6,7 +6,7 @@ import { isBulk, around, clip, dateSentences, sentencesOf } from '../gmail/diges
 import { stripAngleBrackets } from '../gmail/mime';
 import { type Address, shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
-import { Command, type FileAct, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
+import { Command, type FileAct, type Whose, isPauseRequest, matchCommand, normalize, parseNumber } from './commands';
 import { Memory, welcomeBack } from './memory';
 import { easierWay, figureMeant, heardAs, repairAsked } from './repair';
 import { eased, temperOf } from './temper';
@@ -187,6 +187,7 @@ const THEIR_WORDS = /\b(?:he|she|they|\w+) (?:actually|exactly|really) (?:say|sa
 // "Does it say Friday?" after a draft is about the draft. "Did she say Friday?" isn't.
 const THEIRS = /\b(?:he|she|they|his|her|their|original|e-?mail)\b/;
 const READ_ORIGINAL = /^(?:read|hear|play)(?: me)? (?:his|her|their|the|that|the original|\S+'s|\S+ \S+'s) (?:original )?(?:e-?mail|message)(?: again| back)?(?: to me)?$/;
+const CORRECTING = /^(?:(?:no|nope|oh|sorry|wait|actually|um|uh|i said|i meant|i mean|it's|its|make it|make that|that's) )+/;
 const ASK_AGAIN = /^(?:wait |sorry |hang on |hold on )?(?:what did .+ (?:say|ask|want)(?: for)? again|what was the question(?: again)?|remind me what .+ (?:said|asked|wanted))$/;
 const INSTEAD = /^(?:(?:no|wait|actually|sorry|oh) )*(?:(?:reply|respond|answer)(?: to)?|(send|e-?mail|address)(?: (?:it|this|that))?(?: to)?) (.+?) instead$/;
 
@@ -2231,6 +2232,8 @@ export class Assistant {
     const cmd = understand(text).restarted ? matchCommand(text) : this.match(text);
     if (!cmd) return null;
     if (cmd.kind === 'resume_draft') return this.composer.resumePrompt();
+    // "I said fifteen", "no, 2": a number put right, not the fifteenth email.
+    if (cmd.kind === 'open' && parseNumber(said.replace(CORRECTING, '')) !== undefined) return null;
     const elsewhere = ['check_inbox', 'list_inbox', 'next', 'open', 'open_latest', 'find', 'other', 'read_all'].includes(cmd.kind)
       || (cmd.kind === 'gist' && !!cmd.sender) || ((cmd.kind === 'compose' || cmd.kind === 'reply') && !!cmd.to);
     if (!elsewhere) return null;
