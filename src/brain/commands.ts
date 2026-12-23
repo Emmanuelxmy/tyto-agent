@@ -62,7 +62,8 @@ export type Command =
   | { kind: 'reply_all'; body?: string }
   | { kind: 'forward' }                                // can't yet, said plainly
   | { kind: 'intro' }
-  | { kind: 'reply'; to?: string; body?: string; also?: string[] }
+  // `at`: "reply to the second one", 0-based; -1 is the last.
+  | { kind: 'reply'; to?: string; body?: string; also?: string[]; at?: number }
   | { kind: 'compose'; to?: string; body?: string; also?: string[] }
   | { kind: 'archive'; of?: Whose }
   | { kind: 'trash'; of?: Whose }
@@ -325,6 +326,12 @@ const rules: Rule[] = [
   }],
   [new RegExp(`^(?:reply|respond|answer|write back)(?:\\s+to\\s+${PRONOUN})?\\s+${TOPIC_JOIN}\\s+(.+)$`), (m) => ({ kind: 'reply', body: m[1] })],
   [/^(?:tell|let) (?:them|him|her) (?:know )?(?:that )?(.+)$/, (m) => ({ kind: 'reply', body: m[1] })],
+  [new RegExp(`^(?:reply|respond|answer|write back)(?: to)? (?:the |that |e-?mail |message )?(?:number )?(last|${NUM.slice(1, -1)})(?: (?:one|e-?mail|message))?(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => {
+    // "Reply ten" is an answer, not a place in the list.
+    if (!/ to |\bnumber\b| (?:one|e-?mail|message)\b/.test(m[0])) return null;
+    const at = m[1] === 'last' ? -1 : parseNumber(m[1])! - 1;
+    return m[2] ? { kind: 'reply', at, body: m[2] } : { kind: 'reply', at };
+  }],
   [new RegExp(`^(?:reply|respond|write back)\\s+to\\s+(.+?)(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => {
     const to = cleanName(m[1]);
     if (!to) return null;

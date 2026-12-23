@@ -81,11 +81,25 @@ describe('answers the person they mean', () => {
     expect(back).not.toMatch(/stand this/);
   });
 
-  it('Home says a reply to nobody was not kept, and does not use it later', async () => {
+  it('Home says who a reply is for is still missing, and never puts it into another one', async () => {
     const { a, say } = setup();
     await say('reply saying I quit');
-    expect((await a.goHome()).say).toContain("didn't keep that reply");
+    expect((await a.goHome()).say).toBe("Home. I'll keep what you said while Tyto's open, but I still need to know who it's for.");
     expect(await say('reply', 'Sam')).not.toMatch(/quit/i);
+  });
+
+  it('coming back, those words are said aloud and asked about, and only then used', async () => {
+    const { a, say } = setup();
+    await say('reply saying I quit');
+    await a.goHome();
+    expect(a.opener(true).say).toBe("You were writing: “I quit”. Who's it for?");
+    expect(await say('the email from Sam')).toMatch(/Your reply to Sam Ortiz\. .*I quit/);
+    const other = setup();
+    await other.say('reply saying I quit');
+    await other.a.goHome();
+    other.a.opener(true);
+    await other.say("what's new");
+    expect(await other.say('reply', 'Sam')).not.toMatch(/quit/i);
   });
 
   it('naming the email after "whose?" keeps what they dictated', async () => {

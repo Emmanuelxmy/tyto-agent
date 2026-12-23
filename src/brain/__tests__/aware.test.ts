@@ -180,3 +180,109 @@ describe('elsewhere', () => {
     expect(said.join(' ')).not.toMatch(/what I can do/);
   });
 });
+
+describe('put right in place', () => {
+  const draft = async (words: string) => {
+    const r = rig();
+    await r.say('email sarah');
+    await r.say(words);
+    return r;
+  };
+
+  it('"no, four" puts the figure right and never leaves for email number four', async () => {
+    for (const [words, fix, want] of [['the meeting is at fore', 'no four', /at four/], ['come at three', 'no the number four', /at four/], ['bring 12 chairs', 'i said 20', /20 chairs/]] as const) {
+      const { a, say, mail } = await draft(words);
+      expect(await say(fix)).toMatch(want);
+      expect(a.view().draft?.body).toMatch(want);
+      expect(mail.sent).toHaveLength(0);
+    }
+  });
+
+  it('asks which part when it could be more than one', async () => {
+    const { a, say } = await draft('come at three or five');
+    expect(await say('no four')).toBe('Okay, four. Which part should that be?');
+    expect(a.view().draft?.body).toMatch(/three or five/);
+  });
+
+  it('"no one" is not a figure', async () => {
+    const { a, say } = await draft('come at three');
+    await say('no one');
+    expect(a.view().draft?.body).toMatch(/at three/);
+  });
+
+  it('a draft just set aside is picked up by "go back to it"', async () => {
+    const { a, say } = await draft('running late');
+    await say('leave the draft');
+    expect(await say('go back to it')).toMatch(/running late/);
+    expect(a.view().draft).toBeTruthy();
+  });
+});
+
+describe('more ways of asking', () => {
+  it('"reply to the first one" is a place in the list, not a name', async () => {
+    const { say } = rig();
+    await say("what's new");
+    expect(await say('reply to the first one')).toBe('Replying to Sarah Jones. Go ahead.');
+    const b = rig();
+    await b.say("what's new");
+    expect(await b.say('reply to the last one saying see you then')).toMatch(/see you then/i);
+    const c = rig();
+    await c.say("what's new");
+    expect(await c.say('reply to the ninth one')).toMatch(/only 3/);
+  });
+
+  it('did you delete it: a yes or no about that', async () => {
+    const { say, mail } = rig();
+    await say("what's new"); await say('read the first one'); await say('delete it');
+    expect(await say('did you delete it')).toMatch(/^Not yet\. Move Sarah Jones's email/);
+    await say('no');
+    expect(await say('did you delete it')).toBe("No, I haven't deleted anything.");
+    await say('delete it'); await say('yes');
+    expect(await say('is it deleted')).toMatch(/^Yes\. I moved Sarah Jones/);
+    await say('undo');
+    expect(await say('did you delete it')).toBe("No, it's back where it was.");
+    expect(mail.actions.filter((x) => x.startsWith('trash:'))).toHaveLength(1);
+  });
+
+  it('what am I saying yes to: the question again, still waiting', async () => {
+    const { a, say } = rig();
+    await say("what's new"); await say('read the first one');
+    const asked = await say('delete it');
+    expect(await say('wait what am i saying yes to')).toContain(asked);
+    expect(a.moment().doing).toBe('confirming');
+  });
+
+  it('gone: only what was really sent', async () => {
+    const { say } = rig();
+    await say('email sarah'); await say('the cake is ready');
+    expect(await say('gone')).toMatch(/hasn't been sent/);
+    await say('send');
+    expect(await say('gone')).toMatch(/^Yes\. Your email to Sarah Jones was sent just now/);
+    expect(await say('has she got it')).toMatch(/was sent just now/);
+  });
+
+  it('an email given up before a word was written is not called written', async () => {
+    const { say } = rig();
+    await say('email sarah'); await say('cancel');
+    expect(await say('where did that go')).toBe('You left the email to Sarah Jones. Nothing had been written.');
+  });
+
+  it("the AI's idea of where things stand is never spoken when nothing is open", async () => {
+    const { a, say, deps } = rig();
+    await say('email sarah'); await say('the cake is ready'); await say('send');
+    deps.ai.interpret = async () => ({ command: { kind: 'unknown' }, say: "No, nothing's wrong. Your draft is kept.", chat: true });
+    const turn = await a.handle('the writing disappeared is that bad');
+    expect(turn.say).toMatch(/Your email to Sarah Jones was sent just now/);
+  });
+
+  it('"tell her", with one person and one newsletter, is the person', async () => {
+    const r = makeDeps({ emails: [
+      { ...INBOX[0], id: 'p', from: 'Priya Nand <priya@example.com>', subject: 'Your session', body: 'Can you do Wednesday or Thursday?' },
+      { ...INBOX[1], id: 'q', from: 'Otago Seed Club <news@seedclub.example>', subject: 'January newsletter', body: 'What to plant now.' },
+    ] });
+    const a = new Assistant(r.deps);
+    await a.handle("what's new");
+    expect((await a.handle('tell her wednesday at ten')).say).toMatch(/^Your reply to Priya Nand\./);
+    expect(r.mail.sent).toHaveLength(0);
+  });
+});

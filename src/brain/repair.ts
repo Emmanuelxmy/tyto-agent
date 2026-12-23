@@ -186,3 +186,18 @@ function ways(m: Moment): string[] {
 export function easierWay(tries: number, m: Moment): string {
   return ways(m)[Math.max(0, tries - 2)] ?? leaveSafely(m);
 }
+
+// Words a recognizer writes for a figure.
+const LIKE_FIGURES: Record<string, string> = { fore: 'four', ate: 'eight', tree: 'three', sex: 'six', sicks: 'six', tend: 'ten', fife: 'five', nein: 'nine' };
+const A_FIGURE = /^(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|\d{1,4}(?::\d\d)?)$/;
+
+// "No, four": the word in the draft that should have been it. Null when it could
+// be more than one, or none; '' when the draft already says so.
+export function figureMeant(draft: string, figure: string): string | null {
+  const words = draft.toLowerCase().split(/\s+/).map((w) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')).filter(Boolean);
+  const slips = words.filter((w) => LIKE_FIGURES[w] === figure);
+  if (slips.length === 1) return slips[0];
+  const figures = words.filter((w) => A_FIGURE.test(w));
+  if (figures.length === 1) return figures[0] === figure ? '' : figures[0];
+  return figures.includes(figure) && !figures.some((w) => w !== figure) ? '' : null;
+}

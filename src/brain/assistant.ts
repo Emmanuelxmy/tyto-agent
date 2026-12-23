@@ -2,17 +2,17 @@ import type { AiClient, Interpreted } from '../ai/client';
 import { PAYWALL_ENABLED } from '../billing/subscription';
 import type { Gmail, MailMessage, MailSummary, MessageRef, Tab } from '../gmail/api';
 import { GmailError, TABS } from '../gmail/api';
-import { around, clip, dateSentences, sentencesOf } from '../gmail/digest';
+import { isBulk, around, clip, dateSentences, sentencesOf } from '../gmail/digest';
 import { stripAngleBrackets } from '../gmail/mime';
 import { type Address, shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, type FileAct, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
 import { Memory, welcomeBack } from './memory';
-import { easierWay, heardAs, repairAsked } from './repair';
+import { easierWay, figureMeant, heardAs, repairAsked } from './repair';
 import { eased, temperOf } from './temper';
 import type { Doing, Happening, Moment, OrientAsk, Remark, Repair } from './moment';
 import { type NamedRequest, namedRequest } from './namedRequest';
-import { orient, orientAsked } from './orient';
+import { NOTHING_WRITTEN, orient, orientAsked } from './orient';
 import { clocksIn, dayNow, detailsIn, hintsFor, madeUpGap } from './details';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
@@ -257,6 +257,11 @@ const NUMBERS = ['One', 'Two', 'Three', 'Four'];
 // Gmail may have done it: the request left and no clear answer came back.
 const mayHaveHappened = (e: unknown) => e instanceof GmailError && !e.notSent && ['network', 'server', 'unknown'].includes(e.code);
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const BACK_TO_IT = /^(?:(?:no|wait|ok|okay|actually|sorry|oh|well) )*(?:(?:can|could|shall|let) (?:we|you|me|us) |let'?s )?(?:(?:go|get|come|take me) back to (?:it|that|that one)|pick (?:it|that) (?:back )?up(?: again)?|carry on with (?:it|that)|finish (?:it|that)(?: off)?|back to (?:it|that)|open (?:it|that) (?:up )?again)(?: (?:now|please|then|again))*$/;
+// "No, four." Only a figure, so it puts one right; it isn't an email's number.
+const CARDINAL = 'two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|\\d{1,4}(?::\\d\\d)?';
+const FIGURE = new RegExp(`^(?:(?:(?:no|nope|sorry|oh|wait|i said|i meant|it'?s|make (?:it|that)|should be|the number|the figure) )+)(${CARDINAL})$`);
+const ABOUT_A_DRAFT = /\b(?:your|the|that|my) (?:draft|reply|words|message|e-?mail)\b[^.?!]*\b(?:kept|keep|saved|safe|still|waiting|unsent|ready|(?:is|was) (?:written|here)|(?:hasn't|isn't|not) (?:been )?(?:sent|gone))\b/i;
 const NOT_ALLOWED = 'I don\'t have permission to change your inbox yet. Say "sign out", then sign in again and allow it.';
 const signedOut = (e: unknown) => e instanceof GmailError && (e.code === 'signed_out' || e.code === 'auth') && !e.renewable;
 
@@ -465,6 +470,8 @@ export class Assistant {
   private calledThat: { name: string; id: string } | null = null; // the last description, and whose email it led to
   // What to write, said before Tyto knew to whom. Kept through any detour.
   private heldBody = '';
+  // The same, kept through Home for as long as Tyto stays open.
+  private strayWords = '';
   private held: MailSummary[] = []; // the emails Tyto was just asking about
   // A question about the open email that a pause cut short.
   private unanswered: { kind: 'archive' | 'trash'; id: string } | null = null;
@@ -478,6 +485,7 @@ export class Assistant {
   private leftAt = 0;
   // Words answered as a question that could have been the message itself.
   private maybeForThem = '';
+  private asksAboutReceipt = false;
   // What Tyto misheard, while it asks which bit was wrong.
   private mending = '';
 
@@ -716,6 +724,18 @@ export class Assistant {
     if (this.unheardReceipt) return this.receipt(this.unheardReceipt);
     const resume = this.composer.resumePrompt();
     if (resume) return this.remember(resume);
+    if (this.strayWords) {
+      const words = this.strayWords;
+      this.heldBody = words;
+      this.strayWords = '';
+      this.wanted = async (m) => {
+        this.enter(await this.fetch(m), this.list.findIndex((r) => r.id === m.id));
+        this.heldBody = '';
+        return this.reply(undefined, words);
+      };
+      this.expect = 'whose';
+      return this.remember(this.unhurried({ say: `You were writing: “${clip(this.heldBody).text.replace(/[.?!]+$/, '')}”. Who's it for?` }));
+    }
     if (this.unresolvedPendingSend && !this.pendingSendAnnounced) {
       this.pendingSendAnnounced = true;
       return this.remember({
@@ -824,8 +844,9 @@ export class Assistant {
     this.homeEpoch += 1;
     this.note('home');
     // Words for an email with no one to send it to can't be kept as a draft.
-    const lost = !!this.heldBody && !this.composer.active;
+    const lost = !this.composer.active ? [this.heldBody || this.strayWords, this.heldBody ? partial.trim() : ''].filter(Boolean).join('. ') : '';
     this.resetToNeutralHome();
+    this.strayWords = lost;
 
     if (this.sendInFlight || this.composer.sending) {
       return {
@@ -859,7 +880,7 @@ export class Assistant {
       sendingInFlight: false,
       say: draftSaved ? 'Home. Draft saved.'
         : notStored ? "Home. I couldn't save your draft to the phone, but I'll have it as long as Tyto stays open."
-          : lost ? "Home. I didn't keep that reply, because I didn't know who it was for." : 'Home.',
+          : lost ? "Home. I'll keep what you said while Tyto's open, but I still need to know who it's for." : 'Home.',
     };
   }
 
@@ -1402,6 +1423,8 @@ export class Assistant {
   private async act(ai: Interpreted, expected: Expectation, said: string, wanted: Choice['act'] | null = null): Promise<Turn> {
     if (ai.command.kind === 'unknown') {
       if (!ai.say || CLAIMS.test(ai.say) || ai.say === this.lastSaid) return this.miss();
+      // It can't see whether there is a draft. The phone can.
+      if (ABOUT_A_DRAFT.test(ai.say) && !this.composer.active && !this.composer.parkedName && !this.heldBody) return this.orientation({ kind: 'happened', sure: true, rest: '' }, this.moment()) ?? this.miss();
       if (!ai.chat) this.noteMiss();
       // Tyto has now said something else, so a later "yes" isn't about this.
       if (this.expect && NEEDS_FRESH_YES.has(this.expect)) this.expect = null;
@@ -1520,6 +1543,7 @@ export class Assistant {
     else if (after.drafting && before.words && after.words !== before.words) this.note('draft_changed', { who: after.to, what: normalize(text) });
     else if (after.drafting && before.to && after.to && after.to !== before.to) this.note('draft_changed', { who: after.to, what: normalize(text) });
     else if (after.drafting && this.justMissed && before.words) this.note('draft_unchanged', { who: after.to });
+    else if (before.drafting && !after.drafting && !before.words && after.parked <= before.parked) this.note('draft_dropped', { who: before.to, what: NOTHING_WRITTEN });
     else if (before.drafting && !after.drafting && before.words && after.parked <= before.parked && !this.memory.history.some((h) => h.kind === 'sent' && h.turn === this.turnCount)) this.note('draft_dropped', { who: before.to });
   }
 
@@ -1572,7 +1596,10 @@ export class Assistant {
     if (meta?.forThem) return null;
     const m = this.moment();
     const ask = orientAsked(said, m.doing);
-    if (!ask) return null;
+    if (!ask) return this.didYou(said, m);
+    // "Did he get it?" may be about their email's own news, not about sending.
+    this.asksAboutReceipt = ask.kind === 'sent' && /\b(?:get|got|received?|has) (?:it|that|this|my)\b/.test(said);
+    if (this.asksAboutReceipt && !this.composer.active && !m.send && !this.heldBody) return null;
     const known = this.checkable(ask, m);
     if (known) return known;
     const answer = this.orientation(ask, m);
@@ -1589,10 +1616,23 @@ export class Assistant {
     return answer;
   }
 
+  // "Did you delete it?" gets a yes or no about that, not about the last thing.
+  private didYou(said: string, m: Moment): Turn | null {
+    const asked = said.match(/^(?:(?:wait|so|um|uh|er|sorry|oh|hang on|and) )*(?:(?:did|have) you|(?:is|has|was) (?:it|that)(?: been)?|did (?:it|that) get) (?:just |already |actually )?(delete|deleted|bin|binned|trash|trashed|throw away|thrown away|archive|archived)(?: (?:it|that|this|(?:the|that|my) (?:e-?mail|message|one)))?(?: (?:then|now|yet|or not))?$/);
+    if (!asked || (m.doing === 'dictating' && !/\byou\b/.test(said))) return null;
+    const kind = /^arch/.test(asked[1]) ? 'archived' : 'trashed';
+    const done = [...m.history].reverse().find((h) => h.kind === kind || h.kind === 'undone');
+    if (done?.kind === kind) return { say: `Yes. ${kind === 'archived' ? 'I archived' : 'I moved'} ${done.who || 'it'}${kind === 'archived' ? '' : ' to the trash'}. Say "undo" to bring it back.` };
+    this.composer.questionAnswered();
+    if (m.doing === 'confirming') return { say: `Not yet. ${this.vital.say || m.question}` };
+    return { say: done ? "No, it's back where it was." : `No, I haven't ${kind === 'archived' ? 'archived' : 'deleted'} anything.` };
+  }
+
   // Whether something went can be looked up when it isn't known, and a draft is
   // read back rather than described.
   private checkable(ask: OrientAsk, m: Moment): Promise<Turn> | Turn | null {
     const unsure = m.draft?.mayHaveGone || m.send?.kind === 'send_unsure';
+    if (ask.kind === 'sent' && !this.composer.active && (this.heldBody || (this.asksAboutReceipt && !m.send))) return null;
     if (ask.kind === 'sent' || (ask.kind === 'worked' && unsure && (!m.last || m.last.kind === 'send_unsure'))) {
       if (this.composer.active) return unsure ? this.checkSent(this.composer.unconfirmed?.draft, this.composer.unconfirmed?.identifiers) : null;
       if (unsure || !m.send) return this.checkSent();
@@ -1620,6 +1660,18 @@ export class Assistant {
       if (old) return this.route(wrong.replace(old, said), { ...meta, mended: true });
     }
     const m = this.moment();
+    if (!this.composer.active && m.parked && m.history.some((h) => h.kind === 'draft_kept' && m.turn - h.turn <= 3) && BACK_TO_IT.test(said)) return this.composer.unpark();
+    const figure = m.doing === 'review' || m.doing === 'ready' ? said.match(FIGURE)?.[1] : null;
+    if (figure) {
+      const old = figureMeant(m.draft?.words ?? '', figure);
+      if (old === null) return this.composer.askWhichBit(`Okay, ${figure}. Which part should that be?`);
+      if (old) {
+        const outcome = await this.composer.handle(`change ${old} to ${figure}`, meta);
+        if ('turn' in outcome) return outcome.turn;
+      }
+    }
+    // Not email number one.
+    if ((m.doing === 'review' || m.doing === 'ready') && /^(?:no|nope) one$/.test(said)) return this.composer.askWhichBit('Okay. Which part should change?');
     const asked = repairAsked(text, m);
     return asked ? this.repair(asked, m, meta) : null;
   }
@@ -2504,7 +2556,13 @@ export class Assistant {
       case 'starred': return this.starred();
       case 'reply_all': return this.replyAll(cmd.body);
       case 'forward': return { say: "I can't forward email yet. I can write to someone for you, if you tell me who and what to say." };
-      case 'reply': return this.reply(cmd.to, cmd.body, cmd.also);
+      case 'reply': {
+        if (cmd.at === undefined || !this.list.length) return this.reply(cmd.to, cmd.body, cmd.also);
+        const index = cmd.at < 0 ? this.list.length - 1 : cmd.at;
+        if (index >= this.list.length) return this.openAt(index); // says how many there are
+        this.enter(await this.fetch(this.list[index]), index);
+        return this.reply(undefined, cmd.body);
+      }
       case 'compose':
         if (cmd.to && (THE_OTHER.test(normalize(cmd.to)) || BY_DESCRIPTION.test(normalize(cmd.to)))) return this.reply(cmd.to, cmd.body, cmd.also);
         return this.composer.start({ to: cmd.to, message: cmd.body, about: this.open });
@@ -2595,6 +2653,7 @@ export class Assistant {
       case 'delete_data':
         this.composer.forgetAll();
         this.memory.forget();
+        this.strayWords = '';
         this.remarks = [];
         return {
           say: "Done. I've signed you out and erased everything Tyto stored on this phone.",
@@ -3759,6 +3818,8 @@ export class Assistant {
       const people = this.held.length ? this.held : await this.whoWrote();
       // "There's email from Elle. That one?" "Tell her…" says yes.
       if (this.held.length === 1 && said && (!/\b(?:tell|ask|let|give|answer|write|email|message|text|to|with) (?:him|her)\b/.test(this.heardNow) || !this.held[0].from || soundsHuman(this.held[0].from))) return start(this.held[0]);
+      const person = this.onlyPerson(people, said);
+      if (person) return start(person);
       if (people.length < 2) return (this.expect = 'whose', { say: 'Reply to whose email?' });
       this.choice = { options: people, act: start, asked: 0 };
       this.rivals = people;
@@ -3766,11 +3827,28 @@ export class Assistant {
     }
     const options = this.open ? [] : this.mentioned.map((id) => this.summaryOf(id)).filter((m): m is MailSummary => !!m);
     if (options.length > 1) {
+      const person = this.onlyPerson(options, said);
+      if (person) return start(person);
       this.wanted = start;
       this.heldBody = body ?? '';
       return this.askWhich(options, start);
     }
     return this.withFocus((n) => start(n.message));
+  }
+
+  // "Tell her Wednesday", with one person's email and a club's newsletter. The
+  // name is read out before anything can go.
+  private onlyPerson(options: MailSummary[], said?: string): MailSummary | null {
+    if (!said || !/\b(?:him|her)\b/.test(this.heardNow)) return null;
+    const people = options.filter((m) => m.from && soundsHuman(m.from));
+    if (people.length !== 1 || options.length < 2) return null;
+    // A school or a surgery can be "her" too, so that's asked, once.
+    const asked = this.put.about === options.map((m) => m.id).join() && this.turnCount - this.put.at <= 2;
+    const automatic = (m: MailSummary) => {
+      const full = this.cache.get(m.id);
+      return !!m.from && (isAutomated(m.from) || (!!full && isBulk(full)));
+    };
+    return asked || options.every((m) => m === people[0] || automatic(m)) ? people[0] : null;
   }
 
   private async findExactSentMatch(identifiers: { clientMessageId?: string; sendAttemptId?: string }): Promise<MessageRef | null> {
