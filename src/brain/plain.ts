@@ -19,7 +19,7 @@ const REPLY = [
   new RegExp(`^${LEAD}${BACK}${JOIN} (.+)$`),
   // "Answer yes I will come at three", "write back, we'll go with the pine".
   // Not "answer the question" or "write her a nice note": those describe it.
-  new RegExp(`^${LEAD}(?:(?:answer|write back|reply back)(?: (?:to )?${THEM})?|write ${THEM}(?: back)?) (?!(?:a|an|the|my|his|her|their|number|one|both|all|some|${THEM})\\b)(.+)$`),
+  new RegExp(`^${LEAD}(?:(?:answer|write back|reply back)(?: (?:to )?${THEM})?|write (?:to )?${THEM}(?: back)?) (?!(?:a|an|the|my|his|her|their|number|one|both|all|some|${THEM})\\b)(.+)$`),
   new RegExp(`^${LEAD}(?:tell|let) (?:'?im|'?er|'?em) (?:know )?(?:that )?(.+)$`),
 ];
 // Asking them something: the asking is part of what to write.
@@ -111,6 +111,7 @@ const HEAR = new RegExp(`^${SO}(?:${[
   `(?:can|could|may) i (?:just )?hear ${WHOLE}`,
   `(?:let(?:'s| me| us)|i(?:'d like| want) to) hear ${WHOLE}`,
   `run ${WHOLE} (?:past|by) (?:me|us)`,
+  'now read',
   "what(?:'ve| have)? (?:you|i|we)(?:'ve)? got",
   "what(?:'s| is| does) (?:it|the draft|my (?:reply|message|draft)|the (?:new|short|last) one|the message) say",
 ].join('|')})${AFTER}$`);

@@ -1209,6 +1209,12 @@ export class Composer {
       const words = this.pendingMessage || this.held || this.draft.body;
       return { say: `${words ? `So far you've said: ${words.replace(/[.?!]+$/, '')}. ` : ''}Who should it go to?` };
     }
+    const swap = swapIn(said);
+    const waiting = swap && this.pendingMessage ? applySwap(this.pendingMessage, swap) : null;
+    if (waiting) {
+      this.pendingMessage = waiting;
+      return { say: `Changed. So far you've said: ${waiting.replace(/[.?!]+$/, '')}. Who should it go to?` };
+    }
     if (said.split(' ').length > 3 && /^(?:that's|thats|it's|its|no|not|i said|i meant) .*\bnot\b/.test(said)) return { say: "Let's find who it's for, then we'll fix the words. What's their name?" };
     if (approves(said)) return { say: "I still don't know who it's for. What's their name, or their address?" };
     // "Who does it say it's going to?" is asking, not somebody's name.

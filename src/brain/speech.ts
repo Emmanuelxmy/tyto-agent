@@ -132,6 +132,9 @@ export function swapIn(said: string): Swap | null {
     // "change the meeting to Friday" moves the meeting; "make sure to…" isn't a swap.
     const literal = isLiteral(from);
     if (/^(?:it|that|this|subject|tone|the subject)$/.test(from) || ((article || verb === 'make') && !literal) || DESCRIBES.test(to)) return null;
+    // "Change thirty two to thirty, I already paid him two": the rest is why, not
+    // what to write. Telling them apart is the AI's job.
+    if (/^\S+(?: \S+)? (?:because|cause|cos|coz|since|i|i'm|i've|i'll|we|we're|we've|he|he's|she|she's|they|they're|it's) /.test(to)) return null;
     return { from, to };
   }
   const cued = /^(?:no|nope)\b/.test(said) || /\b(?:instead of|rather than)\b/.test(s);

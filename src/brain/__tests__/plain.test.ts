@@ -1,5 +1,7 @@
 import { Assistant } from '../assistant';
 import { asksWhatsNew, asksWhoTo, dayToChange, replyIn, saysIt, takesItBack, wantsToHear } from '../plain';
+import { isExplicitSend } from '../sendWords';
+import { swapIn } from '../speech';
 import { makeDeps, type FakeEmail } from './fakes';
 
 // What the phone settles by itself: no wait, no cost. Wrong here is worse than
@@ -168,5 +170,33 @@ describe("why won't it go", () => {
     expect(await w.say(q)).toMatch(/waiting for you/);
     await w.say('send');
     expect(w.mail.sent).toHaveLength(1);
+  });
+});
+
+describe('from a second look at how people talk', () => {
+  it('a reason after the new word is not written in', () => {
+    expect(swapIn('change thirty two to thirty i already paid him two')).toBeNull();
+    expect(swapIn('change devon to rohan he is free monday')).toBeNull();
+    expect(swapIn('change thirty two to thirty')).toEqual({ from: 'thirty two', to: 'thirty' });
+    expect(swapIn('change sleepy to quiet')).toEqual({ from: 'sleepy', to: 'quiet' });
+  });
+  it('"write to them" answers the open email', () => {
+    expect(replyIn('write to them hello orla monday morning is good for me')).toBe('hello orla monday morning is good for me');
+    expect(replyIn('write to them about the bill')).toBeNull();
+    expect(replyIn('write to him a nice note')).toBeNull();
+  });
+  it.each(["yes ma'am that's fine send it", 'that sounds just right go ahead and send it', "yeah that's straight send it", 'yes that right send it', 'yes go send', 'yep flick it off send', 'send it too'])('"%s" is a send', (said) => {
+    expect(isExplicitSend(said)).toBe(true);
+  });
+  it.each(['okay can send already', "can't send it", 'go', 'go to the next one', 'yep send her', 'that right', 'no man send it', 'go back and send it', 'send it to too', 'that sounds just wrong send it', 'flick it off', 'man send it tomorrow'])('"%s" is not', (said) => {
+    expect(isExplicitSend(said)).toBe(false);
+  });
+  it('a word can be changed before Tyto knows who it is for', async () => {
+    const w = makeDeps({ emails: [] } as any);
+    const a = new Assistant(w.deps);
+    await a.handle('email zebedee and say he has been a bit sleepy lately');
+    const t = await a.handle('change sleepy to quiet');
+    expect(t.say).toMatch(/he has been a bit quiet lately.*Who should it go to/i);
+    expect(w.mail.sent).toHaveLength(0);
   });
 });

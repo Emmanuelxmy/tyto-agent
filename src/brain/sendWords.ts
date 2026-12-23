@@ -17,17 +17,17 @@ const GOOD = "(?:good|fine|great|perfect|lovely|grand|better|right|okay|ok|brill
 // "actually" or "don't", and what remains must be a whole send by itself, so
 // "send it tomorrow" or "send it to Alex instead" still never sends.
 // What people call whoever they're talking to. Not "butt": that's "but…".
-const FRIENDLY = ['tyto', 'mate', 'love', 'pal', 'dear', 'honey', 'pet', 'hen', 'hun', 'duck', 'darling', 'bud', 'buddy', 'chuck', 'cariad', 'bach', 'bruv', 'bro', 'fam', 'lad', 'lass', 'boss', 'chief', 'petal', 'flower', 'sweetheart', 'sweetie', 'doll', 'cobber', 'yaar'];
+const FRIENDLY = ['tyto', 'mate', 'love', 'pal', 'dear', 'honey', 'pet', 'hen', 'hun', 'duck', 'darling', 'bud', 'buddy', 'chuck', 'cariad', 'bach', 'bruv', 'bro', 'fam', 'lad', 'lass', 'boss', 'chief', 'petal', 'flower', 'sweetheart', 'sweetie', 'doll', 'cobber', 'yaar', "ma'am", 'sir', 'man'];
 const LEADS = [
   'yes', 'yeah', 'yep', 'yup', 'aye', 'si', 'oui', 'ok', 'okay', 'alright', 'all right', 'all good', 'sure', 'great', 'good', 'perfect', 'fine', 'cool', 'lovely', 'nice', 'grand',
   'wonderful', 'excellent', 'brilliant', 'right', 'correct', 'now', 'oh', 'well', 'beauty', 'beaut', 'beautiful', 'champion', 'ace', 'smashing', 'super', 'fab', 'fabulous', 'magic',
   'marvellous', 'marvelous', 'gorgeous', 'amazing', 'awesome', 'fantastic', 'splendid', 'very good', 'very nice', 'much better', 'bet', 'aight', 'righto', 'sweet', 'sorted', 'ideal', 'spot on', 'nice one',
-  `(?:that|it)(?:'?s| is) (?:all |just |very |really )?${GOOD}(?: now)?`, `(?:that |it |this )?(?:looks|sounds|reads) (?:all |very |really )?(?:good|great|fine|perfect|lovely|right|okay|ok|grand)`,
+  `(?:that|it)(?:(?:'?s| is) (?:all |just |very |really )?${GOOD}| (?:right|good|fine|perfect)|(?:'?s| is) straight)(?: now)?`, `(?:that |it |this )?(?:looks|sounds|reads) (?:all |just |very |really )?(?:good|great|fine|perfect|lovely|right|okay|ok|grand)`,
   "that'?ll do", "that'?s (?:(?:her|him|them|it|me|us|everything|all) done|everything|all|done|us|me)", "i(?:'?m| am) (?:happy|good|done)(?: with (?:it|that|this))?", 'i like (?:it|that)',
-  'just', 'please do', 'please', 'do', 'finally', 'obviously', 'then', 'go ahead and', 'go ahead', 'go head and', 'go head', 'deadly', 'sound', 'go on and', 'go on', 'on ye go', 'on you go', 'you can go ahead and', 'you can', 'you may', 'so', 'thanks', 'thank you',
+  'just', 'please do', 'please', 'do', 'finally', 'obviously', 'then', 'go ahead and', 'go ahead', 'go head and', 'go head', 'deadly', 'sound', 'go on and', 'go on', 'go and', 'go', 'flick it off', 'on ye go', 'on you go', 'you can go ahead and', 'you can', 'you may', 'so', 'thanks', 'thank you',
   'off it goes', 'off you go', 'this one', 'that one', 'you', 'you go on and', 'you go ahead and', 'now you can', 'try again', 'yalla', 'canny', 'po', 'ya', "b'?y", ...FRIENDLY,
 ];
-const TAILS = ['please', 'now', 'then', 'already', 'thanks', 'thank you', 'cheers', 'for me', 'off', 'right now', 'right away', 'straight away', 'when you(?:\'re| are) ready', 'go on', 'yes', 'yeah', 'once more', 'innit', 'awa', 'lah', 'po', 'gwaan', ...FRIENDLY];
+const TAILS = ['please', 'now', 'then', 'already', 'thanks', 'thank you', 'cheers', 'for me', 'off', 'right now', 'right away', 'straight away', 'when you(?:\'re| are) ready', 'go on', 'yes', 'yeah', 'once more', 'innit', 'awa', 'lah', 'po', 'gwaan', 'too', 'as well', ...FRIENDLY];
 const anyOf = (words: string[]) => [...words].sort((a, b) => b.length - a.length).join('|');
 const LEAD = new RegExp(`^(?:(?:${anyOf(LEADS)}) )+`);
 const TAIL = new RegExp(`(?: (?:${anyOf(TAILS)}))+$`);
