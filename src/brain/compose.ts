@@ -9,7 +9,7 @@ import type { SpeakOutcome } from '../voice/speaker';
 import { agreedTo, approves, blankKind, blankOut, choose, couldBe, fill, hasBlank, hintsFor, kindName, soft, type Filled, type Unfilled } from './details';
 import { matchCommand, normalize } from './commands';
 import { lostNegation, takenOutNot, unsaidNote } from './drift';
-import { isExplicitSend, isLooseSend, sendsTo } from './sendWords';
+import { isApproval, isExplicitSend, isLooseSend, sendsTo } from './sendWords';
 import { asName, closestWord, type Doubt, lettersFrom, memorySpellings, replaceWord, settleDoubt, spelledCorrection, type SpellingMemory, spellOut } from './spelling';
 import { applySwap, bare, countOf, isLiteral, mendDictation, swapIn, understand } from './speech';
 import type { InputMeta, Turn } from './types';
@@ -100,6 +100,12 @@ const EXACT = /^\s*(?:please\s+)?(?:(?:write|type|put|say)\s+(?:this\s+|exactly\
 export const exactWords = (text: string): string | null => EXACT.exec(text)?.[1].replace(/^["“]+|["”]+$/g, '').trim() || null;
 const REDO = /^(?:redo|redo (?:that|it|the change)|undo the undo)$/;
 const CHECK_SENT = new Set(['check sent', 'check my sent', 'check sent folder', 'check my sent folder', 'check sent mail', 'check sent email', 'check sent emails', 'did it send', 'did that send', 'did it go through', 'did that go through', 'was it sent']);
+// "Did it go?", "has my reply been sent", "did that work". About whether it has
+// left, however it's put. The phone knows; the AI can only guess, and a wrong
+// "not yet" is how somebody sends a thing twice.
+const DID_IT_GO = /^(?:(?:wait|sorry|so|and|but|ok|okay|um|uh|oh|hang on|hold on|just checking|tell me) )*(?:(?:did|has|have|was|is) (?:it|that|this|you|(?:the|my|that) (?:e-?mail|reply|message|one)) (?:just |actually |definitely |already |now )*(?:go|gone|went|send|sent|been sent|work|worked|get sent|got sent|going|go off|go out|gone off|gone out|go through|gone through)(?: (?:it|that|my (?:e-?mail|reply)|off|through|out))?)(?: (?:yet|ok|okay|then|now|or not|to (?:him|her|them)))*$/;
+// "Try again": whatever just failed, not the writing from scratch.
+const ONCE_MORE = /^(?:(?:ok|okay|yes|yeah|please|just|now|well|um|uh|right|can you|could you|let's) )*(?:(?:try|do) (?:(?:it|that|this) )?(?:again|once more|one more time)|(?:try|have|give (?:it|that)) another (?:go|try|shot)|try (?:sending|to send)(?: (?:it|that))?(?: again)?|retry(?: (?:it|that))?)(?: (?:please|now|then|for me))*$/;
 const VERIFY_ADDRESS = new Set([
   'spell', 'spell it', 'spell the address', 'spell email', 'spell the email', 'spell their address',
   'spell recipient', 'spell the recipient', 'verify address', 'verify the address', 'check address',
@@ -110,7 +116,7 @@ const SPELL_SUBJECT = new Set(['spell subject', 'spell the subject', 'spell subj
 const USE_ORIGINAL = new Set(['original', 'use original', 'use my original words', 'keep my original words', 'revert', 'undo edit']);
 const CHANGE = new Set(['change', 'change it', 'edit', 'edit it', 'make a change', 'fix it', 'fix', 'revise', 'revise it', 'change something', 'i want to change it', 'tweak it', 'no']);
 const CHANGE_RECIPIENT = new Set(['change recipient', 'change the recipient', 'different recipient', 'change who it goes to', 'change the person']);
-const START_OVER = new Set(['start over', 'redo', 'redo it', 'rewrite it', 'try again', 'say it again from scratch', 'let me say it again', 'let me try again', 'start again']);
+const START_OVER = new Set(['start over', 'redo', 'redo it', 'rewrite it', 'say it again from scratch', 'let me say it again', 'let me try again', 'start again']);
 // Ends a message that was cut short, using just what was already said.
 const USE_HELD = new Set(["that's all", "that's it", "that's everything", "i'm done", 'done', 'finish', 'finished', 'use it', 'use that']);
 const HELP = new Set(['help', 'help me', 'what can i say', 'what do i say', 'options', 'what are my options', "i'm lost", "i'm stuck"]);
@@ -269,7 +275,7 @@ export const memoryStyle = (initial: string[] = [], save?: (all: string[]) => vo
 };
 
 // Taking Tyto up on a suggestion it just made.
-const ACCEPT = /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|alright|all right|go on|go on then|go ahead|please|do it|do that|good idea|good call|fair enough|that's better|sounds good|sounds better|why not|let's do that|go for it|use that|use it)(?:,? please| then| thanks)?\s*)+$/;
+const ACCEPT = /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|alright|all right|go on|go on then|go ahead|please|do it|do that|good idea|good call|fair enough|that's better|sounds good|sounds better|why not|let's do that|go for it|use that|use it|(?:pop|put|stick|add|chuck|include|write|say|use) (?:it|that|this)(?: (?:in|on|there|too|as well|at the end|on the end|in there))*)(?:,? please| then| thanks)?\s*)+$/;
 
 // First names that are also ordinary words.
 const WORD_NAMES = new Set('will may june april august mark bill grace hope rose pat art faith joy sky summer rob sue frank don dawn max gene guy ray rich bob jack sam ben dean chance drew'.split(' '));
@@ -336,6 +342,12 @@ export class Composer {
   // An earlier attempt may have gone. Rewording the draft doesn't change that, so
   // only a different recipient, a confirmed send or giving the draft up ends it.
   private duplicateRisk = false;
+  // What "try again" means: a remark that couldn't be worked on, or a send that
+  // certainly didn't leave. Forgotten once anything else is said.
+  private retry: { remark: string } | 'send' | null = null;
+  private warning = '';
+  // Warnings about the wording that they have already heard in full.
+  private warned = new Set<string>();
   private lastSendAttempt: SendIdentifiers | null = null;
 
   // A name Tyto is asking them to spell, and whether it has asked this draft.
@@ -439,7 +451,7 @@ export class Composer {
 
   // "Go back" means the previous wording while there is one.
   get canGoBack(): boolean {
-    return (this.step === 'confirm' || this.step === 'change') && this.versions.length > 0;
+    return (this.step === 'confirm' || this.step === 'change' || (this.step === 'message' && !this.held)) && this.versions.length > 0;
   }
 
   // Who the open draft is to, for saying so. Empty if nobody yet.
@@ -703,6 +715,8 @@ export class Composer {
     this.unfinished = '';
     this.duplicateRisk = false;
     this.lastSendAttempt = null;
+    this.retry = null;
+    this.warned.clear();
     this.affirmed = false;
     this.draftVersion += 1;
     this.invalidateReview();
@@ -723,6 +737,7 @@ export class Composer {
       if (opts.identifiers) this.lastSendAttempt = opts.identifiers;
     } else {
       this.lastSendAttempt = null;
+      this.retry = 'send';
     }
     this.invalidateReview();
   }
@@ -913,7 +928,7 @@ export class Composer {
       return { turn: {
         say: this.held
           ? "I haven't written that up yet. Carry on, or tell me that's all and I'll read it back."
-          : "There's nothing to send yet. Go ahead.",
+          : this.canGoBack ? "There's nothing to send yet. Say go back for the one you had, or tell me what it should say." : "There's nothing to send yet. Go ahead.",
         listen: 'dictation',
       } };
     }
@@ -955,6 +970,8 @@ export class Composer {
         if (VERIFY_ADDRESS.has(said) && this.draft.to) {
           return { turn: this.verifyAddressTurn(said, 'What should it say?', 'dictation') };
         }
+        // Started over, and thought better of it.
+        if (this.canGoBack && (UNDO_CHANGE.test(said) || FIRST_VERSION.test(said))) return { turn: this.goBack(false) };
         const switched = await this.switchPerson(said, currentTurnSeq) ?? await this.someoneElse(said, currentTurnSeq);
         if (switched) return { turn: switched };
         if (this.turnSeq !== currentTurnSeq) {
@@ -1321,7 +1338,9 @@ export class Composer {
   // are agreeing to when they say "send".
   readback(): string {
     const body = toSpeakable(this.draft.body);
-    const note = unsaidNote(`${this.draft.reply ? '' : this.draft.subject}\n${this.draft.body}`, [...this.said, ...this.filled.map((f) => f.value)].join(' '));
+    const unheard = unsaidNote(`${this.draft.reply ? '' : this.draft.subject}\n${this.draft.body}`, [...this.said, ...this.filled.map((f) => f.value)].join(' '));
+    const note = this.warned.has(unheard) ? '' : unheard;
+    this.warning = note;
     const lost = this.lostNot === this.draftVersion ? `${takenOutNot} ` : '';
     const check = `${this.tookFrom ? `${this.tookFrom} ` : ''}${lost}${this.said.length && note ? `${note} ` : ''}`;
     const warning = this.duplicateRisk ? DUPLICATE_WARNING : '';
@@ -1360,6 +1379,7 @@ export class Composer {
 
   // A change they took back stays out of later edits, along with their words for it.
   private show(version: Version): void {
+    this.warned.clear(); // other wording, so say again anything it needs checking for
     this.said = [...version.said];
     this.draft.body = version.body;
     if (!this.draft.reply) this.draft.subject = version.subject;
@@ -1377,6 +1397,7 @@ export class Composer {
     this.pendingReadback = { token, draftVersion: version, snapshot };
     this.lastReadbackOutcome = 'pending';
     const say = `${prefix}${this.readback()}`;
+    const warning = this.warning;
     this.tookFrom = '';
     // Everything up to who it goes to (and where, if replies go elsewhere).
     const who = this.replyNote || `${this.draft.toName}${copied(this.draft)}`;
@@ -1385,6 +1406,7 @@ export class Composer {
       say,
       allowVoiceBargeIn: false,
       onSpoken: (outcome: SpeakOutcome, words?: number) => {
+        if (warning && outcome === 'done') this.warned.add(warning);
         const heardWho = outcome === 'done' || words === undefined || words >= mustHear;
         this.recordReadbackOutcome(token, version, snapshot, issuedTurnSeq, outcome, heardWho);
       },
@@ -1457,6 +1479,9 @@ export class Composer {
   }
 
   private async onConfirm(text: string, said: string, priorTurnSeq: number, currentTurnSeq: number): Promise<ComposeOutcome> {
+    const retry = this.retry;
+    this.retry = null;
+    if (retry && typeof retry === 'object' && ONCE_MORE.test(said)) return this.onConfirm(retry.remark, normalize(retry.remark), priorTurnSeq, currentTurnSeq);
     const review = this.completedReadback;
     const lastOutcome = this.lastReadbackOutcome;
     // Consume/invalidate any prior review immediately so a stale turn can never authorize a later send.
@@ -1485,6 +1510,8 @@ export class Composer {
     }
     const spelled = spelledCorrection(text);
     if (spelled) {
+      const already = !spelled.target && `${this.draft.subject} ${this.draft.body}`.match(new RegExp(`(?<![\\p{L}'])${spelled.word}(?![\\p{L}])`, 'iu'))?.[0];
+      if (already) return { turn: this.keepReview(review, currentTurnSeq, { say: `Yes, that's how I have it: ${spellOut(already)}.` }) };
       const target = closestWord(`${this.draft.subject} ${this.draft.body}`, spelled.word, spelled.target);
       if (target) {
         const word = asName(spelled.word, target);
@@ -1509,7 +1536,11 @@ export class Composer {
     }
     if (REDO.test(said) && this.undone.length) return { turn: this.redo() };
 
-    if (CHECK_SENT.has(said)) {
+    // After an unconfirmed send, asking to send again means looking first.
+    const sendsAgain = this.duplicateRisk && (ONCE_MORE.test(said) || /^(?:(?:ok|okay|yes|please|just|now) )*(?:re-?send|send)(?: (?:it|that|this))?(?: (?:again|now|please))*$/.test(said));
+    if (!this.duplicateRisk && DID_IT_GO.test(said)) return { turn: this.keepReview(review, currentTurnSeq, { say: "No, it hasn't been sent." }) };
+    if (retry === 'send' && ONCE_MORE.test(said)) return { turn: this.makeReadbackTurn() };
+    if (CHECK_SENT.has(said) || (this.duplicateRisk && DID_IT_GO.test(said)) || sendsAgain) {
       return {
         checkSent: {
           draft: { ...this.draft, reply: this.draft.reply ? { ...this.draft.reply } : null },
@@ -1585,12 +1616,13 @@ export class Composer {
       this.step = 'change';
       return { turn: { say: 'What should I change?' } };
     }
-    if (NON_AUTHORIZING_AFFIRMATIVES.has(said)) {
+    if (NON_AUTHORIZING_AFFIRMATIVES.has(said) || isApproval(said)) {
       return { turn: this.sayTheWord() };
     }
     // "Hang on, don't, what time did I put?" has a question in it.
     if (BLOCKED_SEND_PHRASE.test(said) && (said.split(' ').length <= 6 || !this.ai.canReview?.())) {
-      return { turn: { say: /\b(?:don't|dont|do not|never|not)\b/.test(said) ? "Okay, I won't." : "I can only send it as it is, right now, so it hasn't gone." } };
+      if (/\b(?:don't|dont|do not|never|not)\b/.test(said)) return { turn: { say: "Okay, I won't." } };
+      return { turn: { say: this.duplicateRisk ? this.blockedSendMessage(lastOutcome) : "I can only send it as it is, right now, so it hasn't gone." } };
     }
     const swapped = this.swapWords(said, text);
     if (swapped) return { turn: swapped };
@@ -1816,6 +1848,7 @@ export class Composer {
       if (!this.ai.canReview?.() || this.moved(startVersion, currentTurnSeq)) return null;
       // The server knows how to do this and didn't answer. Asking it twice more
       // in older ways would only keep them waiting for the same thing.
+      this.retry = { remark: text };
       return { turn: this.keepReview(review, currentTurnSeq, { say: "I heard you, but I couldn't work on that just now. Your draft hasn't changed. Try again in a moment." }) };
     }
     // Kept for good and sent with later drafts, so never anything from an email.
@@ -1860,10 +1893,18 @@ export class Composer {
         this.park();
         return { turn: { say: "Okay, not sent. I've kept it." } };
       case 'elsewhere':
+        if (this.goesThereAlready(result.wants?.command)) return { turn: this.keepReview(review, currentTurnSeq, { say: `${this.recipientWords()}. That's who it's going to.` }) };
         return { turn: this.notFollowing(), unclear: true, ...(result.wants ? { wants: result.wants } : {}) };
       case 'unclear':
         return { turn: this.notFollowing(), unclear: true, asked: true };
     }
+  }
+
+  // "Make sure that goes to Sarah": the person it's already to, so it's a check,
+  // not another email.
+  private goesThereAlready(c: Interpreted['command'] | undefined): boolean {
+    if (!c || (c.kind !== 'reply' && c.kind !== 'compose') || !c.to || c.body) return false;
+    return (c.kind === 'compose' || !!this.draft.reply) && namesFit(this.draft.toName, c.to);
   }
 
   private styleNotes(): string[] {
@@ -1938,7 +1979,7 @@ export class Composer {
     this.originalDictation = '';
     this.draftVersion += 1;
     this.invalidateReview();
-    return { say: 'Okay, say the message again.', listen: 'dictation' };
+    return { say: this.versions.length ? 'Okay, say the message again. Or say go back for the one you had.' : 'Okay, say the message again.', listen: 'dictation' };
   }
 
   private async onChange(text: string, said: string, currentTurnSeq: number): Promise<Turn> {

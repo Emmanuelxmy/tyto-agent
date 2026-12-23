@@ -72,15 +72,15 @@ export function makeMail(emails: FakeEmail[]) {
       const inSent = /(?:^|\s)in:sent\b/.test(query);
       const fromMatch = query.match(/from:(?:"([^"]+)"|(\S+))/);
       const from = (fromMatch?.[1] ?? fromMatch?.[2])?.toLowerCase();
-      const toMatch = query.match(/to:(?:"([^"]+)"|(\S+))/);
-      const to = (toMatch?.[1] ?? toMatch?.[2])?.toLowerCase();
+      const toMatch = query.match(/to:(?:"([^"]+)"|\(([^)]+)\)|(\S+))/);
+      const to = (toMatch?.[1] ?? toMatch?.[2] ?? toMatch?.[3])?.toLowerCase();
       const msgIdMatch = query.match(/rfc822msgid:(\S+)/i);
       const rfcMsgId = msgIdMatch ? stripAngleBrackets(msgIdMatch[1]).toLowerCase() : undefined;
       const after = query.match(/(?:^|\s)after:(\d+)/);
       const before = query.match(/(?:^|\s)before:(\d+)/);
       const subject = query.match(/(?:^|\s)subject:(\S+)/)?.[1].toLowerCase();
       const words = query
-        .replace(/(?:from|to|rfc822msgid):(?:"[^"]+"|\S+)/gi, '')
+        .replace(/(?:from|to|rfc822msgid):(?:"[^"]+"|\([^)]+\)|\S+)/gi, '')
         .split(/\s+/)
         .filter((w) => w && !w.startsWith('-') && !w.includes(':'))
         .map((w) => w.toLowerCase());

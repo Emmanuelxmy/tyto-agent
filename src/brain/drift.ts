@@ -35,7 +35,11 @@ function numbersIn(text: string): Set<number> {
   return out;
 }
 
-export function unsaid(draft: string, said: string): string[] {
+// "Fry day", "wends day": how a recognizer spells a day it half heard.
+const daysMended = (said: string) => said.replace(/\b(mon|tues|wednes|wends|thurs|fri|fry|satur|sun)[ -]day\b/gi, (_, d: string) => `${({ fry: 'fri', wends: 'wednes' } as Record<string, string>)[d.toLowerCase()] ?? d}day`);
+
+export function unsaid(draft: string, heardAs: string): string[] {
+  const said = daysMended(heardAs);
   const heard = numbersIn(said);
   for (const [re, values] of IMPLIED) if (re.test(said.toLowerCase())) values.forEach((v) => heard.add(v));
   const spoken = said.toLowerCase();

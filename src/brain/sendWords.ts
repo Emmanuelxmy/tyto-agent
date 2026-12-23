@@ -34,6 +34,15 @@ const GREETING = /\bsend (?:love|cheers|mate|pal|dear|honey)\b/;
 // Swearing at a send doesn't make it any less of one.
 const core = (said: string) => (GREETING.test(said) ? said : calmed(said).replace(LEAD, '').replace(TAIL, '').trim());
 
+// "Oh that's nice, that", "yep that is great": they like it. Every word has to
+// be approval or courtesy, and it never sends: they are told the word to say.
+const LIKED = /\b(?:good|great|fine|perfect|lovely|nice|grand|wonderful|excellent|brilliant|beautiful|smashing|super|fab|fabulous|marvell?ous|gorgeous|amazing|awesome|fantastic|splendid|better|ideal|spot on|sorted|happy|like|right|correct|okay)\b/;
+export function isApproval(said: string): boolean {
+  if (!LIKED.test(said) || /\bsend\b/.test(said)) return false;
+  const plain = `${calmed(said).replace(/\bthats\b/g, "that's")} `.replace(/ (?:that|it|this|isn't it|aye)(?: (?:is|one))? $/, ' ');
+  return plain.replace(LEAD, '').trim() === '';
+}
+
 export function isExplicitSend(said: string): boolean {
   if (SEND.has(said)) return true;
   const rest = core(said);

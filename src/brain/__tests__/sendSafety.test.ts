@@ -485,17 +485,16 @@ describe('send safety: concurrency, confirmation, connection drop & Sent check',
 
     // Accessible Sent check finds the exact server-accepted message by Message-ID:
     const sentCheck = await a.handle('check sent');
-    expect(sentCheck.say).toMatch(/Confirmed: I found that exact email to Sarah Jones/i);
-    expect(sentCheck.say).toMatch(/cancel/i);
-    expect(a.composer.active).toBe(true);
+    expect(sentCheck.say).toMatch(/Yes, it did go\. I found that exact email to Sarah Jones/i);
+    // Found word for word, so the draft is done with: nothing is left that
+    // could be sent a second time, and nobody has to say "cancel" to be sure.
+    expect(a.composer.active).toBe(false);
     // Genuine confirmation clears the uncertain pending-send record:
     expect(pending.getRaw()).toBeNull();
-
-    // User cancels after confirming it went through:
-    const cancelTurn = await a.handle('cancel');
-    expect(cancelTurn.say).toMatch(/it's gone/i);
-    expect(pending.getRaw()).toBeNull();
-    expect(sendCalls).toBe(1);
+    for (const words of ['send', 'send it again', 'send anyway']) {
+      await a.handle(words);
+      expect(sendCalls).toBe(1);
+    }
   });
 
   it('never mistakes an unrelated recent sent email with the same recipient and subject for the attempted send', async () => {

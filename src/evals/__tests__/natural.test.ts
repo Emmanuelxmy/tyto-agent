@@ -14,6 +14,14 @@
 // same task is used again when the prompt around it has changed. calls.json
 // says which were, and how big every prompt was.
 //
+// Besides { say, interrupt }, a turn can put the person in trouble:
+//   { do: 'silence' }                they say nothing
+//   { do: 'home', partial? }         they go Home, perhaps mid-sentence
+//   { do: 'reopen' }                 they pause or lose the app, and come back
+//   { say, aiDown: true }            Tyto's service can't be reached this turn
+//   { say, mailDown: true }          Gmail can't be reached this turn
+//   { say, send: 'refused' | 'lost' }  the send fails, or goes but isn't confirmed
+//
 // Skipped otherwise: the result depends on whoever gave the answers.
 import { createHash } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
@@ -23,6 +31,7 @@ jest.mock('../../auth/google', () => ({ getIdentityToken: async () => 'token' })
 import { ai } from '../../ai/client';
 import { Assistant } from '../../brain/assistant';
 import { makeDeps } from '../../brain/__tests__/fakes';
+import { GmailError } from '../../gmail/api';
 import { runTask, TaskRequest } from '../../../server/lib/tasks';
 
 const DIR = process.env.NATURAL_DIR ?? '';
@@ -48,6 +57,8 @@ const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 
     let blocked = false;
     let calls = 0;
     let task = '';
+    let aiDown = false;
+    let mailDown = false;
     const via = async (system: string, user: string, schema: any) => {
       const key = hash(`${system}\n${user}`);
       // The last thing they said, without the context that came before it.
@@ -68,6 +79,7 @@ const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 
     };
     global.fetch = (async (_url: string, init: any) => {
       calls += 1;
+      if (aiDown) throw new Error('offline');
       const parsed = TaskRequest.safeParse(JSON.parse(init.body));
       if (!parsed.success) return new Response('{"ok":false}', { status: 400 });
       task = parsed.data.task;
@@ -85,6 +97,11 @@ const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 
     made.deps.contacts.find = async (name: string) => known
       .filter((p) => name.toLowerCase().split(/\s+/).every((w) => p.name.toLowerCase().split(/\s+/).includes(w)))
       .map((p) => ({ name: p.name, email: p.email, score: 5 }));
+    const reachable = made.deps.mail as any;
+    made.deps.mail = Object.fromEntries(Object.entries(reachable).map(([name, fn]: [string, any]) => [name, async (...args: unknown[]) => {
+      if (mailDown) throw new GmailError('network', 0);
+      return fn.apply(reachable, args);
+    }])) as any;
     const state = { settings: false, voice: 'Samantha', before: undefined as string | undefined };
     const voices = ['Samantha', 'Ava', 'Daniel'].map((name) => ({ id: name, name, quality: 'enhanced', accent: name === 'Daniel' ? 'British' : 'American' }));
     const a = new Assistant({
@@ -97,6 +114,7 @@ const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 
     } as any);
 
     const steps: unknown[] = [];
+    let quiet = 0;
     let last: any = a.opener();
     const finish = async (turn: any, tapped: boolean) => {
       turn.onSpoken?.(tapped ? 'stopped' : 'done', tapped ? Math.ceil(turn.say.split(/\s+/).length / 2) : undefined);
@@ -115,12 +133,24 @@ const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 
       }
       const before = calls;
       readings.length = 0;
-      last = await a.handle(t.say);
+      aiDown = !!t.aiDown;
+      mailDown = !!t.mailDown;
+      if (t.send === 'refused') made.mail.onSend(async () => { throw new GmailError('network', 0, '', { notSent: true }); });
+      if (t.send === 'lost') made.mail.onSend(async (msg, thread) => { made.mail.recordServerAccepted(msg, thread); throw new GmailError('network', 0); });
+      if (t.do === 'silence') last = a.onSilence((quiet += 1));
+      else if (t.do === 'home') { const home = await a.goHome(t.partial ?? ''); a.onSessionEnd(); last = { say: home.say }; }
+      else if (t.do === 'reopen') { a.onSessionEnd(); last = a.opener(true); }
+      else { quiet = 0; last = await a.handle(t.say); }
+      made.mail.onSend(null);
+      aiDown = false;
+      mailDown = false;
       if (blocked) break;
       const draft = a.composer.view();
       steps.push({
         ...(more.length ? { tytoCarriedOn: more } : {}),
-        user: t.say, ...(t.interrupt ? { tappedOverPreviousReply: true } : {}),
+        user: t.say ?? `(${t.do}${t.partial ? `, having said: ${t.partial}` : ''})`,
+        ...(t.aiDown ? { aiDown: true } : {}), ...(t.mailDown ? { mailDown: true } : {}), ...(t.send ? { sendGoes: t.send } : {}),
+        ...(t.interrupt ? { tappedOverPreviousReply: true } : {}),
         tyto: last.say || (last.then === 'pause' ? '(paused, silent)' : '(silent, listening)'), aiCalls: calls - before, read: [...readings],
         ...(draft ? { draft: { to: draft.address, body: draft.body, stage: draft.stage } } : {}),
       });

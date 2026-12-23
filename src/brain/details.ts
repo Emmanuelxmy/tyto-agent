@@ -59,6 +59,7 @@ const ON_STREET = `(?:,? (?:on )?(?:\\d{1,5}[A-Za-z]? )?(?:[A-Z][\\w']+ ){1,3}${
 const PLACE = new RegExp([
   `\\b\\d{1,5}[A-Za-z]? (?:[A-Z][\\w']+ ){1,3}${STREET}\\b`,
   `\\b[Rr]oom [A-Z0-9][\\w-]*`,
+  `(?<=\\bon )(?:[A-Z][\\w']+ ){1,3}${STREET}\\b`,
   `(?<=\\b(?:at|in|to|outside|near|from) )(?:the )?(?:[A-Z][\\w'&-]+)(?: (?:(?:of|and|&|the) )?[A-Z][\\w'&-]+){0,4}(?: \\d{1,4}[A-Za-z]?(?![\\d:.]))?${ON_STREET}`,
 ].join('|'), 'g');
 const NOT_A_PLACE = new RegExp(`^(?:the )?(?:${DAYNAME}|${MONTH}|I|I'm|I'll|Mr|Mrs|Ms|Dr|Christmas|Easter|Gmail|Google)\\b`, 'i');

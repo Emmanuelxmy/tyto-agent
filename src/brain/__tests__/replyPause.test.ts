@@ -359,9 +359,14 @@ describe('the same draft through interruption, never mind, resume, correction an
     await h.say('Send it');
     expect(calls).toBe(1);
     expect(h.lastSpoken()).not.toMatch(/^Sent\b/);
+    // Asked to send again, it looks first, finds it, and has nothing left to send.
+    expect(h.lastSpoken()).toMatch(/found that exact email/i);
+    await h.finishSpeaking('done');
+    await h.say('Send it');
+    expect(calls).toBe(1);
     await h.finishSpeaking('done');
     await h.say('Check sent');
-    expect(h.lastSpoken()).toMatch(/found that exact email/i);
+    expect(h.lastSpoken()).toMatch(/last email you sent to Alex Chen/i);
     expect(calls).toBe(1);
   });
 });

@@ -1776,6 +1776,8 @@ export class Assistant {
       return this.composer.redirectToPerson(who);
     }
 
+    const detail = stage === 'review' ? this.theirDetail(said) : null;
+    if (detail) return detail;
     const heard = stage === 'dictating' ? said : bare(understand(text).said);
     const asks = stage === 'review' && this.replyingTo && !this.composer.owns(said) && !this.composer.isEdit(said) && (THEIRS.test(said) || !this.deps.ai.canReview?.()) ? this.questionOf(heard) : null;
     if (asks && (asks.kind === 'which' || asks.kind === 'look')) {
@@ -1853,6 +1855,26 @@ export class Assistant {
     };
     if (c.kind === 'previous' || LEAVES_DRAFT.has(c.kind) || ('of' in c && c.of) || (c.kind === 'reply' && c.to)) return this.setAside(act);
     return null;
+  }
+
+  // "What time did she suggest?", "where is it?", with their reply open. The
+  // sentence that says so, from the email being answered; needs no connection.
+  // Null when that isn't plain, or they mean their own words.
+  private theirDetail(said: string): Turn | null {
+    const m = this.composer.isReply ? this.replyingTo : null;
+    const asked = m && said.match(/^(?:(?:wait|sorry|um|uh|ok|okay|so|and|but|hang on|hold on|remind me|oh) )*(what time|what day|what date|where|how much)(?:'s| is| was| did| does| do| would| has)? (.+)$/);
+    if (!asked || /\b(?:i|my|we|me|mine|draft|reply)\b/.test(asked[2])) return null;
+    const about = /^(?:it|that|this)(?: again)?$/.test(asked[2]);
+    if (!about && !/\b(?:she|he|they|it|that|this)\b/.test(asked[2]) && !asked[2].split(' ').some((w) => isFrom(m!, w))) return null;
+    const kind = ({ 'what time': 'time', 'what day': 'day', 'what date': 'day', where: 'place', 'how much': 'amount' } as const)[asked[1] as 'where'];
+    // "What day's that?" with a day in their own reply means theirs.
+    if (about && detailsIn({ ...m!, body: this.composer.view()?.body ?? '' }, this.now).some((d) => d.kind === kind)) return null;
+    // Anything more particular ("what time does the party end") is for someone who understands it.
+    if (!about && asked[2].replace(/\b(?:again|for|say|said|suggest(?:ed)?|want(?:ed)?|ask(?:ed)?|mention(?:ed)?|give|gave|put|they|she|he|it|is|was|that|this|to meet|me|to come|to)\b/g, '').split(' ').some((w) => w && !isFrom(m!, w))) return null;
+    const lines = [...new Set(detailsIn(m!, this.now).filter((d) => d.kind === kind).map((d) => d.sentence))];
+    if (!lines.length || lines.length > 2) return null;
+    this.composer.invalidateReview();
+    return { say: `${spokenName(m!.from)} wrote, ${spokenTime(m!.date, this.now)}: “${clip(lines.join(' ')).text}” ${this.whereDraftWas()}`.trim() };
   }
 
   private async emailFor(who: string): Promise<MailSummary | null> {
@@ -2684,7 +2706,19 @@ export class Assistant {
     }
     this.gistOf = n.message.id;
     this.expect = 'read_full';
-    return { say: `${say} There's more.` };
+    return { say: `${say}${this.andWhen(n)} There's more.` };
+  }
+
+  // "Would you like to come for supper next week?" isn't the point without
+  // "Thursday at half past six". Their sentence for it, when the main point has
+  // no time in it and the email plainly gives one.
+  private andWhen({ message, digest }: Noted): string {
+    const [point] = digest.points;
+    if (!point || digest.bulk) return '';
+    const found = detailsIn(message, this.now).filter((d) => d.kind === 'time');
+    if (!found.length || found.some((d) => point.quote.includes(d.sentence) || d.sentence.includes(point.quote))) return '';
+    const dated = dateSentences(digest).filter((s) => found.some((d) => d.sentence === s) && detailsIn({ ...message, body: s }, this.now).some((d) => d.kind === 'day'));
+    return dated.length ? ` And: “${clip(dated[0]).text}”` : '';
   }
 
   private get readsInFull(): boolean {
@@ -3292,14 +3326,15 @@ export class Assistant {
         if (targetIds?.clientMessageId) {
           const matched = await this.findExactSentMatch(targetIds);
           if (matched) {
+            // It's in Sent, word for word, so the draft has done its job.
+            if (identifiers) this.composer.markSent();
+            await this.keepDraft();
             await this.clearPendingSend();
-            return {
-              say: `Confirmed: I found that exact email to ${draft.toName} in your Sent folder. Say "cancel" to discard your draft.`,
-            };
+            return { say: `Yes, it did go. I found that exact email to ${draft.toName} in your Sent folder.` };
           }
           // Not found: preserve uncertainty and never claim it didn't send.
           return {
-            say: 'I didn\'t find that exact message in Sent, so I still can\'t be sure it didn\'t send. Say "read it back" then "send anyway", "edit", or "cancel".',
+            say: 'I didn\'t find that exact message in Sent, so I still can\'t be sure it didn\'t send. Sending again could send a duplicate. Say "read it back" then "send anyway", "edit", or "cancel".',
           };
         }
         return {
@@ -3331,6 +3366,12 @@ export class Assistant {
         return { say: `Latest sent mail: ${lines.join(' ')} I can't match the exact message automatically. Say "dismiss" to clear the warning.` };
       }
 
+      // "Did I already reply to her?", with a reply to her open: what's in Sent.
+      const drafted = this.composer.view();
+      if (drafted?.address && (!to || isFrom({ from: { name: drafted.toName, email: drafted.address } } as MailSummary, plainName(to)))
+        && /\b(?:already|sent (?:mail|folder|items|box|e-?mails?)|(?:i|we) (?:ever )?(?:reply|replied|answer(?:ed)?|write|written|e-?mail(?:ed)?|respond(?:ed)?|get back|got back))\b/.test(this.heardNow)) {
+        return await this.alreadyWrote(drafted.address, drafted.toName);
+      }
       // "Did that go?" about the draft they were just working on.
       if (!to && (this.composer.active || this.parkedAt === this.turnCount)) return { say: "No, that one hasn't been sent." };
       const who = to && capital(plainName(to));
@@ -3339,6 +3380,9 @@ export class Assistant {
       const last = await this.deps.mail.message(ref.id);
       const name = last.to[0] ? spokenName(last.to[0]) : who;
       const topic = about(last);
+      if (/\bwhat (?:did|have|had) i (?:just |actually |already )?(?:say|said|write|wrote|written|put|tell|told|send|sent)\b/.test(this.heardNow) && last.body.trim()) {
+        return this.mentionParked({ say: `You wrote${name ? ` to ${name}` : ''}, ${spokenTime(last.date, this.now)}: “${clip(toSpeakable(last.body), 600).text}”` });
+      }
       return this.mentionParked({ say: `The last email you sent${name ? ` to ${name}` : ''}${topic ? ` was about ${topic}, and` : ''} went ${spokenTime(last.date, this.now)}.` });
     } catch (e) {
       if (e instanceof GmailError && (e.code === 'signed_out' || e.code === 'auth')) throw e;
@@ -3348,6 +3392,18 @@ export class Assistant {
           : 'I couldn\'t check your Sent folder right now. Try again in a moment.',
       };
     }
+  }
+
+  private async alreadyWrote(address: string, name: string): Promise<Turn> {
+    const here = `Your ${this.composer.isReply ? 'reply' : 'email'} is still here, not sent.`;
+    const [ref] = await this.deps.mail.search(`in:sent to:${address}`, 1);
+    if (!ref) return { say: `No, I can't find anything you've sent to ${name}. ${here}` };
+    const last = await this.deps.mail.message(ref.id);
+    const when = `${spokenTime(last.date, this.now)}${about(last) ? `, about ${about(last)}` : ''}`;
+    const theirs = this.composer.isReply ? this.replyingTo : null;
+    return { say: theirs && last.date < theirs.date
+      ? `Not since ${name}'s email. The last one you sent was ${when}. ${here}`
+      : `Yes. You wrote to ${name} ${when}. ${here}` };
   }
 
   private async send(draft: ReadyDraft, identifiers: SendIdentifiers): Promise<Turn> {
