@@ -71,9 +71,9 @@ async function talk() {
 const FIXED_WORDS = /^Nothing is known about it\.$/;
 
 const ALLOWED: Record<string, string[]> = {
-  interpret: ['task', 'v', 'text', 'asked', 'situation', 'recent', 'log'],
+  interpret: ['task', 'v', 'text', 'asked', 'situation', 'recent', 'log', 'can'],
   draft: ['task', 'v', 'dictation', 'isReply', 'greet', 'style', 'hints'],
-  review: ['task', 'v', 'log', 'situation', 'text', 'subject', 'body', 'isReply', 'said', 'greet', 'style', 'hints'],
+  review: ['task', 'v', 'log', 'situation', 'text', 'subject', 'body', 'isReply', 'said', 'greet', 'style', 'hints', 'can'],
   revise: ['task', 'v', 'subject', 'body', 'instruction', 'isReply', 'said', 'greet', 'style', 'hints'],
   confirm: ['task', 'text', 'subject', 'body'],
 };
@@ -89,6 +89,8 @@ it.each([
     expect(Object.keys(body).filter((k) => !ALLOWED[body.task as string].includes(k))).toEqual([]);
     expect(JSON.stringify(body)).not.toMatch(SENTINELS);
     if (body.hints) expect(body.hints).toMatch(FIXED_WORDS);
+    // What the app can do, in two fixed words.
+    if (body.can) expect(body.can).toEqual(['orient', 'repair']);
   }
   // The account of what has happened did travel, so the check above covered it.
   expect(sent.some((b) => Array.isArray(b.log) && b.log.length > 2)).toBe(true);

@@ -2,6 +2,7 @@ import { diagnostics } from '../voice/diagnostics';
 import { getIdentityToken } from '../auth/google';
 import { SERVER_URL } from '../config';
 import type { Command } from '../brain/commands';
+import type { OrientKind, Repair } from '../brain/moment';
 
 // Talks to Tyto's server (server/api/ai.ts), which holds the Anthropic key.
 // Every function returns null on any failure — offline, timeout, refusal,
@@ -15,6 +16,16 @@ import type { Command } from '../brain/commands';
 // src/brain/__tests__/privacy.test.ts before changing what is sent.
 
 const TIMEOUT_MS = 12000;
+
+// What this app can carry out that older ones can't. A server that knows these
+// words may answer with the kinds they stand for; an older one ignores the
+// field. Fixed words only: nothing about the person or their mail.
+export const CAN = ['orient', 'repair'];
+
+// Command kinds not yet in brain/commands.ts.
+export type AwareCommand = { kind: 'orient'; ask: OrientKind } | { kind: 'repair'; repair: Repair };
+const aware = (command: AwareCommand) => ({ command: command as unknown as Command });
+const ASPECTS: readonly string[] = ['happened', 'where', 'worked', 'listening', 'saying', 'sent', 'out', 'next'] satisfies OrientKind[];
 
 // Server input ceilings (server/lib/tasks.ts). Callers check these instead of
 // silently truncating long dictation, drafts, or edit instructions.
@@ -118,6 +129,7 @@ interface RawInterpretation {
   say: string | null;
   then?: Omit<RawInterpretation, 'say' | 'then'> | null; // v: 3
   also?: string[] | null; // v: 5
+  aspect?: string | null; // can: 'orient'
 }
 
 // Map the model's answer onto a Command, dropping anything malformed.
@@ -141,6 +153,13 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
   const target = name ?? text;
   const of = target ? { of: { name: target, ...also } } : {};
   switch (raw.kind) {
+    // They asked where they stand. The AI names the question; the phone answers.
+    case 'orient':
+      return aware({ kind: 'orient', ask: (ASPECTS.includes(raw.aspect ?? '') ? raw.aspect : 'where') as OrientKind });
+    case 'misheard':
+      return aware({ kind: 'repair', repair: { kind: 'heard_wrong' } });
+    case 'not_for_me':
+      return aware({ kind: 'repair', repair: { kind: 'not_for_you' } });
     case 'open':
       return Number.isInteger(raw.number) && (raw.number as number) > 0
         ? { command: { kind: 'open', index: (raw.number as number) - 1 } }
@@ -228,6 +247,7 @@ export async function interpret(text: string, asked: string, situation: string, 
     task: 'interpret', v: protocol, text: clean, asked: asked.slice(0, 500), situation: situation.slice(0, 500),
     recent: recent.slice(protocol >= 4 ? -6 : -3).map((s) => s.slice(0, 200)),
     ...(protocol >= 5 ? logOf(log) : {}),
+    ...(protocol >= 6 ? { can: CAN } : {}),
   });
   // An older server turns a newer version down; step back until one is taken.
   let raw: RawInterpretation | null = null;
@@ -296,7 +316,8 @@ export type Review = (
   | { kind: 'question' | 'clarify'; say: string }
   | { kind: 'suggest'; say: string; draft: Draft }
   | { kind: 'missing'; missing: string }
-  | { kind: 'revise'; draft: Draft }
+  // `say`: the answer to a question they asked in the same breath as the change.
+  | { kind: 'revise'; draft: Draft; say?: string }
 ) & { remember?: string };
 
 // Lasting writing preferences they've stated, in their own words.
@@ -317,7 +338,7 @@ export async function reviewDraft(text: string, draft: Draft, isReply: boolean, 
   const clean = text.trim();
   if (writer === 'old' || !clean || clean.length > AI_LIMITS.interpretText || draft.body.length > AI_LIMITS.body || draft.subject.length > AI_LIMITS.subject) return null;
   const raw = await call<{ kind: string; subject: string | null; body: string | null; missing: string | null; say: string | null; remember?: string | null; command?: RawInterpretation | null }>({
-    task: 'review', v: 2, text: clean, subject: draft.subject, body: draft.body, isReply, said: history(said),
+    task: 'review', v: 2, can: CAN, text: clean, subject: draft.subject, body: draft.body, isReply, said: history(said),
     ...(greet ? { greet: true } : {}), ...styleOf(style), ...logOf(context.log), ...hintsOf(context.hints), ...(context.situation ? { situation: context.situation.slice(0, 500) } : {}),
   });
   if (!raw || typeof raw.kind !== 'string') return null;
@@ -332,7 +353,8 @@ function readReview(raw: { kind: string; subject: string | null; body: string | 
       const missing = str(raw.missing, 80)?.replace(/[.?!\s]+$/, '');
       if (missing) return { kind: 'missing', missing };
       const next = toDraft({ subject: raw.subject ?? (isReply ? '' : draft.subject), body: raw.body ?? '' }, isReply);
-      return next ? { kind: 'revise', draft: next } : null;
+      const answered = str(raw.say, 400);
+      return next ? { kind: 'revise', draft: next, ...(answered ? { say: answered } : {}) } : null;
     }
     case 'question': case 'clarify': {
       const say = str(raw.say, 400);

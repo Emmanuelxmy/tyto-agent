@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
-import { chooseTier, FAST_DEADLINE_MS, fastThenSmart, policyFrom, SERVER_BUDGET_MS, SMART_DEADLINE_MS, smartThenFast, smartWithBackup, type Call, type Tier } from './route';
+import { chooseTier, FAST_DEADLINE_MS, fastThenSmart, policyFrom, SERVER_BUDGET_MS, SMART_DEADLINE_MS, smartThenFast, smartWithBackup, type Call, type InterpretationLike, type Tier } from './route';
 
 // Sonnet is the main model. Haiku takes plain commands ("next", "what's new"),
 // and is the fallback if Sonnet fails or is too slow (see route.ts). AI_ROUTING=legacy restores the old Haiku-first
@@ -24,6 +24,12 @@ const TIERS: Record<Tier, { model: string; effort: Effort }> = {
 // anyway, so Sonnet writes at medium effort unless AI_WRITE_EFFORT says otherwise.
 const WRITE_EFFORT = effortFrom(process.env.AI_WRITE_EFFORT, 'medium');
 const WRITING_TASKS = new Set(['draft', 'review', 'revise']);
+
+// Off unless set. 'alongside' asks the fast model at the same moment as the
+// smart one, so when Sonnet misses its deadline the answer is already waiting
+// instead of being started with two and a half seconds left. It costs one
+// Haiku call more per Sonnet call.
+const BACKUP = process.env.AI_BACKUP === 'alongside';
 
 // How long Anthropic keeps the instructions ready after each use. They are the
 // same for everyone, so all callers share them. Five minutes is cheapest while
@@ -50,6 +56,9 @@ export const TaskRequest = z.discriminatedUnion('task', [
     text: short(1500).min(1),
     asked: short(500).default(''),
     situation: short(500).default(''),
+    // What this app can carry out beyond v: 6, as fixed words (see CAN). Words
+    // this server doesn't know are ignored, and so is the field by older servers.
+    can: z.array(short(24)).max(12).optional(),
   }),
   z.object({
     task: z.literal('confirm'),
@@ -89,6 +98,7 @@ export const TaskRequest = z.discriminatedUnion('task', [
     v: z.literal(2).optional(),
     log: z.array(short(240)).max(10).optional(),
     situation: short(500).optional(),
+    can: z.array(short(24)).max(12).optional(),
     // Lasting preferences they've stated about how they write, in their words.
     style: z.array(short(200)).max(8).optional(),
   }),
@@ -586,6 +596,70 @@ ${ABOUT_TYTO}
 Only for question, suggest, clarify and elsewhere without a command:`],
 ]);
 
+// ─── Apps that send `can` ────────────────────────────────────────────────────
+// Everything above is what apps without it get, byte for byte: never edit it for
+// their sake (src/ai/__tests__/tasksOldRequests.test.ts). These prompts are the
+// v: 6 and review v: 2 ones with a few lines changed.
+
+// 'orient': it can answer where-things-stand questions from its own facts.
+// 'repair': it can act on "that's not what I said" and "I wasn't talking to you".
+export interface Can { orient: boolean; repair: boolean }
+export function canFrom(words: string[] | undefined): Can | null {
+  return words?.length ? { orient: words.includes('orient'), repair: words.includes('repair') } : null;
+}
+
+// The questions themselves are OrientKind in the app's src/brain/moment.ts.
+export const ASPECTS = ['happened', 'where', 'worked', 'listening', 'saying', 'sent', 'out', 'next'] as const;
+
+function choiceFor(can: Can) {
+  const kinds = [...Choice6.shape.kind.options, ...(can.orient ? ['orient' as const] : []), ...(can.repair ? ['misheard' as const, 'not_for_me' as const] : [])];
+  const choice = Choice5.extend({ kind: z.enum(kinds) });
+  return can.orient ? choice.extend({ aspect: z.enum(ASPECTS).nullable() }) : choice;
+}
+export function interpretationFor(can: Can) {
+  const choice = choiceFor(can);
+  return choice.extend({ say: z.string().nullable(), then: choice.nullable() });
+}
+export const reviewFor = (can: Can) => ReviewDecision2.extend({ command: choiceFor(can).nullable() });
+
+const ORIENT = `- orient: they want to know where they stand with Tyto: what just happened, whether it worked or sent, whether it's listening or broken, what they'd got so far, how to get out, what to do now. Indirect counts ("is this thing on", "have I broken it"). aspect = happened, where, worked, listening, saying, sent, out or next; say null, the phone answers. Asking about an email to someone they name is check_sent. aspect is null for other kinds.\n`;
+const REPAIR = `- misheard: they say Tyto got their words wrong ("that's not what I said"). wrong is for doing the wrong thing.
+- not_for_me: they're plainly talking to someone else, not to Tyto. say null.\n`;
+const added = (can: Can) => (can.orient ? ORIENT : '') + (can.repair ? REPAIR : '');
+
+const CHOOSING = 'Choosing. If Tyto just asked which email and they started on something else, do that instead.';
+const DESCRIBED = `${CHOOSING} If they pick one by describing it ("the plumber one"), use find, with their description as name and also.`;
+const SETTINGS_BY_SIGHT: [string, string] = [
+  'Settings is a button above Home, or say "open settings": voice, speed, reading, signing out, deleting data, help. Voices, speed and how much gets read can all be changed just by asking.',
+  'Say "open settings" for voice, speed, reading, signing out, deleting data and help.',
+];
+
+export const interpretSystemFor = (can: Can): string => swapIn(INTERPRET6_SYSTEM, [
+  ['- A sentence can stop short; fill it in when the meaning is clear.', '- A sentence can stop short; fill it in when the meaning is clear. If it breaks off before the point ("and can you tell her that"), use chat and say "Go on."'],
+  [CHOOSING, DESCRIBED],
+  ['Tyto itself\n', `Tyto itself\n${added(can)}`],
+  SETTINGS_BY_SIGHT,
+  ['- Answer, then stop.', '- Answer their real question first, then stop. Plain words, nothing that relies on seeing the screen.'],
+]);
+
+export const reviewSystemFor = (can: Can): string => swapIn(REVIEW2_SYSTEM, [
+  // The same choices and the same account of Tyto as the main prompt.
+  ['mark_read: the same. undo.', `mark_read, mark_unread, star, unstar: the same. undo.
+  For all of these, number = its 1-based position when they pick it that way. Several at once: the same kind, with name if they say whose.
+- starred: hear their starred or flagged email.`],
+  ['- compose: a new email. If', '- reply_all: answer everyone on the email being discussed, only when they say everyone, all, or the whole group. text = as for reply.\n- compose: a new email. If'],
+  [CHOOSING, DESCRIBED],
+  ['Tyto itself\n', `Tyto itself\n${added(can)}`],
+  ['Reads, finds, answers, writes, archives and bins Gmail, one email at a time.', 'Reads, finds, answers (one person or everyone), writes, stars, archives and bins Gmail. It can archive several at once, after checking; it bins one at a time.'],
+  SETTINGS_BY_SIGHT,
+  ['Never pick send for anything hesitant or conditional.', 'Plain approval with nothing to change ("sounds good", "that\'s fine") is send too: the phone then asks them for the word. Never pick send for anything hesitant or conditional.'],
+  ['Put one short question in say. Don\'t change the draft.', 'Put one short question in say. Don\'t change the draft. Also when they break off before the point ("and can you tell her that"): ask just that ("Tell her what?").'],
+  ['how Tyto works. Say what in command;', `how Tyto works${can.orient ? ', where things stand with Tyto' : ''}${can.repair ? ', Tyto mishearing them, words meant for someone else' : ''}. Say what in command;`],
+  ['- An instruction like "and ask whether I should bring anything" adds to the draft where it reads naturally; it never replaces what\'s there.', `- A new point ("and ask whether I should bring anything") is added where it reads naturally. A whole new message replaces the body only when they say so ("scrap that, just say…") or it plainly says the same thing over. If you can't tell, add: none of their words should vanish unasked.
+- If they ask something and change something in one breath, pick revise and answer the question in say.`],
+  ['Only for question, suggest, clarify and elsewhere without a command:', 'Only for question, suggest, clarify, elsewhere without a command, and a revise that also answers a question. Nothing that relies on seeing the screen.'],
+]);
+
 // ─── Calls ───────────────────────────────────────────────────────────────────
 
 export class RefusedError extends Error {}
@@ -643,8 +717,9 @@ export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = 
   const smart = chooseTier(req, policy) === 'smart';
   // Sonnet-first: one call, with the fast model only if Sonnet fails.
   // Legacy: the old pairings (both models at once, or fast then smart).
+  const sonnetFirst = <T>(call: Call<T>): Promise<T> => (BACKUP ? smartWithBackup(call) : smartThenFast(call));
   const firstChoice = <T>(call: Call<T>): Promise<T> =>
-    policy === 'sonnet-first' ? (smart ? smartThenFast(call) : call('fast', {})) : smart ? smartWithBackup(call) : call('fast', {});
+    policy === 'sonnet-first' ? (smart ? sonnetFirst(call) : call('fast', {})) : smart ? smartWithBackup(call) : call('fast', {});
   const styled = (style?: string[]) => (style?.length ? `How they like to write (they told you): ${style.map((x) => `"${x}"`).join(', ')}\n` : '');
   const named = (greet?: boolean) => (greet ? 'They named the person they are writing to. The name is kept private: write [name] exactly where you would use it.\n' : '');
 
@@ -656,12 +731,13 @@ export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = 
         const recent = req.v >= 4 ? req.recent : req.recent?.slice(-3);
         const before = recent?.length ? `Their recent requests, oldest first: ${recent.map((r) => `"${r}"`).join(', ')}\n` : '';
         const system = req.v === 6 ? INTERPRET6_SYSTEM : req.v === 5 ? INTERPRET5_SYSTEM : req.v === 4 ? INTERPRET4_SYSTEM : req.v === 3 ? INTERPRET3_SYSTEM : INTERPRET2_SYSTEM;
-        const call = caller(
-          system,
+        const can = req.v === 6 ? canFrom(req.can) : null;
+        const call = caller<z.ZodType<InterpretationLike>>(
+          can ? interpretSystemFor(can) : system,
           `${soFar(req.log)}Situation: ${req.situation || 'Nothing is open.'}\n${before}Tyto just asked: ${req.asked || '(nothing in particular)'}\nThe person said: ${req.text}`,
-          req.v === 6 ? Interpretation6 : req.v === 5 ? Interpretation5 : req.v === 4 ? Interpretation4 : req.v === 3 ? Interpretation3 : Interpretation2,
+          can ? interpretationFor(can) : req.v === 6 ? Interpretation6 : req.v === 5 ? Interpretation5 : req.v === 4 ? Interpretation4 : req.v === 3 ? Interpretation3 : Interpretation2,
         );
-        if (policy === 'sonnet-first' && smart) return smartThenFast(call);
+        if (policy === 'sonnet-first' && smart) return sonnetFirst(call);
         return smart ? smartWithBackup(call) : fastThenSmart(req.text, call);
       }
       const call = caller(
@@ -669,7 +745,7 @@ export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = 
         `Situation: ${req.situation || 'Nothing is open.'}\nTyto just asked: ${req.asked || '(nothing in particular)'}\nThe person said: ${req.text}`,
         Interpretation,
       );
-      if (policy === 'sonnet-first' && smart) return smartThenFast(call);
+      if (policy === 'sonnet-first' && smart) return sonnetFirst(call);
       return smart ? smartWithBackup(call) : fastThenSmart(req.text, call);
     }
     case 'confirm':
@@ -689,10 +765,11 @@ export async function runTask(req: TaskRequest, via: typeof ask = ask, policy = 
       const [asked, ...changes] = req.said;
       const history = `${asked ? `What they first asked for: ${asked}\n` : ''}${changes.length ? `Changes since, oldest first: ${changes.map((c) => `"${c}"`).join(', ')}\n` : ''}`;
       if (req.v === 2) {
-        return firstChoice(caller(
-          withBlanks(REVIEW2_SYSTEM, req.hints),
+        const can = canFrom(req.can);
+        return firstChoice(caller<z.ZodType>(
+          withBlanks(can ? reviewSystemFor(can) : REVIEW2_SYSTEM, req.hints),
           `${soFar(req.log)}${like(req.hints)}${req.situation ? `Situation: ${req.situation}\n` : ''}${req.isReply ? 'This draft is a reply.\n' : ''}${named(req.greet)}${styled(req.style)}${history}Subject: ${req.subject}\nBody:\n"""\n${req.body}\n"""\n\nThey just said: ${req.text}`,
-          ReviewDecision2,
+          can ? reviewFor(can) : ReviewDecision2,
         ));
       }
       return firstChoice(caller(
