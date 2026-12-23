@@ -18,9 +18,9 @@ import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
 import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VOICES_ARE } from '../voice/voices';
 import { asksForReadback, asSpoken, Composer, DID_IT_GO, sentTo, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
-import { askedOf, asksFirst, asksWhatsNew, replyIn } from './plain';
+import { asksWhoTo, askedOf, asksFirst, asksWhatsNew, replyIn } from './plain';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
-import { differentSenders, isFrom, oneLetterOut, pick, pickByText, pickExactly, plainName, pickDescribed, refersBack, soundsLikeSender } from './references';
+import { differentSenders, isFrom, nearlyNamed, oneLetterOut, pick, pickByText, pickExactly, plainName, pickDescribed, refersBack, soundsLikeSender } from './references';
 import { isAutomated } from '../gmail/contacts';
 import { applySwap, bare, eitherOr, isComplaint, isWrong, JUST_ACKNOWLEDGING, lookFor, meantInstead, mentions, pastComplaint, TOO_LONG, understand, WANTS_LESS_TALK } from './speech';
 import { closestWord, memorySpellings, type SpellingMemory } from './spelling';
@@ -1148,7 +1148,9 @@ export class Assistant {
       // The same answer twice running is no answer at all.
       const repeated = 'turn' in outcome && this.composer.active && !!outcome.turn.say && outcome.turn.say === this.lastDraftSay
         // Asking to hear it again is getting exactly what they want.
-        && !asksForReadback(text);
+        && !asksForReadback(text)
+        // So is asking who it's for, however often they need to.
+        && !asksWhoTo(said);
       if (repeated) {
         const stuck = this.stuckInDraft();
         if (stuck) return stuck;
@@ -1451,7 +1453,19 @@ export class Assistant {
       const fixed = await this.composer.handle(said);
       return 'turn' in fixed ? fixed.turn : turn;
     }
-    if (heldBody && !this.choice && ai.command.kind === 'resume_draft' && !this.composer.parkedName) return (this.expect = 'whose', { say: `So far you've said: ${heldBody.replace(/[.?!]+$/, '')}. Who is it for?` });
+    // "Go back to it", "add that I'll bring the cake", with words held for nobody
+    // yet: those are what they mean.
+    const goesOn = heldBody && !this.composer.parkedName && (ai.command.kind === 'resume_draft' || ai.command.kind === 'back') ? ai.command : null;
+    if (goesOn && 'change' in goesOn && goesOn.change) {
+      this.expect = null;
+      this.choice = null;
+      this.wanted = null;
+      return this.reply(undefined, goesOn.change);
+    }
+    if (goesOn && !this.choice) {
+      this.wanted = wanted;
+      return (this.expect = 'whose', { say: `So far you've said: ${heldBody.replace(/[.?!]+$/, '')}. Who is it for?` });
+    }
     if (!SIDE_QUESTIONS.has(ai.command.kind)) {
       this.expect = null;
       this.choice = null;
@@ -1641,7 +1655,7 @@ export class Assistant {
   }
 
   private orientation(ask: OrientAsk, m: Moment): Turn | null {
-    const say = orient(ask.kind, m);
+    const say = orient(ask.kind, m, ask.lost);
     if (!say) return null;
     this.composer.questionAnswered();
     // A question that would do something lasting has to be the last thing heard.
@@ -3102,7 +3116,8 @@ export class Assistant {
     // A shop is never offered as somebody's daughter: the next thing they say
     // could be a message to her.
     if (described && !human.length) return (this.expect = 'whose', { say: `${lost.say} What's their name?` });
-    const people = human.length ? human : real.length ? real : everyone;
+    const near = described ? [] : real.filter((m) => nearlyNamed(m, clues.join(' ')));
+    const people = human.length ? human : near.length === 1 ? near : real.length ? real : everyone;
     if (!people.length) return lost;
     const act = wanted ?? this.lostAct ?? ((m: MailSummary) => this.tell(m));
     this.choice = { options: people, act, asked: 0 };

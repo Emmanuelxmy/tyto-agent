@@ -32,6 +32,9 @@ const ASKS: { kind: OrientKind; sure: boolean; said: RegExp }[] = [
 // the last bit" has one; "are you there on Thursday" doesn't.
 const REQUEST = /^(?:and |then |can you |could you |please |just |now |i said |well )*(?:read|tell|open|check|reply|answer|carry|keep|go|start|play|archive|delete|bin|next|repeat|send|give|find|show|stop|undo|change|make|say that|whats? (?:new|in|did|does|has)|who)\b/;
 
+// They say they're lost, so what to do comes with where they are.
+const LOST = /\b(?:lost|confused|muddled|disoriented|mixed up|no idea|dont know|dont understand|not sure)\b/;
+
 const plainly = (said: string) => said.replace(/'/g, '').replace(/\b(?:cos|cuz)\b/g, 'because').trim();
 
 function trimmed(said: string): string[] {
@@ -67,8 +70,11 @@ export function orientAsked(heard: string, doing: Moment['doing']): OrientAsk | 
   const certain = (ask: { kind: OrientKind; sure: boolean }) => doing !== 'dictating' || ask.sure;
   // "Where was I?" in the middle of writing means the words.
   const meant = (kind: OrientKind, way: string): OrientKind => (kind === 'where' && (doing === 'dictating' || doing === 'review' || doing === 'ready') && /\b(?:where (?:was|were) (?:i|we)|lost my place)\b/.test(way) ? 'saying' : kind);
+  // "What was I doing before the phone rang?", "where was I, I lost it".
+  const before = /^((?:(?:sorry|so|oh|um|wait|now|and|right) )*(?:what (?:was|were) (?:i|we) (?:doing|saying|writing)|where (?:was|were) (?:i|we)|where did (?:i|we) get to)) (?:before|when|until|i(?:ve)? lost|its gone|i forget|i forgot|i cant)\b/.exec(said)?.[1];
+  if (before && doing !== 'dictating') return { kind: 'saying', sure: true, rest: '' };
   const whole = plainAsk(said);
-  if (whole) return { kind: meant(whole.kind, said), sure: certain(whole), rest: '' };
+  if (whole) return { kind: meant(whole.kind, said), sure: certain(whole), rest: '', ...(LOST.test(said) ? { lost: true } : {}) };
   // Two in a breath: "hello are you there what happened". The last one counts.
   // Or a question, and then something to do.
   for (let i = words.length - 1; i >= 1; i--) {
@@ -76,6 +82,8 @@ export function orientAsked(heard: string, doing: Moment['doing']): OrientAsk | 
     if (!first) continue;
     const rest = words.slice(i).join(' ');
     const second = plainAsk(rest);
+    // "Has he got it, I'm confused": the question is the first one.
+    if (second && LOST.test(rest) && !LOST.test(words.slice(0, i).join(' '))) return { kind: meant(first.kind, said), sure: certain(first), rest: '', lost: true };
     if (second) return { kind: meant(second.kind, rest), sure: certain(first) || certain(second), rest: '' };
     if (!certain(first) || !REQUEST.test(rest)) return null;
     // The rest keeps the apostrophes it was said with.
@@ -200,6 +208,8 @@ function worked(m: Moment): string {
 
 function sent(m: Moment): string {
   const { send } = m;
+  // Tried, and it certainly didn't leave: not the same as never having tried.
+  if (drafting(m) && !m.draft?.mayHaveGone && send?.kind === 'send_failed' && (!m.last || m.last.kind === 'send_failed')) return 'No, it didn\'t send. Your draft is safe. Say "try again".';
   if (m.doing === 'sending') return "It's going now. I'll say when it's gone.";
   if (drafting(m)) {
     if (m.draft?.mayHaveGone) return `${state(m)} Say "check sent" and I'll look.`;
@@ -236,7 +246,7 @@ function out(m: Moment): string {
 }
 
 // The answer: what is true, then at most the one word that moves them on.
-export function orient(kind: OrientKind, m: Moment): string {
+export function orient(kind: OrientKind, m: Moment, lost = false): string {
   switch (kind) {
     case 'happened': {
       const h = latest(m);
@@ -245,7 +255,7 @@ export function orient(kind: OrientKind, m: Moment): string {
     // Someone new, or who has just been misunderstood, also hears what to do.
     case 'where': {
       const parked = m.parked && !drafting(m) ? ` Your draft to ${m.parked} is set aside.` : '';
-      const help = m.doing === 'nothing' || m.doing === 'choosing' || m.doing === 'dictating' || m.doing === 'ready' || m.isNew || m.misses > 0;
+      const help = lost || m.doing === 'nothing' || m.doing === 'choosing' || m.doing === 'dictating' || m.isNew || m.misses > 0;
       if (m.doing === 'choosing') return `${state(m)} Which one?`;
       return `${state(m)}${parked}${m.doing === 'confirming' || !help ? '' : ` ${nudge(m)}`}`;
     }

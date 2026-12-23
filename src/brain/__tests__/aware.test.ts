@@ -286,3 +286,57 @@ describe('more ways of asking', () => {
     expect(r.mail.sent).toHaveLength(0);
   });
 });
+
+describe('carrying on', () => {
+  const two = () => {
+    const r = makeDeps({ emails: [
+      { ...INBOX[0], id: 'p', from: 'Margaret Ellis <margaret@example.com>', subject: 'Your tomatoes', body: 'Shall I keep watering them?' },
+      { ...INBOX[1], id: 'q', from: 'Luis <luis@example.com>', subject: 'Photos', body: 'Here are the photos.' },
+    ] });
+    return { ...r, a: new Assistant(r.deps) };
+  };
+
+  it('words kept through Home are there when they ask, and when they add to them', async () => {
+    const { a, deps, mail } = two();
+    await a.handle('reply saying thank you for the water');
+    await a.goHome();
+    expect(a.opener(true).say).toMatch(/thank you for the water.*Who's it for\?/);
+    expect((await a.handle('what was i doing before the telephone rang i lost it')).say).toMatch(/thank you for the water/);
+    deps.ai.interpret = async () => ({ command: { kind: 'resume_draft', change: 'I bring you the cake' } });
+    await a.handle('and say also i bring the cake');
+    const turn = await a.handle('Margaret');
+    expect(turn.say).toMatch(/^Your reply to Margaret Ellis\..*thank you for the water.*I bring you the cake/i);
+    expect(mail.sent).toHaveLength(0);
+  });
+
+  it('a name in another language is offered, and said to be a guess', async () => {
+    const { a } = two();
+    expect((await a.handle('is there anything from margarita')).say).toBe("I couldn't find any email from margarita. There's email from Margaret Ellis. That one?");
+    expect((await a.handle('tell her yes please')).say).toMatch(/^Your reply to Margaret Ellis\./);
+  });
+
+  it('after a send that failed, "has he got it" says it failed', async () => {
+    const { say, mail, a } = rig();
+    await say('email sarah'); await say('the cake is ready');
+    mail.failSendOnce(new GmailError('network', 0, 'sending', { notSent: true }));
+    await say('send');
+    expect(await say("so has she got it or not i'm confused")).toBe('No, it didn\'t send. Your draft is safe. Say "try again".');
+    expect(a.view().draft?.body).toMatch(/cake/);
+    expect(await say('try again')).toMatch(/the cake is ready/i);
+    await say('send');
+    expect(mail.sent).toHaveLength(1);
+  });
+
+  it('who the reply is going to, however it is put', async () => {
+    const { say } = rig();
+    await say("what's new"); await say('reply to the first one'); await say('thursday is fine');
+    for (const ask of ["who's that addressed to", 'who is this going to', "wait who's it for"]) expect([ask, await say(ask)]).toEqual([ask, expect.stringMatching(/Sarah Jones/)]);
+  });
+
+  it('"status" is answered in one short sentence', async () => {
+    const { say } = rig();
+    await say('email sarah'); await say('the cake is ready');
+    expect(await say('status')).toBe('Your email to Sarah Jones is written, not sent.');
+    expect(await say("i'm lost")).toBe('Your email to Sarah Jones is written, not sent. Say send, or tell me what to change.');
+  });
+});

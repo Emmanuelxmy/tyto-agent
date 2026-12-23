@@ -71,6 +71,8 @@ export interface OrientAsk {
   sure: boolean;
   // Anything else said in the same breath: "are you there? read it back".
   rest: string;
+  // They said they were lost or confused.
+  lost?: boolean;
 }
 
 // ── Repair (repair.ts) ───────────────────────────────────────────────────────

@@ -500,6 +500,7 @@ export class Composer {
     if (NEW_EMAIL.test(said)) return false;
     if (isExplicitSend(said) || isLooseSend(said) || (this.step === 'confirm' && this.figureIn(said))) return true;
     return [RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, NOT_NOW, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
+      || WHO_TO.test(said) || asksWhoTo(said)
       || UNDO_CHANGE.test(said) || REDO.test(said) || SAYS_NOW.test(said) || !!exactWords(said) || FIRST_VERSION.test(said) || BLOCKED_SEND_PHRASE.test(said);
   }
 

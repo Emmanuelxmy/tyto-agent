@@ -51,6 +51,16 @@ const alike = (a: string, b: string): boolean => {
   return a === b || same >= 9 || soundOf(a) === soundOf(b);
 };
 
+// "Margarita", and there's a Margaret: one name in two languages, or half heard.
+// Never taken for the same person, only the one worth asking about first.
+export function nearlyNamed(m: MailSummary, said: string): boolean {
+  return words(said).some((w) => words(spokenName(m.from)).some((t) => {
+    let same = 0;
+    while (same < w.length && w[same] === t[same]) same++;
+    return same >= 5 && same >= 0.6 * Math.max(w.length, t.length);
+  }));
+}
+
 // Nobody is called what they said, but this one's name sounds like it, or their
 // address has it: "the foodbank", "Kaz" for Caz. Only ever a guess, and said to
 // be one, or followed by the name being read out.
