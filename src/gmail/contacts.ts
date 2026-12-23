@@ -186,7 +186,8 @@ export async function findContacts(gmail: Gmail, rawName: string, hint = ''): Pr
   // Part of the search failing is fine if the rest finds someone; otherwise
   // the failure is reported rather than passed off as "nobody by that name".
   let failure: unknown = null;
-  const orNone = (e: unknown) => { failure = e; return []; };
+  const failed = (e: unknown) => { if ((e as { code?: string })?.code !== 'not_found' || !failure) failure = e; };
+  const orNone = (e: unknown) => { failed(e); return []; };
   const [me, sent, received] = await Promise.all([
     gmail.myAddress().catch(() => ''),
     gmail.search(`in:sent to:${q}`, 15).catch(orNone),
@@ -203,7 +204,7 @@ export async function findContacts(gmail: Gmail, rawName: string, hint = ''): Pr
       try {
         headers = await gmail.headers(id, fields);
       } catch (e) {
-        failure = e;
+        failed(e);
         return false;
       }
       const seen = new Set<string>();
@@ -280,7 +281,11 @@ export async function findContacts(gmail: Gmail, rawName: string, hint = ''): Pr
   }
 
   if (!buckets.size && failure) throw failure;
-  return Array.from(buckets.values()).sort((a, b) => b.score - a.score);
+  const found = Array.from(buckets.values()).sort((a, b) => b.score - a.score);
+  // Part of the search failed, so the person they meant may be the one not
+  // seen. Nobody here is taken without asking. A deleted email hides no one.
+  const partial = !!failure && (failure as { code?: string }).code !== 'not_found';
+  return partial ? found.map((c) => ({ ...c, guess: true })) : found;
 }
 
 // Name tokens derived from the signed-in Gmail address so iOS speech
