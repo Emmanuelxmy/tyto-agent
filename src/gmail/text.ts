@@ -127,7 +127,8 @@ export function htmlToText(html: string): string {
   s = s.replace(/<blockquote[\s\S]*?<\/blockquote>/gi, '\n');
   s = s.replace(/<div[^>]*class="?gmail_quote[\s\S]*$/i, '');
   // Signature blocks, which the plain part marks with "-- " and these by name.
-  s = s.replace(/<(?:div|pre)[^>]*class="(?:gmail|moz)[_-]signature[\s\S]*$/i, '');
+  // Not when something was forwarded beneath it.
+  if (!/moz-forward-container|forwarded message/i.test(s)) s = s.replace(/<(?:div|pre)[^>]*class="(?:gmail|moz)[_-]signature[\s\S]*$/i, '');
   s = s.replace(/<br\s*\/?>/gi, '\n');
   s = s.replace(/<\/(p|div|li|tr|h[1-6]|table|ul|ol|section|article|header|footer)>/gi, '\n');
   s = s.replace(/<(p|div|li|tr|h[1-6]|table|ul|ol)[^>]*>/gi, '\n');
