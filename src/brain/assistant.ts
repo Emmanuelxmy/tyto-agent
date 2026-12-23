@@ -17,7 +17,7 @@ import { clocksIn, dayNow, detailsIn, hintsFor, madeUpGap } from './details';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
 import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VOICES_ARE } from '../voice/voices';
-import { asksForReadback, asSpoken, Composer, DID_IT_GO, sentTo, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
+import { asksForReadback, asSpoken, Composer, DID_IT_GO, sentTo, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory, ONCE_MORE } from './compose';
 import { asksWhoTo, askedOf, asksFirst, asksWhatsNew, replyIn } from './plain';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
 import { differentSenders, isFrom, nearlyNamed, oneLetterOut, pick, pickByText, pickExactly, plainName, pickDescribed, refersBack, soundsLikeSender } from './references';
@@ -1005,6 +1005,10 @@ export class Assistant {
     leave_draft: 'Tyto asked whether to set the draft email aside and leave it.',
   };
 
+  // What they last asked for, if Gmail failed it, so "try again" can mean it.
+  private again: { text: string; expect: Expectation } | null = null;
+  private gmailFailed = false;
+
   async handle(text: string, meta?: InputMeta): Promise<Turn> {
     if (meta?.signal?.aborted) return { say: '', quiet: true };
     if (this.sendInFlight) {
@@ -1025,7 +1029,16 @@ export class Assistant {
     this.justMissed = false;
     const news = this.lateNews;
     const before = this.standing();
-    const turn = await this.current(() => this.guard(() => this.route(text, meta)), meta?.signal);
+    let asked = text;
+    if (this.again && !this.composer.active && ONCE_MORE.test(normalize(text))) {
+      asked = this.again.text;
+      this.expect = this.again.expect;
+    }
+    const expecting = this.expect;
+    this.gmailFailed = false;
+    const turn = await this.current(() => this.guard(() => this.route(asked, meta)), meta?.signal);
+    // Never a "yes" that files, bins or signs out: that is asked afresh.
+    this.again = this.gmailFailed && !(expecting && NEEDS_FRESH_YES.has(expecting)) ? { text: asked, expect: expecting } : null;
     this.keepDraft();
     this.noteWhatChanged(before, text);
     this.remarks = [...this.remarks, { said: normalize(text), at: this.now, understood: !this.justMissed, interrupted: !!meta?.interruptedSpeech }].slice(-8);
@@ -1045,6 +1058,7 @@ export class Assistant {
     if (this.sendInFlight) await this.sendDone;
     if (!this.nonStop) return this.unheardReceipt && wanted() ? this.receipt(this.unheardReceipt) : null;
     let dropped = false;
+    this.gmailFailed = false;
     const turn = await this.current(() => this.guard(async () => {
       if (this.open && this.partIndex < this.parts.length - 1) return this.readOpen(this.partIndex + 1);
       const ref = this.list[this.openIndex + 1];
@@ -1063,6 +1077,7 @@ export class Assistant {
       dropped = true;
       return { say: '' };
     }));
+    if (this.gmailFailed) this.again = { text: 'continue', expect: null };
     return dropped ? null : turn;
   }
 
@@ -1079,6 +1094,7 @@ export class Assistant {
       this.leadIn = '';
       if (e instanceof GmailError && e.code === 'network') this.note('no_connection');
       if (e instanceof GmailError) {
+        this.gmailFailed = ['network', 'server', 'rate', 'unknown'].includes(e.code);
         return this.remember({ say: this.voiceOver ? e.spoken.replace('Tap the screen', 'Double-tap') : e.spoken, then: e.code === 'signed_out' || e.code === 'auth' ? 'end' : 'listen' });
       }
       console.warn('[assistant]', e);
@@ -2881,6 +2897,7 @@ export class Assistant {
     }
     if (failed.length === TABS.length && firstError) throw firstError;
     if (failed.length > 0) {
+      this.gmailFailed = true;
       return { say: `Nothing new in your main inbox, but I couldn't check ${describeTabNames(failed)} right now, so the check isn't complete. Try again in a moment.` };
     }
     // Last look, in case something is unread that Gmail filed under no tab.
@@ -3383,6 +3400,7 @@ export class Assistant {
     if (authError) throw authError;
     if (!tabs.length) {
       if (failed.length) {
+        this.gmailFailed = true;
         return { say: `I couldn't check ${describeTabNames(failed)} right now. Try again in a moment.` };
       }
       return { say: 'No more unread email in your other tabs.' };
@@ -3975,6 +3993,7 @@ export class Assistant {
       return this.mentionParked({ say: `The last email you sent${name ? ` to ${name}` : ''}${topic ? ` was about ${topic}, and` : ''} went ${spokenTime(last.date, this.now)}.` });
     } catch (e) {
       if (e instanceof GmailError && (e.code === 'signed_out' || e.code === 'auth')) throw e;
+      this.gmailFailed = !draft;
       return {
         say: draft
           ? 'I couldn\'t check Sent right now. Draft kept. Say "check sent", "read it back", or "cancel".'
