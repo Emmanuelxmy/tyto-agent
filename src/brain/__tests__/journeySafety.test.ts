@@ -855,13 +855,13 @@ it('changed after an unconfirmed send, then closed by iOS: still not mistaken fo
   expect((await second.handle('read it back')).say).toMatch(/saddle stays/);
 });
 
-it('the same words to the same person under a new subject: says they went, and still warns', async () => {
+it('the same words to the same person under a new subject: says they went, and keeps the draft', async () => {
   const a = app();
   a.loseTheAnswer();
-  await a.say('reply to owen', 'the kettle is fine', 'send');
-  if (!a.mail.sent.length) await a.say('email owen', 'the kettle is fine', 'send');
-  await a.say('change the subject to kitchen things');
+  await a.say('email owen', 'the kettle is fine', 'send', 'change it', 'the subject', 'kitchen things');
+  expect(await a.say('read it back')).toMatch(/Subject: Kitchen things\..*kettle is fine/i);
   const said = await a.say('check sent');
-  expect(said).not.toMatch(/hasn't been sent/);
+  expect(said).toMatch(/those words did go to Owen Brown/);
+  expect(await a.say('read it back')).toMatch(/kettle is fine/);
   expect(a.mail.sent).toHaveLength(1);
 });

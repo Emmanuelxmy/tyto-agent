@@ -829,7 +829,7 @@ export class Composer {
     this.step = 'confirm';
     this.duplicateRisk = !!opts.ambiguous;
     this.lastSendAttempt = opts.ambiguous ? (opts.identifiers ?? null) : null;
-    this.attemptOf = wordingOf(this.draft);
+    this.attemptOf = this.lastSendAttempt ? wordingOf(this.draft) : '';
     this.invalidateReview();
   }
 
