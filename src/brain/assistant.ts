@@ -8,11 +8,11 @@ import { type Address, shortSubject, splitSentences, spokenName, spokenTime, toS
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, type FileAct, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
 import { namedRequest } from './namedRequest';
-import { dayNow, detailsIn, hintsFor } from './details';
+import { dayNow, detailsIn, hintsFor, madeUpGap } from './details';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
 import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VOICES_ARE } from '../voice/voices';
-import { asSpoken, Composer, sentTo, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
+import { asksForReadback, asSpoken, Composer, sentTo, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
 import { differentSenders, isFrom, oneLetterOut, pick, pickByText, pickExactly, plainName, pickDescribed, soundsLikeSender } from './references';
 import { isAutomated } from '../gmail/contacts';
@@ -575,7 +575,7 @@ export class Assistant {
     const pending = this.unresolvedPendingSend;
     if (pending) {
       // A draft edited after the attempt is not what may be in Sent.
-      const attempted = saved.duplicateRisk || pending.state === 'in_flight';
+      const attempted = (saved.duplicateRisk || pending.state === 'in_flight') && !(saved.changedSince && saved.changedSince === pending.sendAttemptId);
       saved.duplicateRisk = true;
       if (attempted && pending.clientMessageId && pending.sendAttemptId) {
         saved.attempt = { clientMessageId: pending.clientMessageId, sendAttemptId: pending.sendAttemptId };
@@ -1074,7 +1074,9 @@ export class Assistant {
         return this.noteDraftTurn(outcome.turn, true);
       }
       // The same answer twice running is no answer at all.
-      const repeated = 'turn' in outcome && this.composer.active && !!outcome.turn.say && outcome.turn.say === this.lastDraftSay;
+      const repeated = 'turn' in outcome && this.composer.active && !!outcome.turn.say && outcome.turn.say === this.lastDraftSay
+        // Asking to hear it again is getting exactly what they want.
+        && !asksForReadback(text);
       if (repeated) {
         const stuck = this.stuckInDraft();
         if (stuck) return stuck;
@@ -1157,6 +1159,8 @@ export class Assistant {
     // A plain command. One that names somebody only counts if they're found.
     let lost: Turn | null = null;
     if (local?.kind === 'reply' && !local.to && heldBody) this.heldBody = heldBody;
+    // "Reply saying the kettle's fine." "Whose email?" "Email Sam."
+    if (local?.kind === 'compose' && local.to && !local.body && heldBody) local.body = heldBody;
     if (local && wanted && choice && ABOUT_CHOICES.has(local.kind) && !(local.kind === 'resume_draft' && this.composer.parkedName)) {
       keep();
       return this.stillWhich(choice, heldBody);
@@ -1352,6 +1356,9 @@ export class Assistant {
       return { say: ai.say };
     }
     const heldBody = this.heldBody;
+    // Never a gap the AI made up as something they said.
+    if ('body' in ai.command && ai.command.body && madeUpGap(ai.command.body) && !madeUpGap(said)) delete ai.command.body;
+    if (ai.command.kind === 'compose' && ai.command.to && !ai.command.body && heldBody) ai.command.body = heldBody;
     if (wanted && this.choice && ABOUT_CHOICES.has(ai.command.kind) && !('of' in ai.command && ai.command.of)
       && !(ai.command.kind === 'resume_draft' && this.composer.parkedName)) return this.stillWhich(this.choice, heldBody);
     const described = this.choice && await this.describedAmong(this.choice.options, ai.command);
@@ -3410,7 +3417,7 @@ export class Assistant {
       ({ draft, identifiers } = unsure);
     }
     try {
-      const targetIds = identifiers ?? (this.unresolvedPendingSend?.clientMessageId
+      const targetIds = identifiers ?? (draft && this.composer.earlierAttempt) ?? (this.unresolvedPendingSend?.clientMessageId
         ? {
             clientMessageId: this.unresolvedPendingSend.clientMessageId,
             sendAttemptId: this.unresolvedPendingSend.sendAttemptId,
@@ -3420,6 +3427,8 @@ export class Assistant {
       if (draft) {
         // Changed since the attempt: what's in Sent is the earlier email, not this.
         if (!identifiers && targetIds?.clientMessageId && (await this.findExactSentMatch(targetIds))) {
+          if (this.composer.sameMessage) return { say: `Yes, those words did go to ${draft.toName}. They're in your Sent folder, under a different subject. I've kept this draft in case you want it too.` };
+          this.composer.settleRisk();
           await this.clearPendingSend();
           return { say: `Your earlier email is in your Sent folder. This draft to ${draft.toName} has changed since, and it hasn't been sent.` };
         }

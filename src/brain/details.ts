@@ -19,6 +19,8 @@ export interface Filled { blank: string; value: string }
 const KINDS: DetailKind[] = ['time', 'day', 'amount', 'place', 'number', 'link', 'words'];
 const BLANK = /\[email (time|day|amount|place|number|link|words)(?:: ?([^\]\n]{1,60}))?\]/gi;
 export const blankKind = (blank: string) => blank.match(/^\[email (\w+)/i)?.[1].toLowerCase() as DetailKind | undefined;
+// "[your name]": a gap the AI made up, which nothing here can fill.
+export const madeUpGap = (text: string) => /\[(?:your|my|the|their|his|her|insert|recipient|sender|name|e-?mail|phone|address|date|day|time|place|location|subject|unknown|company|number|amount|link|details?|x+)\b[^\]\n]{0,40}\]/i.test(text.replace(BLANK, '').replace(/\[name\]/gi, ''));
 export const hasBlank = (text: string) => text.search(BLANK) >= 0;
 
 const HOUR = '(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
