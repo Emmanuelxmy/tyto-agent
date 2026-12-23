@@ -70,6 +70,9 @@ export type ListenResult =
       // They were already talking when the microphone opened, so the first
       // words are missing and what is left may mean the opposite.
       lostStart?: boolean;
+      // The recognizer stopped by itself while they were still talking, so the
+      // last words are missing: "send it tomorrow" can arrive as "send it".
+      cutShort?: boolean;
       // A name in dictation the recognizer wasn't sure how to spell.
       doubt?: Doubt;
     }
@@ -170,6 +173,8 @@ const CUT_WORDS_MS = 2500;
 // leave them waiting for the whole no-speech time (up to 20 seconds).
 const UNWORDED_PAUSE_MS = 3500;
 const MAX_UNWORDED_ASKS = 2;
+// Sound this soon before the recognizer stopped by itself: they were mid-sentence.
+const CUT_SHORT_MS = 400;
 // A turn that iOS ends early with nothing said is reopened quietly.
 const MAX_QUIET_REOPENS = 4;
 const AFTER_TONE_MS = 400;
@@ -931,7 +936,10 @@ export class Listener {
     if (!rawAlts.length) return;
     const raw = rawAlts[0].transcript;
     const now = Date.now();
-    const check = this.echo.isRealBargeInSpeech(raw, now);
+    // Deciding whether to cut Tyto off is strict. Once they have, everything
+    // that isn't plainly echo is theirs, even where they repeat Tyto's words.
+    const theirs = b.triggered ? this.filterEchoAlternatives(rawAlts, now, b.echoPrefix).cleaned[0]?.transcript : undefined;
+    const check = b.triggered ? { triggered: !!theirs, cleaned: theirs ?? '' } : this.echo.isRealBargeInSpeech(raw, now);
     if (!check.triggered) {
       diagnostics.record({ kind: 'barge_in_echo_rejected', mode: 'barge_in' });
       return;
@@ -1103,7 +1111,8 @@ export class Listener {
       return this.settle({ kind: 'error', reason: 'other' });
     }
 
-    if (!s.nativeStarted && s.reopens > 0 && !said && now - s.askedAt > MIC_START_TIMEOUT_MS) {
+    // The same for a microphone being reopened, or a dictation restarted.
+    if (!s.nativeStarted && (s.reopens > 0 || s.restartCount > 0) && !said && now - s.askedAt > MIC_START_TIMEOUT_MS) {
       return this.settle({ kind: 'error', reason: 'other' });
     }
 
@@ -1210,6 +1219,12 @@ export class Listener {
     };
   }
 
+  // Ended by iOS, an error or the time limit, not by the person going quiet.
+  private cutShort(s: Session): boolean {
+    const stoppedOnThem = s.intent === 'listening' || s.trigger === 'max_length';
+    return stoppedOnThem && s.lastSpeechEnergyAt > 0 && (s.stoppedAt ?? Date.now()) - s.lastSpeechEnergyAt < CUT_SHORT_MS;
+  }
+
   private settleWithText(s: Session, settledBy: SettledBy = 'other') {
     if (this.session !== s) return;
     // It was only a noise after all. Their turn isn't over: listen again, unspoken.
@@ -1268,6 +1283,7 @@ export class Listener {
             ...(s.endpointProfile ? { endpointProfile: s.endpointProfile } : {}),
             ...(s.echoFiltered ? { echoFiltered: true } : {}),
             ...(this.lostStart(s) ? { lostStart: true } : {}),
+            ...(this.cutShort(s) ? { cutShort: true } : {}),
             ...(s.interruptedSpeech ? { interruptedSpeech: true, bargeInMs: s.bargeInMs } : {}),
             ...(s.restartCount ? { restartCount: s.restartCount } : {}),
             ...(doubt ? { doubt } : {}),
