@@ -5,7 +5,7 @@ import { spokenName } from './text';
 // one", "Tremblay", "his work email". All on the phone: these are people from
 // the user's mailbox, so none of it may go to the AI.
 
-const PERSONAL = new Set(['gmail', 'googlemail', 'hotmail', 'outlook', 'live', 'msn', 'yahoo', 'ymail', 'icloud', 'me', 'mac', 'aol', 'proton', 'protonmail', 'videotron', 'bell', 'sympatico', 'gmx', 'fastmail']);
+export const PERSONAL = new Set(['gmail', 'googlemail', 'hotmail', 'outlook', 'live', 'msn', 'yahoo', 'ymail', 'icloud', 'me', 'mac', 'aol', 'proton', 'protonmail', 'videotron', 'bell', 'sympatico', 'gmx', 'fastmail']);
 const WORK_WORDS = new Set(['work', 'job', 'office', 'professional', 'business', 'company', 'school', 'university', 'uni', 'college']);
 const PERSONAL_WORDS = new Set(['personal', 'private', 'home']);
 const FILLER = new Set(('a an the one ones person guy from at with in on of for to and no not yes i mean meant want it is its '

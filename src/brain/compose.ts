@@ -92,6 +92,7 @@ const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read tha
 // "Um read it again", "read it me once more". Hearing it again changes nothing.
 const asksForReadback = (text: string): boolean => {
   const { said, restarted } = understand(text);
+  if (SAYS_NOW.test(said)) return !restarted;
   const plain = bare(said).replace(/ (?:once more|one more time|again|back)$/, '');
   return !restarted && /^(?:read|say|play) (?:(?:it|that|the draft|the whole thing)(?: (?:back|to|for))?(?: me)?|me (?:it|that|the draft))$/.test(plain);
 };
@@ -103,7 +104,12 @@ const CHECK_SENT = new Set(['check sent', 'check my sent', 'check sent folder', 
 // "Did it go?", "has my reply been sent", "did that work". About whether it has
 // left, however it's put. The phone knows; the AI can only guess, and a wrong
 // "not yet" is how somebody sends a thing twice.
-const DID_IT_GO = /^(?:(?:wait|sorry|so|and|but|ok|okay|um|uh|oh|hang on|hold on|just checking|tell me) )*(?:(?:did|has|have|was|is) (?:it|that|this|you|(?:the|my|that) (?:e-?mail|reply|message|one)) (?:just |actually |definitely |already |now )*(?:go|gone|went|send|sent|been sent|work|worked|get sent|got sent|going|go off|go out|gone off|gone out|go through|gone through)(?: (?:it|that|my (?:e-?mail|reply)|off|through|out))?)(?: (?:yet|ok|okay|then|now|or not|to (?:him|her|them)))*$/;
+const DID_IT_GO = /^(?:(?:wait|sorry|so|and|but|ok|okay|um|uh|oh|hang on|hold on|just checking|tell me) )*(?:(?:did|has|have|was|is) (?:it|that|this|you|(?:the|my|that) (?:e-?mail|reply|message|one)) (?:just |actually |definitely |already |now )*(?:go|gone|went|send|sent|been sent|work|worked|get sent|got sent|going|go off|go out|gone off|gone out|go through|gone through)(?: (?:it|that|my (?:e-?mail|reply)|off|through|out))?|(?:did|has|have) (?:she|he|they|\S+) (?:get|got|gotten|receive|received) (?:it|that|this|my reply))(?: (?:yet|ok|okay|then|now|or not|to (?:him|her|them)))*$/;
+const ABOUT_SENDING = /\b(?:sent|send|sending|gone|went|not yet|received|delivered|got it)\b/i;
+// "What does it say now?": the draft they're working on.
+const SAYS_NOW = /^(?:(?:so|and|ok|okay|right|wait) )*(?:what(?:'s|s| is| does)? it (?:say|says|saying|read)|how(?:'s| is| does)? it (?:read|reading))(?: now| so far| at the minute)*$/;
+// They're off to do something else about it, not unhappy with the wording.
+const WALKING_AWAY = /\b(?:leave (?:it|that)|never ?mind|forget|don't bother|not bother(?:ing)?|(?:i'll|i will) (?:just )?(?:text|call|ring|phone|tell|see|do it))\b/;
 // "Try again": whatever just failed, not the writing from scratch.
 const ONCE_MORE = /^(?:(?:ok|okay|yes|yeah|please|just|now|well|um|uh|right|can you|could you|let's) )*(?:(?:try|do) (?:(?:it|that|this) )?(?:again|once more|one more time)|(?:try|have|give (?:it|that)) another (?:go|try|shot)|try (?:sending|to send)(?: (?:it|that))?(?: again)?|retry(?: (?:it|that))?)(?: (?:please|now|then|for me))*$/;
 const VERIFY_ADDRESS = new Set([
@@ -345,7 +351,7 @@ export class Composer {
   // What "try again" means: a remark that couldn't be worked on, or a send that
   // certainly didn't leave. Forgotten once anything else is said.
   private retry: { remark: string } | 'send' | null = null;
-  private warning = '';
+  private warnings: string[] = [];
   // Warnings about the wording that they have already heard in full.
   private warned = new Set<string>();
   private lastSendAttempt: SendIdentifiers | null = null;
@@ -386,6 +392,17 @@ export class Composer {
 
   get sending(): boolean {
     return this.step === 'sending';
+  }
+
+  // The open draft, when a send of it was never confirmed.
+  get unconfirmed(): { draft: ReadyDraft; identifiers: SendIdentifiers | null } | null {
+    if (!this.step || !this.duplicateRisk) return null;
+    return { draft: { ...this.draft, reply: this.draft.reply ? { ...this.draft.reply } : null }, identifiers: this.lastSendAttempt };
+  }
+
+  // "Not sent", but only when that's known.
+  private get unsent(): string {
+    return this.duplicateRisk ? '' : ', not sent';
   }
 
   get hasDuplicateRisk(): boolean {
@@ -436,7 +453,7 @@ export class Composer {
     if (NEW_EMAIL.test(said)) return false;
     if (isExplicitSend(said) || isLooseSend(said)) return true;
     return [RESEND_ANYWAY, NON_AUTHORIZING_AFFIRMATIVES, CANCEL, NOT_NOW, READ_BACK, CHECK_SENT, VERIFY_ADDRESS, SPELL_SUBJECT, USE_ORIGINAL, CHANGE, CHANGE_RECIPIENT, START_OVER, HELP, LEAVE, LEAVE_FOR_NOW].some((set) => set.has(said))
-      || UNDO_CHANGE.test(said) || REDO.test(said) || !!exactWords(said) || FIRST_VERSION.test(said) || BLOCKED_SEND_PHRASE.test(said);
+      || UNDO_CHANGE.test(said) || REDO.test(said) || SAYS_NOW.test(said) || !!exactWords(said) || FIRST_VERSION.test(said) || BLOCKED_SEND_PHRASE.test(said);
   }
 
   isEdit(said: string): boolean {
@@ -916,8 +933,9 @@ export class Composer {
         this.cancel();
         return { turn: { say: 'Okay.' } };
       }
+      const unsent = this.unsent;
       this.park();
-      return { turn: { say: "Okay, not sent. I've kept it." } };
+      return { turn: { say: `Okay${unsent}. I've kept it.` } };
     }
     if (HELP.has(said)) {
       this.invalidateReview();
@@ -1060,6 +1078,10 @@ export class Composer {
       }
     }
     if (approves(said)) return { say: "I still don't know who it's for. What's their name, or their address?" };
+    // "Who does it say it's going to?" is asking, not somebody's name.
+    if (said.split(' ').length > 2 && /^(?:(?:and|so|wait|um|but) )*(?:who|who's|what|what's|when|where|how|why|which|is|are|does|did|have|has)\b/.test(said)) {
+      return { say: "I don't know who it's for yet. What's their name?" };
+    }
     const name = said.replace(/^(?:to|it'?s|it is|send it to|email|it goes to)\s+/, '');
     return this.findRecipient(name, expectedTurnSeq);
   }
@@ -1339,8 +1361,9 @@ export class Composer {
   readback(): string {
     const body = toSpeakable(this.draft.body);
     const unheard = unsaidNote(`${this.draft.reply ? '' : this.draft.subject}\n${this.draft.body}`, [...this.said, ...this.filled.map((f) => f.value)].join(' '));
-    const note = this.warned.has(unheard) ? '' : unheard;
-    this.warning = note;
+    const nobody = this.draft.reply && /^(?:no-?_?reply|do-?_?not-?_?reply)\b/i.test(this.draft.to) ? "That address doesn't usually take replies." : '';
+    this.warnings = [unheard, nobody].filter((n) => n && !this.warned.has(n));
+    const note = this.warnings.join(' ');
     const lost = this.lostNot === this.draftVersion ? `${takenOutNot} ` : '';
     const check = `${this.tookFrom ? `${this.tookFrom} ` : ''}${lost}${this.said.length && note ? `${note} ` : ''}`;
     const warning = this.duplicateRisk ? DUPLICATE_WARNING : '';
@@ -1397,7 +1420,7 @@ export class Composer {
     this.pendingReadback = { token, draftVersion: version, snapshot };
     this.lastReadbackOutcome = 'pending';
     const say = `${prefix}${this.readback()}`;
-    const warning = this.warning;
+    const { warnings } = this;
     this.tookFrom = '';
     // Everything up to who it goes to (and where, if replies go elsewhere).
     const who = this.replyNote || `${this.draft.toName}${copied(this.draft)}`;
@@ -1406,7 +1429,7 @@ export class Composer {
       say,
       allowVoiceBargeIn: false,
       onSpoken: (outcome: SpeakOutcome, words?: number) => {
-        if (warning && outcome === 'done') this.warned.add(warning);
+        if (outcome === 'done') warnings.forEach((w) => this.warned.add(w));
         const heardWho = outcome === 'done' || words === undefined || words >= mustHear;
         this.recordReadbackOutcome(token, version, snapshot, issuedTurnSeq, outcome, heardWho);
       },
@@ -1549,9 +1572,8 @@ export class Composer {
       };
     }
     if (VERIFY_ADDRESS.has(said)) {
-      return {
-        turn: this.verifyAddressTurn(said, ''),
-      };
+      // Hearing who it goes to changes nothing, so what they heard stays ready.
+      return { turn: this.keepReview(review, currentTurnSeq, this.verifyAddressTurn(said, '')) };
     }
     if (SPELL_SUBJECT.has(said)) {
       return {
@@ -1654,6 +1676,7 @@ export class Composer {
       case 'cancel':
         // Nor can it throw their words away on a guess.
         if (givesUp(said)) return { turn: this.throwAway() };
+        if (WALKING_AWAY.test(said)) return { turn: this.keepForLater() };
         return { turn: { say: "I've kept your draft. What isn't right about it?" } };
       case 'read_back':
         return { turn: this.makeReadbackTurn() };
@@ -1804,6 +1827,12 @@ export class Composer {
   // They agree with it but haven't said "send", which uses up that hearing of
   // the draft. So it is read again now: "yes", "just say send", "send" and only
   // then the whole email again is how people give up.
+  private keepForLater(): Turn {
+    const unsent = this.unsent;
+    this.park();
+    return { say: `Okay${unsent}. I've kept it.` };
+  }
+
   private sayTheWord(): Turn {
     if (this.duplicateRisk) return { say: 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.' };
     // A second "yes" gets other words, not the same ones again.
@@ -1867,6 +1896,8 @@ export class Composer {
         return { turn: this.keepReview(review, currentTurnSeq, { say: `${this.recipientWords()}.` }) };
       case 'question':
       case 'clarify':
+        // Whether it went is for the Sent folder to say, never the AI.
+        if (this.unconfirmed && ABOUT_SENDING.test(result.say)) return { checkSent: this.unconfirmed };
         return { turn: this.keepReview(review, currentTurnSeq, { say: result.say }) };
       case 'suggest':
         // Nothing changes until they say yes; the draft they heard stays ready.
@@ -1878,6 +1909,7 @@ export class Composer {
         return { turn: this.sayTheWord() };
       case 'cancel':
         if (givesUp(this.lastHeard(text))) return { turn: this.throwAway() };
+        if (WALKING_AWAY.test(normalize(text))) return { turn: this.keepForLater() };
         return { turn: { say: "I've kept your draft. What isn't right about it?" } };
       case 'read_back':
         return { turn: this.makeReadbackTurn() };
@@ -1890,8 +1922,7 @@ export class Composer {
       case 'first_version':
         return { turn: this.goBack(true) };
       case 'set_aside':
-        this.park();
-        return { turn: { say: "Okay, not sent. I've kept it." } };
+        return { turn: this.keepForLater() };
       case 'elsewhere':
         if (this.goesThereAlready(result.wants?.command)) return { turn: this.keepReview(review, currentTurnSeq, { say: `${this.recipientWords()}. That's who it's going to.` }) };
         return { turn: this.notFollowing(), unclear: true, ...(result.wants ? { wants: result.wants } : {}) };

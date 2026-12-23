@@ -211,7 +211,8 @@ export function toSpeakable(text: string): string {
 
 // Split at sentence boundaries into pieces no longer than `max` characters.
 export function splitSentences(text: string, max: number): string[] {
-  const sentences = text.match(/[^.!?…]+(?:[.!?…]+["')\]]*\s*|$)/g) ?? [text];
+  // The stop in "£14.50", "7.30" or "example.com" doesn't end anything.
+  const sentences = text.match(/(?:[^.!?…]|\.(?=[a-z0-9]))+(?:[.!?…]+["')\]]*\s*|$)/g) ?? [text];
   const chunks: string[] = [];
   let current = '';
   for (const raw of sentences) {

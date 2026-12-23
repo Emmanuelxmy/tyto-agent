@@ -1,7 +1,7 @@
 import type { MailSummary } from '../gmail/api';
 import { spokenName } from '../gmail/text';
 import { normalize } from './commands';
-import { organisation } from '../gmail/people';
+import { organisation, PERSONAL } from '../gmail/people';
 
 // Works out which email someone means by a name, "the second one" or "the one
 // about dinner". On the phone, because it compares against senders and subjects.
@@ -33,6 +33,50 @@ export function isFrom(m: MailSummary, name: string): boolean {
   const asked = words(plainName(name));
   const theirs = new Set([...words(spokenName(m.from)), ...words(m.from?.email ?? '')]);
   return asked.length > 0 && asked.every((w) => theirs.has(w));
+}
+
+// How a word sounds, near enough: Kaz and Caz, Susana and Zuzanna, Shan and
+// Siân. Short ones must share their last vowel too, so "case" isn't Caz.
+function soundOf(word: string): string {
+  const w = word.replace(/[^a-z]/g, '').replace(/ph/g, 'f').replace(/sh/g, 's').replace(/c(?=[eiy])/g, 's').replace(/ck|[cq]/g, 'k').replace(/z/g, 's')
+    .replace(/r(?=[^aeiouy]|$)/g, '').replace(/(.)h/g, '$1').replace(/(.)\1+/g, '$1');
+  const bones = w.charAt(0) + w.slice(1).replace(/[aeiouy]/g, '');
+  return bones.length > 2 ? bones : `${bones}:${w.match(/[aeiouy](?=[^aeiouy]*$)/)?.[0] ?? ''}`;
+}
+const alike = (a: string, b: string): boolean => {
+  if (a.length < 3 || b.length < 3) return false;
+  let same = 0;
+  while (same < a.length && a[same] === b[same]) same++;
+  return a === b || same >= 6 || (soundOf(a) === soundOf(b) && soundOf(a).length > 1 && Math.abs(a.length - b.length) <= 2);
+};
+
+// Nobody is called what they said, but this one's name sounds like it, or their
+// address has it: "the foodbank", "Kaz" for Caz. Only ever a guess, and said to
+// be one, or followed by the name being read out.
+export function soundsLikeSender(m: MailSummary, said: string): boolean {
+  const asked = words(said).filter((w) => w.length > 2 && !FILLER.has(w) && !TITLES.has(w));
+  const theirs = words(spokenName(m.from));
+  // "mei@foodbank.example.org": any part of a company's address.
+  const domain = (m.from?.email.split('@')[1] ?? '').split('.').slice(0, -1);
+  const house = PERSONAL.has(organisation(m.from?.email ?? '')) ? [] : domain;
+  return asked.some((w) => theirs.some((t) => alike(t, w)) || (w.length >= 5 && house.some((part) => part.includes(w))));
+}
+
+// Which of the emails being chosen between fits a description: "the work one
+// about opening up". Their words first; then words such an email might use.
+export function pickDescribed(options: { m: MailSummary; body: string }[], sender: string, about: string, also: string[]): number {
+  const could = options.map(({ m }) => !sender || isFrom(m, sender) || soundsLikeSender(m, sender));
+  const root = (w: string) => w.replace(/(?:ing|ed|es|s)$/, '');
+  const count = (list: string[], text: string) => {
+    const theirs = words(text).map(root);
+    return new Set(list.map(root).filter((w) => w.length > 2 && !/^(?:the|one|that|this|about|from|with|and)$/.test(w) && theirs.includes(w))).size;
+  };
+  for (const list of [words(about), also.flatMap(words)]) {
+    const scores = options.map(({ m, body }, i) => (could[i] ? count(list, `${spokenName(m.from)} ${m.subject} ${body}`) : 0));
+    const best = Math.max(0, ...scores);
+    if (best) return scores.filter((n) => n === best).length === 1 ? scores.indexOf(best) : -1;
+  }
+  return -1;
 }
 
 // Two people, or one company writing from two addresses?

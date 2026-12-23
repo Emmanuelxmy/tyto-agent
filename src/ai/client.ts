@@ -192,7 +192,11 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
       return { command: { kind: 'resume_draft', ...(name ? { to: name } : {}), ...(text ? { change: text } : {}) } };
     case 'check_sent':
       return { command: { kind: 'check_sent', ...(target ? { to: target } : {}) } };
-    case 'when': case 'need': case 'who': case 'else':
+    case 'when':
+      // "When is the twenty kilo coming": a thing in the email, not somebody.
+      if (!name && text) return { command: { kind: 'ask', aspect: 'when', about: text.toLowerCase(), ...also } };
+      return { command: { kind: 'ask', aspect: 'when', ...of } };
+    case 'need': case 'who': case 'else':
       return { command: { kind: 'ask', aspect: raw.kind, ...of } };
     case 'read_in_full': case 'main_point_first':
       return { command: { kind: 'prefer', full: raw.kind === 'read_in_full' } };

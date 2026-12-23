@@ -27,6 +27,9 @@ const TIME = new RegExp([
   `\\b\\d{1,2}(?::\\d{2})? o'clock\\b`,
   `\\b(?:[01]?\\d|2[0-3]):[0-5]\\d\\b`,
   `\\b(?:half|quarter)(?: past| to)? (?:${HOUR}|\\d{1,2})\\b`,
+  // "Lessons finish 6.15", "4.30 to 7pm". A price has a sign or "each" by it.
+  `(?<=\\b(?:at|for|by|from|until|till|before|after|about|around|finish(?:es)?|starts?|ends?|opens?|closes?) )(?:[1-9]|1[0-2])\\.(?:[0-4]0|15|30|45)\\b(?! ?(?:(?:each|an?|per|euros?|pounds?|dollars?|quid|kg)\\b|%))`,
+  `\\b(?:[1-9]|1[0-2])\\.(?:[0-4]0|15|30|45)(?= ?(?:to|till|until|-) ?\\d)`,
   `\\b(?:noon|midday|midnight)\\b`,
   `(?<=\\b(?:at|by|until|till|from|before|after|make it) (?:about |around )?)(?:${HOUR}(?: (?:fifteen|thirty|forty[- ]five))?|\\d{1,2})(?=[.,!?;)]|$| (?:on|in|and|if|or|for|then|instead|this|next|sharp|tomorrow|today|tonight|o'clock)\\b)`,
 ].join('|'), 'gi');

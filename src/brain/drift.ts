@@ -38,12 +38,20 @@ function numbersIn(text: string): Set<number> {
 // "Fry day", "wends day": how a recognizer spells a day it half heard.
 const daysMended = (said: string) => said.replace(/\b(mon|tues|wednes|wends|thurs|fri|fry|satur|sun)[ -]day\b/gi, (_, d: string) => `${({ fry: 'fri', wends: 'wednes' } as Record<string, string>)[d.toLowerCase()] ?? d}day`);
 
+// "Two one five zero" is 2150.
+const DIGITS: Record<string, string> = { zero: '0', oh: '0', o: '0', nought: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9' };
+const spelledOut = (said: string): string[] =>
+  (said.match(/\b(?:(?:double |triple )?(?:zero|oh|o|nought|one|two|three|four|five|six|seven|eight|nine)\b[ ,-]*){3,}/g) ?? [])
+    .map((run) => run.replace(/\b(double|triple) (\w+)/g, (_, n: string, d: string) => (n === 'double' ? `${d} ${d}` : `${d} ${d} ${d}`))
+      .split(/[ ,-]+/).map((w) => DIGITS[w] ?? '').join(''));
+
 export function unsaid(draft: string, heardAs: string): string[] {
   const said = daysMended(heardAs);
   const heard = numbersIn(said);
   for (const [re, values] of IMPLIED) if (re.test(said.toLowerCase())) values.forEach((v) => heard.add(v));
   const spoken = said.toLowerCase();
   const digits = spoken.replace(/\D/g, '');
+  const runs = spelledOut(spoken);
   const found: string[] = [];
   const text = draft.toLowerCase();
   for (const m of text.matchAll(/[^\s<>]+@[^\s<>]+\.[a-z]{2,}|https?:\/\/\S+|www\.\S+/g)) {
@@ -55,7 +63,7 @@ export function unsaid(draft: string, heardAs: string): string[] {
   const plain = text.replace(/[^\s<>]+@[^\s<>]+\.[a-z]{2,}|https?:\/\/\S+|www\.\S+/g, ' ');
   for (const m of plain.matchAll(/\d[\d,]*/g)) {
     const n = Number(m[0].replace(/,/g, ''));
-    if (n === 0 || heard.has(n) || (m[0].length > 2 && digits.includes(m[0].replace(/,/g, '')))) continue;
+    if (n === 0 || heard.has(n) || (m[0].length > 2 && [digits, ...runs].some((d) => d.includes(m[0].replace(/,/g, ''))))) continue;
     found.push(m[0]);
   }
   for (const m of plain.matchAll(WRITTEN)) if (![...numbersIn(m[0])].some((n) => heard.has(n))) found.push(m[0]);

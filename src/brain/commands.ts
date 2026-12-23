@@ -18,7 +18,8 @@ export type Command =
   | { kind: 'list_inbox' }                 // every unread email, numbered
   | { kind: 'gist'; sender?: string; newest?: boolean; also?: string[] } // "what did David say": the main point, then the offer of the rest. `newest`: "did Alex get back to me" answers with the latest rather than asking which Alex
   | { kind: 'meaning'; of?: Whose }                    // "what did they mean": the key line in its context
-  | { kind: 'ask'; aspect: 'when' | 'need' | 'who' | 'else'; of?: Whose } // "when is it due", "what do they need from me"
+  // `about`: what they asked it of ("when does it close"), never a person.
+  | { kind: 'ask'; aspect: 'when' | 'need' | 'who' | 'else'; of?: Whose; about?: string; also?: string[] } // "when is it due", "what do they need from me"
   | { kind: 'which'; a: string; b: string; of?: Whose } // "was it three or four": answered from the conversation
   | { kind: 'look'; text: string; of?: Whose; also?: string[] }         // "does he mention parking"
   | { kind: 'wrong'; instead?: string }    // "not that one", "I meant the school"
@@ -97,6 +98,8 @@ export type CommandKind = Command['kind'];
 // collapse whitespace. Keeps @ . - ' so email addresses and names survive.
 export function normalize(text: string): string {
   return text
+    // "Siân" and "Sian" are one name; a recognizer writes either.
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[‘’ʼ]/g, "'")
     .replace(/[“”]/g, '"')

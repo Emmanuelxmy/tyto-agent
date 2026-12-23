@@ -138,7 +138,7 @@ export function swapIn(said: string): Swap | null {
   m = s.match(/^(i (?:said|meant|mean) |it's |it should be |that should be |should say |say |make (?:it|that) )?(.{1,40}?),? (?:not|instead of|rather than) (.{1,40})$/);
   if (!m) return null;
   const [, cue, to, from] = m;
-  if (to.split(' ').length > 4 || from.split(' ').length > 4 || NOT_A_CORRECTION.test(to)) return null;
+  if (to.split(' ').length > 4 || from.split(' ').length > 4 || NOT_A_CORRECTION.test(to) || / (?:and|or) /.test(to)) return null;
   // Without "I said" or "no", only like-for-like counts: "Monday not Friday".
   return cue || cued || (isLiteral(to) && isLiteral(from)) ? { from, to } : null;
 }

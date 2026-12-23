@@ -11,7 +11,7 @@ import { calmed } from './speech';
 // Only whole explicit local commands may authorize sending.
 const SEND = new Set(['send', 'send it', 'send now', 'send that', 'send this', 'send the email', 'send the reply', 'send my reply', 'send it off', 'send that one', 'send this one', 'send that email', 'send this email', 'send the thing', 'send the message', 'send that message', 'send that reply', 'send this reply']);
 
-const GOOD = "(?:good|fine|great|perfect|lovely|grand|better|right|okay|ok|brilliant|beautiful|ideal|spot on|nice|excellent|correct|it|the one)";
+const GOOD = "(?:good|fine|great|perfect|lovely|grand|better|right|okay|ok|brilliant|beautiful|ideal|spot on|nice|excellent|correct|cute|deadly|sound|it|the one)";
 // "Perfect, send it", "yes send it", "okay just send it already": approval and
 // courtesy around a plain send. Only these are taken off, never "no", "wait",
 // "actually" or "don't", and what remains must be a whole send by itself, so
@@ -22,15 +22,15 @@ const LEADS = [
   'marvellous', 'marvelous', 'gorgeous', 'amazing', 'awesome', 'fantastic', 'splendid', 'very good', 'very nice', 'much better', 'bet', 'aight', 'righto', 'sweet', 'sorted', 'ideal', 'spot on', 'nice one',
   `(?:that|it)(?:'?s| is) (?:all |just |very |really )?${GOOD}(?: now)?`, `(?:that |it |this )?(?:looks|sounds|reads) (?:all |very |really )?(?:good|great|fine|perfect|lovely|right|okay|ok|grand)`,
   "that'?ll do", "that'?s (?:(?:her|him|them|it|me|us|everything|all) done|everything|all|done|us|me)", "i(?:'?m| am) (?:happy|good|done)(?: with (?:it|that|this))?", 'i like (?:it|that)',
-  'just', 'please do', 'please', 'do', 'finally', 'obviously', 'then', 'go ahead and', 'go ahead', 'go on and', 'go on', 'on ye go', 'on you go', 'you can go ahead and', 'you can', 'you may', 'so', 'thanks', 'thank you',
+  'just', 'please do', 'please', 'do', 'finally', 'obviously', 'then', 'go ahead and', 'go ahead', 'go head and', 'go head', 'deadly', 'sound', 'go on and', 'go on', 'on ye go', 'on you go', 'you can go ahead and', 'you can', 'you may', 'so', 'thanks', 'thank you',
   'tyto', 'mate', 'love', 'pal', 'dear', 'honey',
 ];
-const TAILS = ['please', 'now', 'then', 'already', 'thanks', 'thank you', 'cheers', 'for me', 'off', 'right now', 'right away', 'straight away', 'when you(?:\'re| are) ready', 'tyto', 'mate', 'love', 'pal', 'dear', 'honey', 'go on', 'yes', 'yeah'];
+const TAILS = ['please', 'now', 'then', 'already', 'thanks', 'thank you', 'cheers', 'for me', 'off', 'right now', 'right away', 'straight away', 'when you(?:\'re| are) ready', 'tyto', 'mate', 'love', 'pal', 'dear', 'honey', 'pet', 'hen', 'hun', 'duck', 'darling', 'go on', 'yes', 'yeah'];
 const anyOf = (words: string[]) => [...words].sort((a, b) => b.length - a.length).join('|');
 const LEAD = new RegExp(`^(?:(?:${anyOf(LEADS)}) )+`);
 const TAIL = new RegExp(`(?: (?:${anyOf(TAILS)}))+$`);
 // "Send love" and "send cheers" are things to write, not Tyto being thanked.
-const GREETING = /\bsend (?:love|cheers|mate|pal|dear|honey)\b/;
+const GREETING = /\bsend (?:love|cheers|mate|pal|dear|honey|pet|hen|hun|duck|darling)\b/;
 // Swearing at a send doesn't make it any less of one.
 const core = (said: string) => (GREETING.test(said) ? said : calmed(said).replace(LEAD, '').replace(TAIL, '').trim());
 
@@ -62,7 +62,7 @@ export function sendsTo(said: string, toName: string): boolean {
 // how open. The owner's decision (December 2026): these count, only straight
 // after this exact draft was read out to the end, which names who it's to.
 const THING = "(?:it|that|this|(?:the|that|this|my) (?:one|email|reply|message|thing))";
-const LOOSE_SEND = new RegExp(`^(?:send ${THING} (?:on|off|over|out)|send (?:${THING} )?(?:(?:on|off|over|out) )?to (?:him|her|them)|send (?:him|her|them) ${THING}|get ${THING} sent(?: (?:on|off|over|out))?(?: to (?:him|her|them))?)$`);
+const LOOSE_SEND = new RegExp(`^(?:send ${THING} (?:on|off|over|out)|send (?:${THING} )?(?:(?:on|off|over|out) )?to (?:him|her|them)|send (?:him|her|them) ${THING}|send '?er|get ${THING} sent(?: (?:on|off|over|out))?(?: to (?:him|her|them))?)$`);
 // "Send it, or change it?" "No, that's fine, send it." The "no" is to the
 // change. Said with nothing after it but approval and a whole send, and held to
 // the same rule as the looser sends.

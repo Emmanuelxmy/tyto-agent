@@ -22,7 +22,10 @@ const substance = (text: string): Set<string> =>
 export interface AskedQuestions { asker: string; questions: string[] }
 
 export function questionsIn(m: MailMessage): AskedQuestions {
-  const asker = spokenName(m.from).split(/\s+/)[0] ?? '';
+  // "Climbing Partner Josh" and "Project Desk" aren't called Climbing and Project.
+  const name = spokenName(m.from);
+  const first = name.split(/\s+/)[0] ?? '';
+  const asker = (m.from?.email ?? '').split('@')[0].toLowerCase().includes(first.toLowerCase()) || !/\s/.test(name) ? first : name;
   const questions = digest(m).points.filter((p) => p.kind === 'question').map((p) => p.quote);
   return { asker, questions: Array.from(new Set(questions)) };
 }
@@ -31,7 +34,10 @@ export function questionsIn(m: MailMessage): AskedQuestions {
 export function missedQuestion(asked: AskedQuestions, reply: string, said: string[]): string | null {
   if (asked.questions.length < 2) return null;
   const covered = substance(`${reply} ${said.join(' ')}`);
-  const answered = (q: string) => Array.from(substance(q)).some((w) => covered.has(w));
+  // "Yes, both nights" answers "still up for it?" without repeating a word of it.
+  const plain = /^\W*(?:(?:hi|hello|dear)\b[^,]{0,30},?\s+)?(?:yes|yeah|yep|aye|no|nope|sure|of course|definitely)\b/i.test(reply)
+    ? asked.questions.find((q) => !/^\W*(?:\w+,? )?(?:who|what|when|where|which|why|how)\b/i.test(q)) : undefined;
+  const answered = (q: string) => q === plain || Array.from(substance(q)).some((w) => covered.has(w));
   if (!asked.questions.some(answered)) return null;
   const missed = asked.questions.filter((q) => !answered(q) && substance(q).size > 0);
   return missed.length === 1 ? missed[0] : null;

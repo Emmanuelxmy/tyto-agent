@@ -24,9 +24,9 @@ export interface Digest {
   bulk: boolean;   // newsletter, receipt, automated notice
 }
 
-const DAY = '(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day\\b|(?:mon|tues?|wed|thur?s?|fri)\\b|(?<=\\b(?:by|on|before|until|till|this|next) )(?:sat|sun)\\b)';
+const DAY = '(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day\\b|(?:mon|tues?|weds?|thur?s?|fri)\\b|(?<=\\b(?:by|on|before|until|till|this|next) )(?:sat|sun)\\b)';
 const MONTH = '(?:january|february|march|april|may|june|july|august|september|october|november|december|(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\\b)';
-const WHEN = `(?:today|tonight|tomorrow|${DAY}|(?:this|next) (?:week|month|${DAY})|(?:the )?end of (?:the |this )?(?:day|week|month)|noon|midnight|${MONTH} \\d{1,2}|\\d{1,2}(?:st|nd|rd|th)?(?: of)? ${MONTH}|the \\d{1,2}(?:st|nd|rd|th)|\\d{1,2}(?::\\d{2})? ?(?:am|pm|a\\.m\\.|p\\.m\\.|o'clock)|\\d{1,2}[/-]\\d{1,2})`;
+const WHEN = `(?:today|tonight|tomorrow|${DAY}|(?:this|next) (?:week|month|${DAY})|(?:the )?end of (?:the |this )?(?:day|week|month)|noon|midnight|(?<=\\b(?:by|before|until|till|after|at|over) )(?:thanksgiving|christmas|easter|new year|(?!may\\b|march\\b)${MONTH})|${MONTH} \\d{1,2}|\\d{1,2}(?:st|nd|rd|th)?(?: of)? ${MONTH}|the \\d{1,2}(?:st|nd|rd|th)|\\d{1,2}(?::\\d{2})? ?(?:am|pm|a\\.m\\.|p\\.m\\.|o'clock)|\\d{1,2}[/-]\\d{1,2})`;
 
 // "Kick-off is at 8", "meet at half seven": a time with nothing else to mark it.
 const AT_TIME = "at (?:about |around )?(?:(?:half|quarter)(?: past| to)? )?(?:\\d{1,2}(?:[:.]\\d{2})?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?=[.,!?;)]|$| (?:on|in|and|if|or|for|then|instead|this|next|sharp)\\b)";
