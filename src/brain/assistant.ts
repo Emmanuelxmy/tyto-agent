@@ -1075,6 +1075,8 @@ export class Assistant {
     try {
       return this.remember(await work());
     } catch (e) {
+      // Stopped by a failure, not by them: "continue" carries on reading.
+      if (this.nonStop) this.heldStream = true;
       this.nonStop = false;
       this.leadIn = '';
       if (e instanceof GmailError && e.code === 'network') this.note('no_connection');
