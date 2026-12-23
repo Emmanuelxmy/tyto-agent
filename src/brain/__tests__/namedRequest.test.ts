@@ -77,3 +77,6 @@ describe('anything not certain is left to the AI', () => {
     expect(namedRequest(said)).toBeNull();
   });
 });
+
+it.each(['reply to sarah saying the same as before', 'answer tom tell him what i said last time', 'read the same one', 'read the one from before'])(
+  'leaves "%s" to whoever knows what was said before', (said) => expect(namedRequest(said)).toBeNull());

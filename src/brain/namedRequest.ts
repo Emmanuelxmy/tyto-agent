@@ -1,3 +1,5 @@
+import { refersBack } from './references';
+
 // Plain requests about somebody by name: "read owen", "read me gareth's",
 // "what's alfie said", "bin the gym one", "answer ewan tell him forty bales".
 //
@@ -23,7 +25,7 @@ const ASIDE = '(?: (?:to me|out|out loud|please|now|then|again|yet|today))*';
 const NOT_NAMES = new Set(`a an the i i'm i've i'll me my mine you your he she they him her them his hers their theirs it its it's that that's this these those us we our who what when where which why how
   is are was were be been do does did done has have had can could will would should may might must not no yes don't
   and or but so if then than as of to in on at by for from with about into out up off over again back
-  one ones thing things stuff all any anything some something every everything everyone everybody someone somebody nobody none both either neither other others another else rest
+  one ones same before earlier thing things stuff all any anything some something every everything everyone everybody someone somebody nobody none both either neither other others another else rest
   first second third fourth fifth next last previous latest newest oldest new old recent unread same whole full actual real big bigger biggest small smaller long longer short shorter urgent important
   two three four five six seven eight nine ten
   email emails e-mail mail message messages inbox draft drafts reply attachment attachments file subject text words bit part sentence line name names number time date address
@@ -58,7 +60,7 @@ export function namedRequest(asked: string): NamedRequest | null {
   for (const shape of REPLY) {
     const m = plain.match(shape);
     const name = nameOf(m?.[1]);
-    if (m && name) return MORE_TO_DO.test(m[2]) || m[2].split(' ').length < 2 ? null : { act: 'reply', name, body: m[2] };
+    if (m && name) return MORE_TO_DO.test(m[2]) || refersBack(m[2]) || m[2].split(' ').length < 2 ? null : { act: 'reply', name, body: m[2] };
   }
   const file = plain.match(FILE);
   if (file) {
