@@ -170,17 +170,21 @@ const SOUNDS: Record<string, string> = {
 export function lettersFrom(text: string): string | null {
   const tokens = text
     .toLowerCase()
+    // "T for Tommy", "B as in bravo": the letter, when the word starts with it.
+    .replace(/\b([a-z]) (?:for|as in) ([a-z])[a-z]+/g, (all, letter, first) => (letter === first ? letter : all))
+    .replace(/\bhaitch\b/g, 'h')
     .replace(/x-ray/g, 'xray')
     .replace(/\b([a-z])-(?=[a-z]\b)/g, '$1 ')
     .split(/[\s,.;:!?]+/)
     .filter(Boolean);
   let out = '';
-  let double = false;
+  let times = 1;
   let letters = 0;
   for (const raw of tokens) {
     const t = raw.replace(/^'+|'+$/g, '');
     if (!t) continue;
-    if (t === 'double') { double = true; continue; }
+    if (t === 'double') { times = 2; continue; }
+    if (t === 'treble' || t === 'triple') { times = 3; continue; }
     if (['capital', 'cap', 'uppercase', 'upper', 'lowercase', 'lower', 'small', 'case', 'letter', 'then', 'and'].includes(t)) continue;
     let ch: string | null = null;
     if (/^[a-z]$/.test(t)) ch = t;
@@ -190,9 +194,9 @@ export function lettersFrom(text: string): string | null {
     else if (t === 'apostrophe') { out += "'"; continue; }
     else if (t === 'space') { out += ' '; continue; }
     else return null;
-    out += double ? ch + ch : ch;
-    letters += double ? 2 : 1;
-    double = false;
+    out += ch.repeat(times);
+    letters += times;
+    times = 1;
   }
   return letters >= 2 ? out.trim() : null;
 }
@@ -209,7 +213,14 @@ export function spellOut(word: string): string {
 // "no, T Y T O". `word` is the new spelling, `target` the word it replaces if
 // they named it.
 export function spelledCorrection(text: string): { word: string; target?: string } | null {
-  const t = text.trim().replace(/^(?:no|nope|not quite|wrong|actually|sorry)[,.!]?\s+/i, '');
+  const t = text.trim().replace(/^(?:(?:no|nope|not quite|wrong|actually|sorry)[,.!]?\s+)+/i, '');
+  // "It's spelled T O M, not D O N": the second half names what was wrong.
+  const [, kept, wrong] = t.match(/^(.+?),? not (.+)$/i) ?? [];
+  if (kept) {
+    const word = spelledCorrection(kept)?.word;
+    const target = lettersFrom(wrong) ?? (/^[A-Za-z'-]+[.!]?$/.test(wrong) ? wrong.replace(/[.!]$/, '') : null);
+    if (word && target) return { word, target };
+  }
   const named = t.match(/^(?:the name |the word )?([A-Za-z'-]+) is spelt?(?:led)? (?:as |like )?(.+)$/i)
     ?? t.match(/^(?:spell|write) ([A-Za-z'-]+) (?:as|like|with) (.+)$/i);
   if (named) {
@@ -253,7 +264,7 @@ export function closestWord(text: string, spelled: string, target?: string): str
 export function replaceWord(text: string, from: string, to: string): string {
   const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return text.replace(
-    new RegExp(`(^|[^A-Za-z'])(${escaped})(?![A-Za-z'])`, 'gi'),
+    new RegExp(`(^|[^A-Za-z'])(${escaped})(?![A-Za-z])(?!'(?!s(?![A-Za-z]))[A-Za-z])`, 'gi'),
     (_m, pre: string, word: string) => pre + (isCap(word) ? to.charAt(0).toUpperCase() + to.slice(1) : to),
   );
 }

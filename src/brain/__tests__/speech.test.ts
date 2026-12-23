@@ -53,3 +53,40 @@ it('hears questions about the email', () => {
   expect(lookFor('does he say anything about money')).toBe('money');
   expect(lookFor('what does it say')).toBeNull();
 });
+
+it.each([
+  ['its fifteen not fifty', { from: 'fifty', to: 'fifteen' }],
+  ['i didnt say boiler i said broiler', { from: 'boiler', to: 'broiler' }],
+  ["i didn't say four, i said five", { from: 'four', to: 'five' }],
+  ['no tom not don no wait tim', { from: 'don', to: 'tim' }],
+  ['no tom not don no sorry not don tom', null],
+  ['fifteen not fifty because she only wants fifteen', { from: 'fifty', to: 'fifteen' }],
+  ['no friday not monday i am working monday', { from: 'monday', to: 'friday' }],
+  ['not don i said tom', { from: 'don', to: 'tom' }],
+  ['no fifteen not fifty and friday not monday', null],
+])('a correction: "%s"', (said, out) => expect(swapIn(said)).toEqual(out));
+
+it('changes a name without breaking the words around it', () => {
+  expect(applySwap("Don't tell Don about Don's car.", { from: 'don', to: 'tom' })).toBe("Don't tell Tom about Tom's car.");
+  expect(applySwap('Table for 25.', { from: 'twenty five', to: 'thirty' })).toBe('Table for thirty.');
+});
+
+it('leaves a condition or a second choice exactly as dictated', () => {
+  for (const s of [
+    "If Friday doesn't work, make it Monday",
+    'Come at six, or if that is hard make it seven',
+    "Friday's fine but if it rains make it Saturday",
+    'I said I would see you Monday, I mean Tuesday is worse',
+  ]) expect(mendDictation(s)).toBe(s);
+});
+
+it('does not take a protest for the thing they meant', () => {
+  for (const s of ["no i didn't ask you to archive it", 'no i was talking to you', 'no you got that wrong']) expect(meantInstead(s)).toBeNull();
+  expect(isWrong('thats not what i said')).toBe(true);
+});
+
+it('does not read emphasis or a choice of email as a new word', () => {
+  expect(swapIn('friday not monday i mean it')).not.toEqual({ from: 'monday', to: 'it' });
+  expect(swapIn('not that one i meant the plumber')).toBeNull();
+  expect(swapIn("i didn't say that i said friday")).toBeNull();
+});

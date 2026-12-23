@@ -11,7 +11,7 @@ import { normalize } from './commands';
 const RESTART = /^.*\b(?:no wait|wait no|no actually|actually no|no sorry|sorry no|scratch that|strike that|forget that|never ?mind that|or rather|let me start again|what i mean is|no hang on|hang on no|sorry i mean(?:t)?|no i mean(?:t)?)\b\s*/;
 const FILLER = /\b(?:um+|uh+|er+m?|hmm+|mm+|erm|you know|kind of like|sort of like)\b/g;
 const LIKE = /\b(can you|could you|just|like|it|me|is|was|so) like\b/g;
-const EXASPERATION = /\b(?:(?:oh |ah )?for (?:goodness|god'?s?|gods|heaven'?s?|heavens|pete'?s|petes|crying|fuck'?s|christ'?s)(?: sakes?| out loud)?|(?:oh )?(?:my )?(?:god|gosh)|damn(?: it)?|dammit|bloody(?: hell)?|(?:the )?hell|fuck(?:ing)?|shit|crap|jesus(?: christ)?|christ|ugh+|argh+|come on|oh come on|seriously|honestly|goddamn(?: it)?|freaking)\b/g;
+const EXASPERATION = /\b(?:(?:oh |ah )?for (?:goodness|god'?s?|gods|heaven'?s?|heavens|pete'?s|petes|crying|fuck(?:'?s)?|christ'?s)(?: sakes?| out loud)?|(?:oh )?(?:my )?(?:god|gosh)|damn(?: it)?|dammit|bloody(?: hell)?|(?:the )?hell|fuck(?:ing)?|shit|crap|jesus(?: christ)?|christ|ugh+|argh+|come on|oh come on|seriously|honestly|goddamn(?: it)?|freaking)\b/g;
 const PREAMBLE = /^(?:(?:so|well|right|okay|ok|and|but|oh|ah|yeah|yes|yep|no|hey|hi|look|listen|actually|anyway|alright|all right|sorry|please|tyto|then|now|just|hang on|hold on|wait|stop) )+/;
 const REQUEST_FRAME = /^(?:(?:can|could|would|will) you (?:please |just )?|i (?:just |really )?(?:want|need|would like|'d like) (?:you )?to |i said (?:to )?|i asked you to |i (?:just )?want to |i told you to |let'?s |why don'?t you |would you mind |go ahead and |go on and |you can |just )/;
 
@@ -73,7 +73,7 @@ export const TOO_LONG = /\b(?:too long|too much|get to the point|cut to the chas
 
 // ─── Corrections ─────────────────────────────────────────────────────────────
 
-const WRONG = /^(?:(?:no+|nope|sorry|wait|oh|ah) )*(?:not (?:that|this)(?: one| email| person)?|(?:that'?s |it'?s )?(?:the )?wrong (?:one|email|person|alex|message)|that(?:'s| is| was)(?: not|n't) (?:it|the one|right|what i (?:asked(?: for)?|meant|mean|said|wanted))|that(?:'s| is) wrong|i didn'?t (?:ask|want|mean|say) (?:for )?that|not what i (?:asked(?: for)?|meant|said|wanted)|don'?t do that)$/;
+const WRONG = /^(?:(?:no+|nope|sorry|wait|oh|ah) )*(?:not (?:that|this)(?: one| email| person)?|(?:that'?s |it'?s )?(?:the )?wrong (?:one|email|person|alex|message)|that(?:'?s| is| was)(?: not|n't) (?:it|the one|right|what i (?:asked(?: for)?|meant|mean|said|wanted))|that(?:'?s| is) wrong|i didn'?t (?:ask|want|mean|say) (?:for )?that|not what i (?:asked(?: for)?|meant|said|wanted)|don'?t do that)$/;
 export const isWrong = (said: string) => WRONG.test(said);
 
 // "I meant the school", "no, Priya", "not the receipt, the meeting one"
@@ -82,7 +82,7 @@ export function meantInstead(said: string): string | null {
     ?? said.match(/^(?:no+|nope) (?:not .{1,30}? )?((?:the |from )?\S.*)$/)
     ?? said.match(/^not (?:the |that )?.{1,30}? (the .+(?: one)?)$/);
   const rest = m?.[1].replace(/^(?:the )?(?:one )?from /, '').trim();
-  return rest && !/^(?:thanks?|thank you|problem|worries|idea|way|not now|i'?m|it'?s (?:fine|ok|okay)|don'?t|need|that'?s)\b/.test(rest) ? rest : null;
+  return rest && !/^(?:thanks?|thank you|problem|worries|idea|way|not now|i'?m|it'?s (?:fine|ok|okay)|don'?t|need|that'?s|i didn'?t|i did not|i never|i was (?:just )?(?:talking|speaking) to|you (?:got|heard|misheard))\b/.test(rest) ? rest : null;
 }
 
 // ─── Words swapped inside a message ──────────────────────────────────────────
@@ -100,11 +100,17 @@ export function spellings(word: string): string[] {
   const one = ONES.indexOf(w);
   if (one >= 0) return [w, String(one)];
   const ten = TENS.indexOf(w);
-  return ten > 1 ? [w, String(ten * 10)] : [w];
+  if (ten > 1) return [w, String(ten * 10)];
+  // "Twenty five", "twenty-five" and 25.
+  const [, tens = '', unit = ''] = w.match(/^([a-z]+)[ -]([a-z]+)$/) ?? [];
+  const t = TENS.indexOf(tens);
+  const u = ONES.indexOf(unit);
+  return t > 1 && u > 0 && u < 10 ? [w, `${tens}-${unit}`, `${tens} ${unit}`, String(t * 10 + u)] : [w];
 }
 
+// "Don" is not the start of "Don't"; "Don's" is still Don's.
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const anyOf = (word: string) => new RegExp(`\\b(?:${spellings(word).map(escape).join('|')})\\b`, 'gi');
+const anyOf = (word: string) => new RegExp(`(?<!\\w')\\b(?:${spellings(word).map(escape).join('|')})\\b(?!'(?!s\\b)\\w)`, 'gi');
 
 export interface Swap { from: string; to: string }
 
@@ -122,10 +128,33 @@ const DESCRIBES = /^(?:a|an|something|somewhere|be|more|less|sound|say|include|m
 // "tell her it's not urgent", "i'm not coming": a sentence with a "not" in it.
 const NOT_A_CORRECTION = /^(?:say|tell|ask|add|mention|please)\b|\b(?:i|i'm|i'll|i've|i'd|it's|that's|we|we're|you|you're|he|he's|she|she's|they|they're|is|am|are|was|were|do|does|did|will|would|can|could|should|may|might|must|have|has|had|be|or)$/;
 
+const BEFORE_SWAP = /^(?:(?:no+|nope|oh|yes|yeah|ok|okay|wait|sorry|but|actually|hang on|please|can you|could you|just) )+/;
+// Why, tacked on after the word that was wrong: "not fifty, she only wants fifteen".
+const REASON = / (?:because|cause|cos|coz|since|i|i'm|i've|i'll|we|we're|he|he's|she|she's|they|they're|it's|that's) .*$/;
+// A correction of the correction: "Tom not Don, no wait, Tim".
+const SECOND_THOUGHT = /^(.+?),? (?:no wait|wait no|no actually|actually no|no sorry|sorry no|or rather|i mean|i meant) (.+)$/;
+
+// "I didn't say boiler, I said broiler", "not Don, I said Tom"
+function toldSo(s: string): Swap | null {
+  const m = s.match(/^i (?:didn'?t|did not|never) (?:say|said) (.{1,30}?),? i (?:said|meant) (.{1,30})$/)
+    ?? s.match(/^not (.{1,30}?),? i (?:said|meant) (.{1,30})$/);
+  // "Not that one, I meant…" picks a different thing; no word was misheard.
+  return m && m[2].split(' ').length <= 4 && !/^(?:that|this|the|it)\b/.test(m[1]) ? { from: m[1], to: m[2] } : null;
+}
+
 // "I said fifteen, not fifty", "change Friday to Monday", "Monday instead of Friday"
 export function swapIn(said: string): Swap | null {
-  const s = said.replace(/^(?:(?:no+|yes|yeah|ok|okay|wait|sorry|but|actually|hang on|please|can you|could you|just) )+/, '');
+  const s = said.replace(BEFORE_SWAP, '');
+  const again = s.match(SECOND_THOUGHT);
+  // "…, I mean it" is emphasis, not a third word.
+  if (again && / (?:not|instead of|rather than) /.test(again[1]) && !/^(?:it|that|this|so|yes|no)$/.test(again[2])) {
+    const first = swapIn(said.slice(0, said.length - s.length) + again[1]);
+    // One plain word puts the first answer right. Anything more is for the editor.
+    return first && /^\S+$/.test(again[2]) ? { from: first.from, to: again[2] } : null;
+  }
   if (SECOND_REQUEST.test(s)) return null;
+  const told = toldSo(s);
+  if (told) return told;
   let m = s.match(/^(change|make|switch|swap) (the |that )?(.{1,40}?) (?:to|into|for|with) (.{1,60})$/);
   if (m) {
     const [, verb, article, from, to] = m;
@@ -138,9 +167,10 @@ export function swapIn(said: string): Swap | null {
     return { from, to };
   }
   const cued = /^(?:no|nope)\b/.test(said) || /\b(?:instead of|rather than)\b/.test(s);
-  m = s.match(/^(i (?:said|meant|mean) |it's |it should be |that should be |should say |say |make (?:it|that) )?(.{1,40}?),? (?:not|instead of|rather than) (.{1,40})$/);
+  m = s.match(/^(i (?:said|meant|mean) |it'?s |it should be |that should be |should say |say |make (?:it|that) )?(.{1,40}?),? (?:not|instead of|rather than) (.{1,40})$/);
   if (!m) return null;
-  const [, cue, to, from] = m;
+  const [, cue, to, tail] = m;
+  const from = tail.replace(REASON, '');
   if (to.split(' ').length > 4 || from.split(' ').length > 4 || NOT_A_CORRECTION.test(to) || / (?:and|or) /.test(to)) return null;
   // Without "I said" or "no", only like-for-like counts: "Monday not Friday".
   return cue || cued || (isLiteral(to) && isLiteral(from)) ? { from, to } : null;
@@ -167,8 +197,12 @@ const AMOUNT = '(?:\\d{1,2}(?::\\d{2})?|(?:one|two|three|four|five|six|seven|eig
 const DAY = '(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tomorrow|tonight)';
 export function mendDictation(text: string): string {
   for (const kind of [AMOUNT, DAY]) {
-    const m = text.match(new RegExp(`^(.*)\\b(${kind})\\b(.*?)[\\s,.]*(?:…|\\.\\.\\.)?\\s*(?:no wait|no|actually|sorry|wait)?,?\\s*(?:actually )?(?:make (?:that|it)|i mean|i meant)\\s+(${kind})\\b[.\\s]*(.*)$`, 'i'));
-    if (m) return tidy(`${m[1]}${m[4]}${m[3]}${m[5] ? ` ${m[5]}` : ''}`);
+    const m = text.match(new RegExp(`^(.*)\\b(${kind})\\b(.*?)[\\s,.]*(?:…|\\.\\.\\.)?\\s*((?:no wait|no|actually|sorry|wait)?,?\\s*(?:actually )?(?:make (?:that|it)|i mean|i meant))\\s+(${kind})\\b[.\\s]*(.*)$`, 'i'));
+    // "If Friday doesn't work, make it Monday" is a plan, not a slip. A slip
+    // says so, has no condition, and doesn't carry on as its own sentence.
+    if (!m || !/^[,\s]*(?:no\b|actually|sorry|wait|i mean)/i.test(m[4])) continue;
+    if (/\b(?:if|or|unless|but|otherwise)\b/i.test(`${m[1].split(/[.!?]/).pop()} ${m[3]}`) || /^(?:is|was|would|will|might)\b/i.test(m[6])) continue;
+    return tidy(`${m[1]}${m[5]}${m[3]}${m[6] ? ` ${m[6]}` : ''}`);
   }
   return text;
 }

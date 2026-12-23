@@ -34,7 +34,8 @@ function question(s: string): string | null {
   if (m) return `if you ${m[1].toLowerCase()} ${shift(m[2])}`;
   m = s.match(/^(is|was) (it|that|this|[A-Z][a-z]+) (.+)\?$/i);
   // "Is the gate wide enough": where the gate ends can't be told, so it's quoted.
-  if (m && !/^(?:the|a|an|my|your|our|his|her|their|there|any|anyone|some|all|every|one|no)$/i.test(m[2])) return `if ${/^(?:it|that|this)$/i.test(m[2]) ? m[2].toLowerCase() : m[2]} ${m[1].toLowerCase()} ${shift(m[3])}`;
+  // "Is Mary Jane coming": a second capital may be the rest of the name.
+  if (m && !/^[A-Z][a-z]/.test(m[3]) && !/^(?:the|a|an|my|your|our|his|her|their|there|any|anyone|some|all|every|one|no)$/i.test(m[2])) return `if ${/^(?:it|that|this)$/i.test(m[2]) ? m[2].toLowerCase() : m[2]} ${m[1].toLowerCase()} ${shift(m[3])}`;
   m = s.match(/^(?:does|do) ([a-z0-9 ]{1,20}?) (suit|work for) you\??$/i);
   if (m) return `if ${m[1].toLowerCase()} ${m[2].toLowerCase()}s you`.replace('work fors', 'works for');
   return null;
@@ -72,6 +73,9 @@ function retell(quote: string, name: string, sentToday: boolean): string | null 
     const asked = question(s.replace(/,? please\?$/i, '?').replace(/^((?:can|could|would|will) you) please /i, '$1 '));
     return asked ? end(`${name} is asking ${asked}`) : null;
   }
+  // "Please can you bring them" is a question without its mark, and "don't you
+  // worry" is not asking them not to.
+  if (/^(?:(?:please|kindly) (?:can|could|would|will|may|do)\b|(?:do not|don't) (?:you|i)\b)/i.test(s)) return null;
   let m = s.match(/^please (?:do not|don't) (.+)$/i);
   if (m) return end(`${name} is asking you not to ${shift(m[1])}`);
   m = s.match(/^(?:please|kindly) (\w+.*)$/i);
