@@ -50,6 +50,7 @@ function parseOne(saved: any): SavedDraft | null {
       attempt: isStr(attempt?.clientMessageId) && isStr(attempt?.sendAttemptId)
         ? { clientMessageId: attempt.clientMessageId, sendAttemptId: attempt.sendAttemptId }
         : null,
+      ...(isStr(saved.attemptOf) ? { attemptOf: saved.attemptOf } : {}),
       ...(filled.length ? { filled } : {}),
     };
   } catch {
