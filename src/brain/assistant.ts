@@ -8,7 +8,9 @@ import { type Address, shortSubject, splitSentences, spokenName, spokenTime, toS
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, type FileAct, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
 import { Memory, welcomeBack } from './memory';
-import type { Doing, Happening, Moment, OrientAsk, Remark } from './moment';
+import { easierWay, heardAs, repairAsked } from './repair';
+import { eased, temperOf } from './temper';
+import type { Doing, Happening, Moment, OrientAsk, Remark, Repair } from './moment';
 import { type NamedRequest, namedRequest } from './namedRequest';
 import { orient, orientAsked } from './orient';
 import { clocksIn, dayNow, detailsIn, hintsFor, madeUpGap } from './details';
@@ -20,8 +22,8 @@ import { askedOf, asksFirst, asksWhatsNew, replyIn } from './plain';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
 import { differentSenders, isFrom, oneLetterOut, pick, pickByText, pickExactly, plainName, pickDescribed, refersBack, soundsLikeSender } from './references';
 import { isAutomated } from '../gmail/contacts';
-import { bare, eitherOr, isComplaint, isWrong, JUST_ACKNOWLEDGING, lookFor, meantInstead, mentions, pastComplaint, TOO_LONG, understand, WANTS_LESS_TALK } from './speech';
-import { memorySpellings, type SpellingMemory } from './spelling';
+import { applySwap, bare, eitherOr, isComplaint, isWrong, JUST_ACKNOWLEDGING, lookFor, meantInstead, mentions, pastComplaint, TOO_LONG, understand, WANTS_LESS_TALK } from './speech';
+import { closestWord, memorySpellings, type SpellingMemory } from './spelling';
 import type { InputMeta, Turn } from './types';
 import type { SendEvent, TaskView } from './view';
 
@@ -451,6 +453,7 @@ export class Assistant {
   private gistOf: string | null = null; // told the main point, not yet the rest
   private choice: Choice | null = null;
   private pausedChoice: Choice | null = null; // asked, and cut off by a pause or a call
+  private sinceBreak = -1; // the turn that answers it. A name said then never files anything by itself
   private voiceTour: VoiceTour | null = null;
   private replyingTo: MailMessage | null = null;
   private recent: string[] = [];     // their own last few requests, never email text
@@ -474,6 +477,8 @@ export class Assistant {
   private leftAt = 0;
   // Words answered as a question that could have been the message itself.
   private maybeForThem = '';
+  // What Tyto misheard, while it asks which bit was wrong.
+  private mending = '';
 
   private inFull: boolean | null = null;
 
@@ -725,6 +730,7 @@ export class Assistant {
     this.pausedChoice = null;
     if (resumed && which) {
       this.choice = which;
+      this.sinceBreak = this.turnCount + 1;
       return this.remember(this.unhurried({ say: `I'd asked: ${whichQuestion(which.options)}` }));
     }
     // They never got to answer. Asked again in full, and only a new yes counts.
@@ -1004,9 +1010,10 @@ export class Assistant {
     if (!turn || meta?.signal?.aborted || this.homeEpoch !== startHomeEpoch) return { say: '', quiet: true };
     if (!this.justMissed) this.misses = 0;
     if (this.isNew && !this.justMissed && (this.list.length || this.open || this.composer.active)) this.deps.intro!.reached(1);
-    if (!news) return turn;
+    const gentle = this.gently(turn);
+    if (!news) return gentle;
     if (this.lateNews === news) this.lateNews = '';
-    return after(news, turn);
+    return after(news, gentle);
   }
 
   // The next email in non-stop reading, or the end of it. Null, with nothing
@@ -1078,6 +1085,8 @@ export class Assistant {
     }
     const oriented = meta?.stale ? null : await this.whatsGoingOn(text, said, meta);
     if (oriented) return oriented;
+    const mended = meta?.stale || meta?.forThem || meta?.mended ? null : await this.mended(text, said, meta);
+    if (mended) return mended;
     if (this.composer.active) {
       // "Stop" and "wait" stop Tyto. They never cost anyone their email.
       if (matchCommand(text)?.kind === 'pause' || isRepeatedStop(text)) return this.pauseTurn();
@@ -1480,6 +1489,15 @@ export class Assistant {
 
   // What a remark changed is read off the state before and after it, so nothing
   // can happen without being known about, and nothing is claimed that didn't.
+  // Cross, or failing again and again: one short sorry, once, and less to sit
+  // through. Never in front of a draft being read back, or over silence.
+  private gently(turn: Turn): Turn {
+    const temper = temperOf(this.remarks, this.now);
+    if (temper.mood !== 'strained' || !turn.say || turn.onSpoken || this.composer.active) return turn;
+    const say = eased(turn.say, temper);
+    return say === turn.say && !temper.owed ? turn : { ...turn, say: temper.owed && !/\b(?:sorry|my fault|on me)\b/i.test(say) ? `Sorry about that. ${say}` : say };
+  }
+
   private standing() {
     return {
       open: this.open?.id ?? '', list: this.list, action: this.lastAction,
@@ -1589,6 +1607,64 @@ export class Assistant {
     return { say: `${say}${vital}`, ...(m.doing === 'dictating' ? { listen: 'dictation' as const } : m.doing === 'nothing' ? {} : { listen: 'decision' as const }) };
   }
 
+  // Tyto got one thing wrong. Only that thing is put right; the draft, the
+  // question and everything they've already said stay as they are.
+  private async mended(text: string, said: string, meta?: InputMeta): Promise<Turn | null> {
+    const wrong = this.mending;
+    this.mending = '';
+    // "I heard: call dawn about supper. Which bit is wrong?" "Don."
+    if (wrong && !this.composer.active && said.split(' ').length <= 2 && !this.match(text)) {
+      const old = closestWord(wrong, said);
+      if (old) return this.route(wrong.replace(old, said), { ...meta, mended: true });
+    }
+    const m = this.moment();
+    const asked = repairAsked(text, m);
+    return asked ? this.repair(asked, m, meta) : null;
+  }
+
+  private async repair(asked: Repair, m: Moment, meta?: InputMeta): Promise<Turn | null> {
+    const before = this.remarks[this.remarks.length - 1]?.said ?? '';
+    const drafting = this.composer.active;
+    const justChanged = m.last?.kind === 'draft_changed' && m.last.turn === this.turnCount - 1;
+    const undone = async () => {
+      const outcome = await this.composer.handle('undo', meta);
+      return 'turn' in outcome ? outcome.turn : null;
+    };
+    switch (asked.kind) {
+      case 'not_for_you':
+      case 'for_you': {
+        const forTyto = asked.kind === 'for_you';
+        if (!drafting) return { say: '' };
+        if (this.composer.stage === 'recipient') return { say: forTyto ? 'Okay. Who should it go to?' : '' };
+        if (justChanged) return undone();
+        const out = this.composer.takeBack(before, forTyto);
+        if (out) return out;
+        return forTyto ? this.composer.askWhichBit('Okay. Which words should come out?') : { say: '' };
+      }
+      case 'heard_wrong': {
+        // A question is waiting: that is what to go back to.
+        if (this.choice || (this.expect && NEEDS_FRESH_YES.has(this.expect))) return null;
+        if (drafting) return this.composer.stage === 'recipient' ? null : justChanged || this.composer.stage === 'review' ? this.composer.askWhichBit(heardAs(m)) : { say: heardAs(m), listen: 'dictation' };
+        if (!before) return null;
+        this.mending = before;
+        return { say: heardAs({ ...m, last: null, lastAsked: before }) };
+      }
+      case 'did_wrong':
+        if (!drafting) return this.composer.parkedName || this.acted.turn === this.turnCount - 1 || this.open || this.mentioned.length ? this.wrong() : null;
+        if (this.composer.stage !== 'review' || /\b(?:one|person|e-?mail)\b/.test(this.heardNow)) return null;
+        return justChanged ? undone() : this.composer.askWhichBit('Okay. Which part should change?');
+      case 'swap': {
+        // In a draft the editor does this already. Outside one, it's their last
+        // request that had the wrong word in it.
+        if (drafting || this.choice) return null;
+        const again = applySwap(before, asked);
+        return again && again !== before && this.acted.turn !== this.turnCount - 1 ? this.route(again, { ...meta, mended: true }) : null;
+      }
+      case 'instead':
+        return drafting || this.choice || this.expect === 'whose' || this.expect === 'topic' ? null : this.correct(asked.words);
+    }
+  }
+
   // A line the loop said for itself, so "what did you say?" repeats that one.
   onOwnLine(say: string): void {
     this.lastSaid = say;
@@ -1641,8 +1717,8 @@ export class Assistant {
       ][n] };
     }
     if (this.expect && this.vital.expect === this.expect) return { say: `Sorry, I missed that. ${this.vital.say}` };
-    if (n === 2) this.expect = 'offer_help';
-    return { say: ['Sorry, I missed that.', "I'm not following. Can you put it another way?", "I'm still not getting it, sorry. Want to hear what I can do?"][n] };
+    // Less to do each time, never a list of what Tyto can do.
+    return { say: n === 0 ? 'Sorry, I missed that.' : n === 1 ? `Still not following. ${easierWay(2, this.moment())}` : easierWay(3, this.moment()) };
   }
 
   private soothe(said: string): Turn {
@@ -2126,6 +2202,7 @@ export class Assistant {
       const turn = await this.run(ai.command, null, text);
       return ai.command.kind === 'delete_data' ? turn : { ...turn, say: `${turn.say}${this.draftStillHere()}` };
     }
+    if (ai.command.kind === 'orient' || ai.command.kind === 'repair') return this.run(ai.command, null, text);
     if (ai.command.kind === 'pause') return this.pauseTurn();
     if (ai.command.kind === 'sign_out') return this.confirmFirst('sign_out');
     if (ABOUT_TYTO.has(ai.command.kind)) return this.run(ai.command, null, text);
@@ -2356,6 +2433,12 @@ export class Assistant {
       case 'which': return this.withFocus((n) => this.between(n, cmd.a, cmd.b));
       case 'look': return this.lookInTheRightOne(cmd.text, cmd.also);
       case 'shorter': return this.withFocus(async (n) => this.inBrief(n));
+      case 'orient': {
+        const m = this.moment();
+        const ask = { kind: cmd.ask, sure: true, rest: '' };
+        return (await this.checkable(ask, m)) ?? this.orientation(ask, m) ?? this.miss();
+      }
+      case 'repair': return (await this.repair(cmd.repair, this.moment())) ?? this.wrong();
       case 'wrong': {
         this.calledThat = null;
         const instead = cmd.instead ?? (fromAi ? meantInstead(normalize(fromAi)) : null);
@@ -3929,6 +4012,7 @@ export class Assistant {
   // (gmail.modify) can move mail to the trash and back but cannot erase it.
   private async archiveOrTrash(kind: 'archive' | 'trash', confirmed = false): Promise<Turn> {
     if (!this.open && this.mentioned.length) return this.withFocus(() => this.archiveOrTrash(kind, confirmed));
+    if (!confirmed && this.sinceBreak === this.turnCount && this.open) return this.confirmFirst(kind);
     if (!this.open) return (this.expect = 'whose', { say: 'Which email?' });
     if (!this.deps.account.canModify()) {
       return { say: "I don't have permission to change your inbox yet. Say 'sign out', then sign back in and allow Tyto to manage your email." };

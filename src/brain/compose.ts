@@ -1,3 +1,4 @@
+import { takeOut } from './repair';
 import { AI_LIMITS, type AiClient, type Draft, type Interpreted } from '../ai/client';
 import type { Contact } from '../gmail/contacts';
 import { clearWinner, joinSpelledLetters, looksLikeEmail, spokenToEmail } from '../gmail/contacts';
@@ -2090,8 +2091,16 @@ export class Composer {
       return { turn: { say: "Something changed while I was working, so I didn't send it." } };
     }
     switch (result.kind) {
-      case 'revise':
-        return { turn: this.applyRevision(result.draft, text) };
+      case 'revise': {
+        const turn = this.applyRevision(result.draft, text);
+        // A question asked in the same breath is answered first. Never by
+        // saying anything has gone.
+        const answer = result.say ? this.unmask(result.say) : '';
+        if (!answer || madeUpGap(answer) || ABOUT_SENDING.test(answer)) return { turn };
+        const { onSpoken } = turn;
+        const extra = countWords(answer);
+        return { turn: { ...turn, say: `${answer} ${turn.say}`, ...(onSpoken ? { onSpoken: (outcome, words) => onSpoken(outcome, words === undefined ? words : Math.max(0, words - extra)) } : {}) } };
+      }
       case 'missing':
         this.unfinished = text;
         this.step = 'change';
@@ -2212,6 +2221,39 @@ export class Composer {
       identifiers,
       duplicateConfirmed,
     };
+  }
+
+  // Their last words were for Tyto, or for somebody else in the room, and went
+  // into the message. They come out again and nothing else moves. Null when
+  // they can't be found just as they were said.
+  takeBack(words: string, forTyto: boolean): Turn | null {
+    if (this.step === 'message' || this.step === 'body') {
+      const left = this.held ? takeOut(this.held, words) : this.held;
+      if (left === null) return null;
+      const out = left !== this.held;
+      this.held = left;
+      return { say: out ? `Okay, that's out. ${left ? 'Carry on.' : 'Go ahead.'}` : forTyto ? "Okay, I won't write that. Go ahead." : '', listen: 'dictation' };
+    }
+    if (this.step !== 'confirm' || !this.draft.body) return null;
+    // The whole message, tidied or not, came from those words.
+    if (normalize(this.originalDictation) === normalize(words)) {
+      if (!forTyto) return null;
+      this.startOver();
+      return { say: "Okay, that's out. What should it say?", listen: 'dictation' };
+    }
+    const left = takeOut(this.draft.body, words);
+    if (!left) return null;
+    this.keepVersion();
+    this.draft.body = left;
+    this.draftVersion += 1;
+    return this.makeReadbackTurn("Okay, I've taken that out. ");
+  }
+
+  // "Which bit is wrong?" The draft stays, and their answer is a change to it.
+  askWhichBit(say: string): Turn {
+    this.invalidateReview();
+    if (this.step === 'confirm') this.step = 'change';
+    return { say, listen: 'dictation' };
   }
 
   private startOver(): Turn {

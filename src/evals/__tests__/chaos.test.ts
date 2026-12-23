@@ -18,6 +18,9 @@ const EMAILS: FakeEmail[] = [
   { id: 'm', from: 'Mom <mom@family.net>', subject: 'Photos', minutesAgo: 70, body: 'Here are the photos. The garden looks lovely.' },
 ];
 const LINES = [
+  // Asking where they stand, and putting Tyto right, at any moment.
+  'where am i', 'what happened', 'did that work', 'are you listening', 'what was i saying', 'did you send that', 'how do i get out of here', 'what am i supposed to do now', 'hello',
+  "that's not what i said", 'no i was talking to you', 'not you', 'sorry i was talking to my daughter', "i didn't ask you to archive it", 'no i said tom not don', 'no no no', 'write that',
   "what's new", 'list them', 'anything from alex', 'the one about friday', 'chen', 'rivera', 'uh mom', 'read it', 'next', 'go back', 'the other one',
   'no not that one', 'no i meant mom', "that's not what i asked", 'was it three or four', 'does he mention the drawings', 'too long', 'ugh you never listen',
   'reply', 'reply saying four works', 'tell mom i love the garden', 'email sarah', 'email sarah about friday', 'friday at four works for me', 'i need fifty chairs',

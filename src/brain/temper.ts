@@ -107,8 +107,6 @@ const TAILS = new Set([
   'Want to answer it?',
   'Want me to read it again?',
   'Shall I read it again?',
-  "No rush, I'm listening whenever you're ready.",
-  "Take your time, I'm still here.",
 ]);
 
 // A line for someone who is struggling: the same facts, less to sit through.

@@ -2,7 +2,7 @@ import { diagnostics } from '../voice/diagnostics';
 import { getIdentityToken } from '../auth/google';
 import { SERVER_URL } from '../config';
 import type { Command } from '../brain/commands';
-import type { OrientKind, Repair } from '../brain/moment';
+import type { OrientKind } from '../brain/moment';
 
 // Talks to Tyto's server (server/api/ai.ts), which holds the Anthropic key.
 // Every function returns null on any failure — offline, timeout, refusal,
@@ -22,9 +22,6 @@ const TIMEOUT_MS = 12000;
 // field. Fixed words only: nothing about the person or their mail.
 export const CAN = ['orient', 'repair'];
 
-// Command kinds not yet in brain/commands.ts.
-export type AwareCommand = { kind: 'orient'; ask: OrientKind } | { kind: 'repair'; repair: Repair };
-const aware = (command: AwareCommand) => ({ command: command as unknown as Command });
 const ASPECTS: readonly string[] = ['happened', 'where', 'worked', 'listening', 'saying', 'sent', 'out', 'next'] satisfies OrientKind[];
 
 // Server input ceilings (server/lib/tasks.ts). Callers check these instead of
@@ -155,11 +152,11 @@ function readOne(raw: RawInterpretation | null): Interpreted | null {
   switch (raw.kind) {
     // They asked where they stand. The AI names the question; the phone answers.
     case 'orient':
-      return aware({ kind: 'orient', ask: (ASPECTS.includes(raw.aspect ?? '') ? raw.aspect : 'where') as OrientKind });
+      return { command: { kind: 'orient', ask: (ASPECTS.includes(raw.aspect ?? '') ? raw.aspect : 'where') as OrientKind } };
     case 'misheard':
-      return aware({ kind: 'repair', repair: { kind: 'heard_wrong' } });
+      return { command: { kind: 'repair', repair: { kind: 'heard_wrong' } } };
     case 'not_for_me':
-      return aware({ kind: 'repair', repair: { kind: 'not_for_you' } });
+      return { command: { kind: 'repair', repair: { kind: 'not_for_you' } } };
     case 'open':
       return Number.isInteger(raw.number) && (raw.number as number) > 0
         ? { command: { kind: 'open', index: (raw.number as number) - 1 } }

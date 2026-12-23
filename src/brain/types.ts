@@ -26,6 +26,8 @@ export interface InputMeta {
   known?: string[];
   // They've said these words are the message, not a question for Tyto.
   forThem?: boolean;
+  // Their last request again, with the misheard word put right. Once only.
+  mended?: boolean;
 }
 
 // One thing Tyto says, and what happens after it.

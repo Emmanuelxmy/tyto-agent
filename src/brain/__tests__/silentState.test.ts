@@ -1,6 +1,6 @@
 // When can Tyto's state change, or stick, without a person who can't see the
-// screen being able to know? `it.failing` marks a gap; it starts failing (and
-// should become `it`) once fixed. The AI is offline here (fakes), so answers
+// screen being able to know?
+// The AI is offline here (fakes), so answers
 // to questions are what the phone alone can say.
 import type { ListenResult } from '../../voice/listener';
 import type { SpeakOutcome } from '../../voice/speaker';
@@ -99,25 +99,25 @@ function slowSend(r: ReturnType<typeof rig>) {
 
 describe('asking where things stand', () => {
   // They hear "I couldn't work that out" when checking the app is alive.
-  it.failing('answers "are you listening"', async () => {
+  it('answers "are you listening"', async () => {
     const r = rig(); await r.open();
     expect(await r.ask('are you listening')).toMatch(/^(yes|i'm (here|listening))/i);
   });
 
   // Lost their place, they are told Tyto couldn't work it out.
-  it.failing('answers "where am I" with an email open', async () => {
+  it('answers "where am I" with an email open', async () => {
     const r = rig(); await r.open();
     expect(await r.ask('where am i')).toMatch(/Sarah/);
   });
 
   // Lost in a reply, they hear "I didn't follow that".
-  it.failing('answers "where am I" in a draft', async () => {
+  it('answers "where am I" in a draft', async () => {
     const r = rig(); await r.review();
     expect(await r.ask('where am i')).toMatch(/Sarah/);
   });
 
   // They can't confirm the archive happened.
-  it.failing('answers "did that work" after an archive', async () => {
+  it('answers "did that work" after an archive', async () => {
     const r = rig(); await r.open();
     await r.hear('archive'); await r.finish();
     expect(await r.ask('did that work')).toMatch(/archived/i);
@@ -125,7 +125,7 @@ describe('asking where things stand', () => {
 
   it('answers "did that work" truthfully about an unsent draft', async () => {
     const r = rig(); await r.review();
-    expect(await r.ask('did that work')).toBe("No, it hasn't been sent.");
+    expect(await r.ask('did that work')).toBe('Your reply to Sarah Jones is written, not sent.');
   });
 
   it('answers "what was I saying" by reading the draft', async () => {
@@ -134,7 +134,7 @@ describe('asking where things stand', () => {
   });
 
   // "What did you say?" after a microphone error replays the email instead.
-  it.failing('repeats the line the loop itself last said', async () => {
+  it('repeats the line the loop itself last said', async () => {
     const r = rig(); await r.open();
     await r.result({ kind: 'error', reason: 'audio_route' });
     const error = r.last();
@@ -145,7 +145,7 @@ describe('asking where things stand', () => {
 
 describe('something happened while they were not hearing it', () => {
   // A call swallows "Archived"; on return they are told they're still on that email.
-  it.failing('an archive confirmation cut off by a call is said again', async () => {
+  it('an archive confirmation cut off by a call is said again', async () => {
     const r = rig(); await r.open();
     await r.hear('archive'); await r.finish('interrupted');
     const n = r.spoken.length;
@@ -154,7 +154,7 @@ describe('something happened while they were not hearing it', () => {
   });
 
   // They tapped while it loaded; their reply was put away and nobody said so.
-  it.failing('a draft set aside by a request that was tapped over is mentioned', async () => {
+  it('a draft set aside by a request that was tapped over is mentioned', async () => {
     const r = rig(); await r.review();
     const h = hold(r.deps.mail.unread); r.deps.mail.unread = h.fn;
     await r.hear('check my email');
@@ -173,7 +173,7 @@ describe('something happened while they were not hearing it', () => {
   });
 
   // Told "still sending", left listening, they never hear that it went.
-  it.failing('says the outcome when a send finishes after "still sending"', async () => {
+  it('says the outcome when a send finishes after "still sending"', async () => {
     const r = rig(); await r.review();
     const accept = slowSend(r);
     await r.hear('send');
@@ -197,7 +197,7 @@ describe('something happened while they were not hearing it', () => {
   });
 
   // They tap to find out what's going on and feel and hear nothing.
-  it.failing('a tap while sending is acknowledged', async () => {
+  it('a tap while sending is acknowledged', async () => {
     const r = rig(); await r.review();
     slowSend(r);
     await r.hear('send');
@@ -233,7 +233,7 @@ describe('something happened while they were not hearing it', () => {
 });
 
 describe('waiting', () => {
-  it('a slow Gmail is owned up to once, after five seconds, then quiet', async () => {
+  it('a slow Gmail is owned up to after five seconds, once more at fifteen, then quiet', async () => {
     const r = rig(); await r.start();
     r.deps.mail.unread = () => new Promise(() => {});
     await r.hear('check my email');
@@ -244,7 +244,7 @@ describe('waiting', () => {
     expect(r.last()).toBe('Still working on it.');
     await r.finish();
     await jest.advanceTimersByTimeAsync(60_000);
-    expect(r.spoken).toHaveLength(n + 1);
+    expect(r.spoken.slice(n)).toEqual(['Still working on it.', 'Still working. Tap to stop waiting.']);
   });
 
   it('a microphone that will not open is retried once, then said aloud', async () => {
@@ -260,7 +260,7 @@ describe('waiting', () => {
     const r = rig(); await r.open();
     await r.result({ kind: 'silence' }); await r.finish();
     await r.result({ kind: 'silence' });
-    expect(r.last()).toBe("I'll pause here for now.");
+    expect(r.last()).toBe('Paused.');
     await r.finish();
     expect(r.convo.state.get().paused).toBe(true);
     expect(r.log[r.log.length - 1]).toBe('<end tone>');

@@ -183,7 +183,7 @@ function worked(m: Moment): string {
   if (!h) return m.doing === 'nothing' ? "Nothing's changed yet." : state(m);
   switch (h.kind) {
     case 'draft_changed': return `Yes, it's changed.${unsent(m)}`;
-    case 'draft_started': return m.draft?.words ? `Yes. ${told(h, m)}` : `Yes. ${state(m)}`;
+    case 'draft_started': return m.draft?.words ? state(m) : `Yes. ${state(m)}`;
     case 'sent': case 'draft_kept': case 'draft_dropped': case 'draft_back': case 'archived': case 'trashed': case 'marked': case 'undone': return `Yes. ${told(h, m)}`;
     case 'send_failed': return `No. ${told(h, m)}`;
     case 'draft_unchanged': case 'not_understood': case 'no_connection': return `No. ${told(h, m)}`;

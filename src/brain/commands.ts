@@ -13,6 +13,8 @@ export interface Whose { name: string; also?: string[]; inferred?: boolean }
 // What can be done to an email where it sits.
 export type FileAct = 'archive' | 'trash' | 'mark_read' | 'mark_unread' | 'star' | 'unstar';
 
+import type { OrientKind, Repair } from './moment';
+
 export type Command =
   | { kind: 'check_inbox' }                // a short briefing
   | { kind: 'list_inbox' }                 // every unread email, numbered
@@ -67,6 +69,9 @@ export type Command =
   | { kind: 'undo' }
   | { kind: 'repeat' }
   | { kind: 'help' }
+  // Named by the AI when it's put indirectly; answered from the phone's own facts.
+  | { kind: 'orient'; ask: OrientKind }
+  | { kind: 'repair'; repair: Repair }
   | { kind: 'identity' }
   | { kind: 'included'; of?: Whose }                   // "who else was on it?"                   // "who are you"
   | { kind: 'faster' }
