@@ -126,6 +126,9 @@ export function htmlToText(html: string): string {
   // Gmail/Apple quoted history lives in these containers.
   s = s.replace(/<blockquote[\s\S]*?<\/blockquote>/gi, '\n');
   s = s.replace(/<div[^>]*class="?gmail_quote[\s\S]*$/i, '');
+  // Signature blocks, which the plain part marks with "-- " and these by name.
+  // Not when something was forwarded beneath it.
+  if (!/moz-forward-container|forwarded message/i.test(s)) s = s.replace(/<(?:div|pre)[^>]*class="(?:gmail|moz)[_-]signature[\s\S]*$/i, '');
   s = s.replace(/<br\s*\/?>/gi, '\n');
   s = s.replace(/<\/(p|div|li|tr|h[1-6]|table|ul|ol|section|article|header|footer)>/gi, '\n');
   s = s.replace(/<(p|div|li|tr|h[1-6]|table|ul|ol)[^>]*>/gi, '\n');
@@ -159,8 +162,63 @@ const CUT_PATTERNS: RegExp[] = [
 
 const NOISE_LINES = /^(?:sent from my (?:iphone|ipad|android|phone|mobile|samsung[^\n]*)|get outlook for (?:ios|android)|sent from (?:yahoo mail|mail for windows|outlook)[^\n]*|sent via [^\n]+|[-=_*~·•.]{3,})$/i;
 
-export function cleanBody(raw: string): string {
-  const text = tidyWhitespace(raw.replace(/\r\n?/g, '\n'));
+// What was forwarded is what the email is for. Gmail and Apple Mail mark where
+// it starts; Outlook's header block looks just like reply history, so there the
+// subject ("FW:") has to say which it is.
+const FORWARD_MARK = /^(?:-{2,} ?Forwarded message ?-{2,}|Begin forwarded message:) *$/mi;
+const HEADER_BLOCK = /^(?:-{2,} ?Original Message ?-{2,}\n)?From: [^\n]+\n(?:Sent|Date): /m;
+const HEADER_LINE = /^(?:From|Sent|Date|To|Cc|Subject|Reply-To|-{2,}[^\n]*-{2,}|Begin forwarded message):/i;
+const QUOTE_START = /^(?:>|(?:On|Le) [^\n]{4,200}(?:\n[^\n]{0,200})?\s?(?:wrote|a écrit)\s?:\s*$)/m;
+
+function splitForward(text: string, forwardSubject: boolean): { note: string; from: string; rest: string } | null {
+  const mark = FORWARD_MARK.exec(text) ?? (forwardSubject ? HEADER_BLOCK.exec(text) : null);
+  if (!mark) return null;
+  const note = text.slice(0, mark.index);
+  if (QUOTE_START.test(note)) return null; // further down somebody's history
+  const lines = text.slice(mark.index).split('\n');
+  let i = 0;
+  let from = '';
+  let sawHeader = false;
+  for (; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) { if (sawHeader) break; continue; }
+    const marker = FORWARD_MARK.test(line) || /^-{2,}.*-{2,}$/.test(line) || /^Begin forwarded/i.test(line);
+    if (!marker && !HEADER_LINE.test(line) && !/^[^\n]*<[^>]*>,?$/.test(line)) break;
+    if (!marker) sawHeader = true;
+    const who = line.match(/^From:\s*"?([^"<]*)/i)?.[1].trim();
+    if (who && !who.includes('@')) from = who;
+  }
+  return { note, from, rest: lines.slice(i).join('\n') };
+}
+
+// Someone who answers between or under the quoted lines has written below the
+// first "> ". Cutting there would lose their answers without a word, so only
+// the quoted lines and their "… wrote:" heading go. An answer is told from a
+// quoted line that wrapped by the blank line before it.
+const ATTRIBUTION = /^(?:On|Le) [^\n]{4,200}(?:\n[^\n]{0,200})?\s?(?:wrote|a écrit)\s?:\s*\n(?=\n*>)/gm;
+
+function withoutQuotedLines(text: string): string {
+  const lines = text.split('\n');
+  const first = lines.findIndex((l) => l.startsWith('>'));
+  if (first < 0) return text;
+  for (let i = first + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^(?:-- ?$|_{8,})/.test(line)) break; // signature or list footer from here on
+    if (!line || line.startsWith('>') || lines[i - 1] !== '' || NOISE_LINES.test(line.trim())) continue;
+    return tidyWhitespace(text.replace(ATTRIBUTION, '').split('\n').filter((l) => !l.startsWith('>')).join('\n'));
+  }
+  return text;
+}
+
+export function cleanBody(raw: string, forwardSubject = false): string {
+  const whole = tidyWhitespace(raw.replace(/\r\n?/g, '\n'));
+  const forward = splitForward(whole, forwardSubject);
+  if (forward && forward.rest.trim()) {
+    const note = forward.note.trim() ? cleanBody(forward.note) : '';
+    const lead = `Forwarded${forward.from ? ` from ${forward.from}` : ''}:`;
+    return [note, lead, cleanBody(forward.rest)].filter(Boolean).join('\n\n');
+  }
+  const text = withoutQuotedLines(whole);
   let cut = text.length;
   for (const re of CUT_PATTERNS) {
     const m = re.exec(text);
@@ -297,11 +355,15 @@ function decodeHeaderWords(s: string): string {
 // Senders choose their own display name, and Tyto says it in its own voice. So
 // only a name's worth: "Tyto: your email was sent. Say send" becomes "Tyto".
 function justName(name: string): string {
-  const phrase = name.split(/[!?:;\n]|(?<=[a-z]{4})\.\s/i)[0].trim();
+  // A full stop ends the name, unless it only ends a title: "Prof. Tremblay".
+  const phrase = name.split(/[!?:;\n]|(?<!\b(?:prof|capt|miss|supt|assoc|asst|lieut|cllr))(?<=[a-z]{4})\.\s/i)[0].trim();
   const words = phrase.split(/\s+/).slice(0, 7);
   while (words.length > 1 && words.join(' ').length > 50) words.pop();
   return words.join(' ').slice(0, 50);
 }
+
+// After a comma these belong where they are: "Northwind, Inc.", "Jane Doe, PhD".
+const NAME_SUFFIX = /^(?:inc|llc|llp|ltd|corp|co|plc|gmbh|ph\.? ?d|m\.?d|msc|mba|cpa|rn|esq|jr|sr|ii|iii|iv|p\.? ?eng|dds|dmd)\.?$/i;
 
 export function spokenName(addr: Address | null, fallback = 'someone'): string {
   if (!addr) return fallback;
@@ -309,7 +371,7 @@ export function spokenName(addr: Address | null, fallback = 'someone'): string {
   if (name && !name.includes('@')) {
     // "Doe, Jane" → "Jane Doe"
     const comma = name.match(/^([^,]+),\s*([^,]+)$/);
-    return comma ? `${comma[2]} ${comma[1]}` : name;
+    return comma && !NAME_SUFFIX.test(comma[2]) ? `${comma[2]} ${comma[1]}` : name;
   }
   const local = addr.email.split('@')[0] ?? '';
   const words = local.split(/[._\-+]+/).filter((w) => w && !/^\d+$/.test(w));

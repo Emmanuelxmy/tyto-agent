@@ -40,7 +40,7 @@ export interface MailMessage extends MailSummary {
   attachments?: string[];
 }
 
-export type GmailErrorCode = 'signed_out' | 'auth' | 'permission' | 'rate' | 'server' | 'not_found' | 'bad_request' | 'network' | 'in_flight' | 'unknown';
+export type GmailErrorCode = 'signed_out' | 'auth' | 'permission' | 'rate' | 'server' | 'not_found' | 'bad_request' | 'no_gmail' | 'network' | 'in_flight' | 'unknown';
 
 export class GmailError extends Error {
   // Certain that Gmail did not act on the request: it never left the phone, or
@@ -70,6 +70,8 @@ export class GmailError extends Error {
         return "I can't find that email anymore. It may have been moved or deleted.";
       case 'bad_request':
         return "Gmail didn't accept that.";
+      case 'no_gmail':
+        return 'This Google account doesn\'t have Gmail. Say "sign out", then connect the account your email is in.';
       case 'network':
         return "I can't reach Gmail. Check your internet connection and try again.";
       case 'in_flight':
@@ -85,7 +87,8 @@ function codeFor(status: number, body: string): GmailErrorCode {
   if (status === 403) return /rate|quota/i.test(body) ? 'rate' : 'permission';
   if (status === 429) return 'rate';
   if (status === 404) return 'not_found';
-  if (status === 400) return 'bad_request';
+  // Signed in to Google, but there is no mailbox behind the account.
+  if (status === 400) return /mail service not enabled/i.test(body) ? 'no_gmail' : 'bad_request';
   if (status >= 500) return 'server';
   return 'unknown';
 }
@@ -175,7 +178,7 @@ function toMessage(msg: any): MailMessage {
     cc: parseAddressList(header(headers, 'Cc')),
     messageId: header(headers, 'Message-ID') || header(headers, 'Message-Id'),
     references: header(headers, 'References'),
-    body: cleanBody(extractBody(msg.payload as GmailPart)),
+    body: cleanBody(extractBody(msg.payload as GmailPart), /^\s*(?:fwd?|tr|wg)\s*:/i.test(header(headers, 'Subject'))),
     bulk: !!header(headers, 'List-Unsubscribe') || !!header(headers, 'List-Id')
       || /^(?:bulk|list|junk)$/i.test(header(headers, 'Precedence'))
       || /^auto-(?:generated|replied)/i.test(header(headers, 'Auto-Submitted')),

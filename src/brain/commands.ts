@@ -168,7 +168,7 @@ function cleanName(raw: string): string | undefined {
   if (!name || name.split(' ').length > 4) return undefined;
   if (PRONOUN_RE.test(name)) return undefined;
   // A description of a person ("the guy who wrote about the lease") isn't a name.
-  if (/\b(?:who|whom|whose|which|wrote|sent|person|guy|lady|someone|somebody|everyone|everybody|people|whoever)\b/.test(name)) return undefined;
+  if (/\b(?:who|whom|whose|which|wrote|sent|person|guy|lady|anyone|anybody|nobody|someone|somebody|everyone|everybody|people|whoever)\b/.test(name)) return undefined;
   return name;
 }
 
@@ -213,7 +213,7 @@ const rules: Rule[] = [
   [/^(?:so )?(?:what|whats|what's) (?:did|does|do) (?:that|it|they|he|she|this|you think they|you think he|you think she) mean(?: by (?:that|it|this))?$|^what (?:was|is) (?:that|this|it) supposed to mean$|^i don'?t (?:understand|get)(?: (?:it|that|this|what they mean))?$/, () => ({ kind: 'meaning' })],
   [/^when (?:is|was) (?:it|that|this|the (?:deadline|meeting|appointment|form|bill))(?: due| for)?$|^what(?:'s| is) the (?:deadline|due date|date|time)$|^(?:when|what time|what day)(?: (?:is|was|does) (?:it|that|this))?(?: (?:due|start|at|happening))?$|^is there a (?:deadline|date|time)$|^what (?:time|day|date) (?:did|does) (?:he|she|they|it) (?:say|want)(?: again)?$/, () => ({ kind: 'ask', aspect: 'when' })],
   [/^(?:what do|what does|does|do) (?:they|he|she|it) (?:need|want)(?: (?:from me|me to do|anything|something|anything from me))?$|^do i (?:need|have) to (?:do anything|reply|answer|respond)(?: (?:about (?:it|this|that)|to (?:it|this|that)))?$|^what (?:do i|should i) (?:need to |have to )?do(?: about (?:it|this|that))?$|^what(?:'s| is| was) the question$|^what did (?:they|he|she) ask(?: me| for)?$|^is (?:it|that|this) (?:urgent|important)$/, () => ({ kind: 'ask', aspect: 'need' })],
-  [/^who(?:'s| is| was) (?:it|that|this) from$|^who (?:sent|wrote) (?:it|that|this)$|^when did (?:they|he|she) (?:send|write) (?:it|that|this)$|^when (?:was|did) (?:it|that|this) (?:sent|come|come in|arrive)$/, () => ({ kind: 'ask', aspect: 'who' })],
+  [/^who(?:'s| is| was) (?:it|that|this) from$|^who (?:sent|wrote) (?:it|that|this)$|^when did (?:they|he|she) (?:send|write) (?:it|that|this)$|^when (?:was|did) (?:it|that|this) (?:sent|come|come in|arrive)$|^what (?:time|day|date) (?:was (?:it|that|this) sent|did (?:it|that|this) (?:come|come in|arrive))$/, () => ({ kind: 'ask', aspect: 'who' })],
   [/^what (?:did|does|do|is|was) (?:he|she|they|it|that one|this one|that|this) (?:say|saying|want|write|about|on about)(?: again)?$|^what(?:'s| is| was) (?:it|that|this|that one|this one|that e-?mail|the e-?mail) (?:about|say|saying)(?: again)?$|^(?:summari[sz]e|sum up) (?:it|this|that|this one|that one|this e-?mail|that e-?mail|the e-?mail)(?: for me)?$|^(?:give me |just )?(?:the )?(?:gist|short version|main point|highlights|summary)(?: of (?:it|this|that))?$/, () => ({ kind: 'gist' })],
   // "What did her email say?": the email, not somebody called "her email".
   [new RegExp(`^what (?:did|does) (?:his|her|their|the|that|this|the original|(\\S+(?: \\S+)?)'s) (?:(?:original|last|latest) )?${ONE_MAIL} (?:actually |really )?(?:say|ask|want)(?: for)?(?: again)?$`), (m) => {
@@ -271,13 +271,14 @@ const rules: Rule[] = [
     return found?.kind === 'find' && found.sender && !found.about ? { kind: 'gist', sender: found.sender } : found;
   }],
   [new RegExp(`^(?:read\\s+|open\\s+)?(?:me\\s+)?(.+?)'s\\s+(?:latest\\s+|last\\s+|newest\\s+|most recent\\s+|new\\s+)?(?:e-?mail|message|mail)(?:\\s+${TOPIC_WORD}\\s+(.+))?$`), (m) => findCommand(m[1], m[2])],
+  [/^(?:did|has) (?:anyone|anybody|someone|somebody) (?:e-?mail(?:ed)?|write|wrote|written|message(?:d)?|get in touch|got in touch)(?: (?:me|to me))?(?: today| yet)?$/, () => ({ kind: 'check_inbox' })],
   [new RegExp(`^(?:did|has)\\s+(.+?)\\s+(?:e-?mail(?:ed)?|written|write|wrote|reply|replied|respond|responded|answer|answered|get back to me|gotten back to me|got back to me)(?:\\s+(?:me|back|yet|to me))*(?:\\s+${TOPIC_WORD}\\s+(.+?))?(?:\\s+yet)?$`), (m) => {
     // A yes-or-no question: answer it with what they said, not a whole reading.
     const found = findCommand(m[1], m[2]);
     return found?.kind === 'find' && found.sender && !found.about ? { kind: 'gist', sender: found.sender, newest: true } : found;
   }],
   [/^(?:find|search for|search|look for|look up)\s+(.+)$/, (m) => parseFind(m[1])],
-  [new RegExp(`^(?:(?:read|open|play|hear|get|go to)\\s+)?(?:(?:the|e-?mail|message|number|no)\\s+)*${NUM}(?:\\s+(?:one|e-?mail|message))?$`), (m) => {
+  [new RegExp(`^(?:(?:read|open|play|hear|get|go to)\\s+(?:me\\s+)?)?(?:(?:the|e-?mail|message|number|no)\\s+)*${NUM}(?:\\s+(?:one|e-?mail|message))?$`), (m) => {
     const n = parseNumber(m[1]);
     return n && n > 0 ? { kind: 'open', index: n - 1 } : null;
   }],
@@ -286,7 +287,7 @@ const rules: Rule[] = [
     return n ? { kind: 'open', index: n - 1 } : null;
   }],
   [new RegExp(`^(?:open|read|play|hear)(?:\\s+(?:me\\s+)?${PRONOUN})?(?:\\s+to me)?$|^what does it say$|^read (?:it|that|this) to me$`), () => ({ kind: 'open_current' })],
-  [/^(?:read (?:it|that|this|the email|the message) again|read (?:it|that|this) from the (?:top|beginning|start)|from the (?:top|beginning|start)|read (?:it|that|this|the whole thing) in full|(?:read |tell |give )?(?:me )?(?:the|his|her|their)? ?(?:exact|actual) (?:words|wording)|what (?:exactly|were (?:the|his|her|their) exact words|did (?:he|she|they|it) (?:actually|exactly) say|exactly did (?:he|she|they|it) say)|in (?:his|her|their) own words|(?:read it )?(?:word for word|verbatim)|read the whole (?:thing|e-?mail|message)|read (?:the )?(?:whole|full|entire) (?:thing|e-?mail|message)|start (?:it )?from the (?:top|beginning))$/, () => ({ kind: 'reread' })],
+  [/^(?:read (?:it|that|this|the email|the message) (?:again|one more time|once more)|read (?:it|that|this) from the (?:top|beginning|start)|from the (?:top|beginning|start)|read (?:it|that|this|the whole thing) in full|(?:read |tell |give )?(?:me )?(?:the|his|her|their)? ?(?:exact|actual) (?:words|wording)|what (?:exactly|were (?:the|his|her|their) exact words|did (?:he|she|they|it) (?:actually|exactly) say|exactly did (?:he|she|they|it) say)|in (?:his|her|their) own words|(?:read it )?(?:word for word|verbatim)|read the whole (?:thing|e-?mail|message)|read (?:the )?(?:whole|full|entire) (?:thing|e-?mail|message)|start (?:it )?from the (?:top|beginning))$/, () => ({ kind: 'reread' })],
 
   // ── list navigation ──
   [/^(?:the )?one before (?:that|this|it)$|^(?:go )?back to the (?:last|previous) (?:one|e-?mail|message)$|^(?:read |open )?the previous (?:one|e-?mail|message)(?: again)?$/, () => ({ kind: 'previous' })],
@@ -300,14 +301,14 @@ const rules: Rule[] = [
   // ── inbox overview ──
   [/^(?:(?:read|give|tell) me )?(?:just |only )?(?:the )?(?:(?:senders?|names) and (?:the )?(?:subjects?|subject lines?|titles)|senders|subjects|subject lines)(?: only)?$|^who are (?:they|these)(?: all)? from$|^skim (?:through )?(?:them|it|(?:my |the )?(?:e-?mails?|inbox|list))$/, () => ({ kind: 'list_inbox' })],
   [new RegExp(`^(?:(?:check|read|open|show|list|what are) )?(?:me )?(?:my |the )?(?:starred|flagged)(?: (?:${MAIL}|ones?))?$`), () => ({ kind: 'starred' })],
-  [new RegExp(`^(?:list|read (?:me )?(?:the|a) (?:full |whole )?list(?: of)?|give me (?:the|a) (?:full |whole )?list(?: of)?|go down the list)(?: (?:them|them all|all|all of them|everything|my|the|new|unread|${MAIL}))*$|^(?:the )?(?:full |whole )?list$|^(?:what are|who are) (?:the others|the rest|they all)(?: from)?$`), () => ({ kind: 'list_inbox' })],
+  [new RegExp(`^(?:list|read (?:me )?(?:the|a) (?:full |whole )?list(?: of)?|give me (?:the|a) (?:full |whole )?list(?: of)?|go down the list)(?: (?:them|them all|all|all of them|everything|my|the|new|unread|again|${MAIL}))*$|^(?:the )?(?:full |whole )?list$|^(?:what are|who are) (?:the others|the rest|they all)(?: from)?$`), () => ({ kind: 'list_inbox' })],
   [/^(?:is there |do i have |have i got )?(?:anything|any ?thing) (?:important|urgent|i need to (?:do|deal with|know|answer)|that needs (?:me|an answer|a reply))(?: today)?$|^(?:give me (?:a|the) )?(?:quick )?(?:briefing|update|rundown|overview)$|^catch me up$|^what(?:'s| is) (?:in my inbox|going on|waiting(?: for me)?)$|^what(?:'ve| have) i got(?: (?:today|this morning|in there|then))?$|^tell me what(?:'s| is)? new$/, () => ({ kind: 'check_inbox' })],
   [/^(?:(?:check|read|open|show)\s+)?(?:my\s+|the\s+)?sent(?:\s+(?:folder|mail|e-?mails?|messages?|box))?$|^did (?:it|that) (?:send|go through)$/, () => ({ kind: 'check_sent' })],
   [/^(?:dismiss|clear|ignore)(?: (?:the |that )?(?:warning|alert|notice|send warning|it))?$|^forget (?:the |that )?(?:warning|alert|notice)$/, () => ({ kind: 'dismiss_pending_send' })],
   [new RegExp(`^(?:(?:check|read|open|hear|go to|go through|show|just)\\s+)?(?:me\\s+)?(?:my\\s+|the\\s+)?(?:new\\s+|unread\\s+)?(promotions?|promos?|social|updates?|forums?)(?:\\s+(?:tab|folder|category|${MAIL}))?$`), (m) => ({ kind: 'check_tabs', tab: TAB_NAMES.find(([re]) => re.test(m[1]))![1] })],
   [new RegExp(`^(?:(?:check|read|open|hear|go to|go through|show)\\s+)?(?:me\\s+)?(?:my\\s+|the\\s+)?others?(?:\\s+(?:ones|tabs?|folders?|categories|${MAIL}))?$`), () => ({ kind: 'check_tabs' })],
   [new RegExp(`^(?:check|read|get|scan|go through|look at|open|what'?s in|what is in|show)(?:\\s+(?:my|the|me|all|all my|me my))*\\s+(?:new\\s+|unread\\s+)?${MAIL}$`), () => ({ kind: 'check_inbox' })],
-  [new RegExp(`^(?:any|do i have any|have i got any|did i get any|are there any|got any|any more)(?:\\s+(?:new|unread|more))*\\s+${MAIL}$`), () => ({ kind: 'check_inbox' })],
+  [new RegExp(`^(?:any|do i have any|have i got any|did i get any|are there any|got any|any more)(?:\\s+(?:new|unread|more))*\\s+${MAIL}(?: today)?$|^what ${MAIL} (?:do i have|have i got)(?: today)?$`), () => ({ kind: 'check_inbox' })],
   [new RegExp(`^(?:new|unread|my new|my unread|my)\\s+${MAIL}$|^${MAIL}$|^(?:what'?s new|anything new|what did i miss|whats new)$`), () => ({ kind: 'check_inbox' })],
 
   // ── replying ──
@@ -368,7 +369,7 @@ const rules: Rule[] = [
   [/^(?:be |speak |talk |go |read )?(?:a (?:bit|little|lot) )?(?:quieter|softer|more quietly|less loud)$|^(?:too loud|you'?re too loud|you are too loud|volume down|turn (?:it|the volume|yourself) down)$/, () => ({ kind: 'quieter' })],
   // ── voice ──
   [/^(?:(?:speak|talk|read|go) )?(?:a (?:bit|little|lot)|much|even) (?:faster|quicker)$|^you (?:talk|speak|read) (?:way |much |a bit |far )?too (?:slow|slowly)$|^(?:faster|speed up|speed it up|go faster|talk faster|speak faster|read faster|(?:a )?bit faster|a little faster|quicker|too slow|you'?re too slow|you'?re slow)$/, () => ({ kind: 'faster' })],
-  [/^(?:(?:speak|talk|read|go) )?(?:a (?:bit|little|lot)|much|even) slower$|^(?:speak|talk|read|go) more slowly$|^you (?:talk|speak|read) (?:way |much |a bit |far )?too (?:fast|quick|quickly)$|^(?:slower|slow down|slow it down|go slower|talk slower|speak slower|read slower|(?:a )?bit slower|a little slower|too fast|you'?re too fast|you'?re fast)$/, () => ({ kind: 'slower' })],
+  [/^(?:(?:speak|talk|read|go) )?(?:a (?:bit|little|lot)|much|even) slower$|^(?:speak|talk|read|go) more slowly$|^you (?:talk|speak|read) (?:way |much |a bit |far )?too (?:fast|quick|quickly)$|^slow (?:it )?down (?:a (?:bit|little)|a lot)$|^(?:slower|slow down|slow it down|go slower|talk slower|speak slower|read slower|(?:a )?bit slower|a little slower|too fast|you'?re too fast|you'?re fast)$/, () => ({ kind: 'slower' })],
   [/^(?:change|switch|different|another|new|next|try another|try a different|use a different|use another|pick a different)(?: the| your)? voices?$|^(?:change|switch) (?:your|the) voice$|^(?:choose|pick|select) (?:a |your |the |my )?voice$|^voice (?:settings|options)$|^(?:open )?(?:the )?voice (?:settings|picker|menu)$|^(?:can i|let me|i want to|i'?d like to) (?:change|choose|pick|hear) (?:the |your |a different |another |other )?voices?$/, () => ({ kind: 'change_voice' })],
   [/^(?:what|which) voices (?:are there|do (?:i|you) have|can (?:i|you) (?:use|do)|are (?:available|installed))$|^(?:list|name) (?:the |your |my |all )?voices$|^what voices$/, () => ({ kind: 'list_voices' })],
   [/^(?:what|which)(?:'s| is) (?:this|that|your|the current|the) voice(?: called)?$|^what voice is (?:this|that)$|^what(?:'s| is) your voice called$|^who am i listening to$/, () => ({ kind: 'which_voice' })],
@@ -389,7 +390,7 @@ const rules: Rule[] = [
   [/^(?:help|help me|what can (?:you do|i say|i ask)|what do i say|what are my options|options|commands|i'?m lost|i'?m stuck|i'?m confused|what else can you do)$/, () => ({ kind: 'help' })],
   [/^(?:repeat|repeat that|repeat it|say (?:that|it) again|again|what did you (?:just )?(?:say|ask|ask me)|what did you say (?:just now|just then|there)|pardon|pardon me|sorry|come again|what|huh|one more time|can you repeat(?: that)?|i didn'?t catch that|say again)$/, () => ({ kind: 'repeat' })],
   [/^(?:yes|yeah|yep|yup|ya|yah|aye|och aye|uh-? ?huh|mm-? ?hmm+|sure|ok|okay|please|yes please|go ahead|do it|please do|sounds good|alright|all right|of course|definitely|correct|right|confirm|that'?s right|yes do it|absolutely|obviously|(?:yes|yeah|yep|aye) (?:obviously|of course|definitely|absolutely|please do|do that|go on|go ahead|that'?s right|i'?m sure))$/, () => ({ kind: 'yes' })],
-  [/^(?:no|nope|nah|no thanks|no thank you|not now|not right now|not yet|none|nothing|none of them|i'?m good|i'?m fine|i'?m ok|i'?m okay|don'?t|cancel|never ?mind|forget it|no that'?s okay|no it'?s fine)$/, () => ({ kind: 'no' })],
+  [/^(?:no|nope|nah|no thanks|no thank you|not now|not right now|not yet|none|nothing|none of them|none of those|neither|neither (?:one|of (?:them|those))|i'?m good|i'?m fine|i'?m ok|i'?m okay|don'?t|cancel|never ?mind|forget it|no that'?s okay|no it'?s fine)$/, () => ({ kind: 'no' })],
   [/^(?:thanks|thank you|thank you so much|thanks a lot|cheers|great|perfect|cool|nice|awesome|got it)$/, () => ({ kind: 'thanks' })],
   [/^(?:goodbye|good bye|bye|bye bye|bye tyto|see you|see ya|later|that(?:'?s| is) all|that(?:'?s| is) it|that will be all|i'?m done|all done|done|we'?re done|exit|quit|go to sleep|sleep|thanks that(?:'?s| is) all|thank you that(?:'?s| is) all|thanks bye|thank you bye|that(?:'?s| is) all for now|nothing else)$/, () => ({ kind: 'goodbye' })],
   [/^(?:hi|hello|hey|hey there|hi there|hello there|good (?:morning|afternoon|evening)|what'?s up|howdy|yo|morning)$/, () => ({ kind: 'greeting' })],

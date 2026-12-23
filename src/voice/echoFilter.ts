@@ -369,7 +369,9 @@ export function detectDictationCompletion(
   // (e.g., user already had a draft/held partial and says only "that's all").
   if (!left && right) {
     const rightNorm = normalizeFinishCandidate(right);
-    if (['end dictation', 'finish dictation', 'done dictating', "that's all", 'thats all', 'all done'].includes(rightNorm)) {
+    // Not "that's all": Tyto asks for it when it is holding their words, and
+    // taking it off here left nothing to act on. Whoever holds them decides.
+    if (['end dictation', 'finish dictation', 'done dictating', 'thats all', 'all done'].includes(rightNorm)) {
       return { completed: true, body: '' };
     }
   }

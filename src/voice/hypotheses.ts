@@ -130,6 +130,9 @@ function facts(transcript: string): string {
   return out.join(' ');
 }
 
+// "Don't archive it" must not become "archive it" on a second guess.
+const NEGATION = /\b(?:no|not|never|don'?t|won'?t|can'?t|cannot)\b/;
+
 export function selectBestHypothesis(
   alternatives: SpeechAlternative[],
   mode: ListenMode,
@@ -188,6 +191,7 @@ export function selectBestHypothesis(
     const alt = alternatives[i];
     if (isSensitive(alt.transcript)) continue;
     if (!matchesContext(alt.transcript, context)) continue;
+    if (NEGATION.test(normalize(top.transcript)) && !NEGATION.test(normalize(alt.transcript))) continue;
     // Fixing a command word must not quietly change a number, date, or name.
     // While a draft is under review it may not add one either.
     if ((topFacts || context === 'review') && facts(alt.transcript) !== topFacts) continue;

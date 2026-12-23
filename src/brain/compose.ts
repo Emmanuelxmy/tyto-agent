@@ -54,6 +54,7 @@ export interface SavedDraft {
   replyNote: string;
   duplicateRisk: boolean;
   attempt: SendIdentifiers | null;
+  attemptOf?: string; // the wording it carried, when the draft has changed since
   // What the phone put in from an email, so it is blanked out for the AI again.
   filled?: Filled[];
   // Drafts set aside behind this one, oldest first.
@@ -118,7 +119,7 @@ const SAYS_NOW = /^(?:(?:so|and|ok|okay|right|wait) )*(?:what(?:'s|s| is| does)?
 // They're off to do something else about it, not unhappy with the wording.
 const WALKING_AWAY = /\b(?:leave (?:it|that)|never ?mind|forget|don't bother|not bother(?:ing)?|(?:i'll|i will) (?:just )?(?:text|call|ring|phone|tell|see|do it))\b/;
 // "Try again": whatever just failed, not the writing from scratch.
-const ONCE_MORE = /^(?:(?:ok|okay|yes|yeah|please|just|now|well|um|uh|right|can you|could you|let's) )*(?:(?:try|do) (?:(?:it|that|this) )?(?:again|once more|one more time)|(?:try|have|give (?:it|that)) another (?:go|try|shot)|try (?:sending|to send)(?: (?:it|that))?(?: again)?|retry(?: (?:it|that))?)(?: (?:please|now|then|for me))*$/;
+export const ONCE_MORE = /^(?:(?:ok|okay|yes|yeah|please|just|now|well|um|uh|right|can you|could you|let's) )*(?:(?:try|do) (?:(?:it|that|this) )?(?:again|once more|one more time)|(?:try|have|give (?:it|that)) another (?:go|try|shot)|try (?:sending|to send)(?: (?:it|that))?(?: again)?|retry(?: (?:it|that))?)(?: (?:please|now|then|for me))*$/;
 const VERIFY_ADDRESS = new Set([
   'spell', 'spell it', 'spell the address', 'spell email', 'spell the email', 'spell their address',
   'spell recipient', 'spell the recipient', 'verify address', 'verify the address', 'check address',
@@ -127,7 +128,7 @@ const VERIFY_ADDRESS = new Set([
 ]);
 const SPELL_SUBJECT = new Set(['spell subject', 'spell the subject', 'spell subject line', 'spell the subject line']);
 const USE_ORIGINAL = new Set(['original', 'use original', 'use my original words', 'keep my original words', 'revert', 'undo edit']);
-const CHANGE = new Set(['change', 'change it', 'edit', 'edit it', 'make a change', 'fix it', 'fix', 'revise', 'revise it', 'change something', 'i want to change it', 'tweak it', 'no']);
+const CHANGE = new Set(['change', 'change it', 'edit', 'edit it', 'make a change', 'fix it', 'fix', 'revise', 'revise it', 'change something', 'i want to change it', 'tweak it', 'no', 'no thanks', 'no thank you']);
 const CHANGE_RECIPIENT = new Set(['change recipient', 'change the recipient', 'different recipient', 'change who it goes to', 'change the person']);
 const START_OVER = new Set(['start over', 'redo', 'redo it', 'rewrite it', 'say it again from scratch', 'let me say it again', 'let me try again', 'start again']);
 // Ends a message that was cut short, using just what was already said.
@@ -239,7 +240,7 @@ function fallbackSubject(text: string): string {
 }
 
 // An earlier wording, with what they had said by then.
-type Version = Draft & { said: string[] };
+type Version = Draft & { said: string[]; original: string };
 
 // A new email's words, plus everything they've asked to change since.
 interface Work {
@@ -283,6 +284,15 @@ export function asSpoken(original: string, normalizedTail: string): string {
 // Lasting preferences about how they write ("no exclamation marks"), in
 // their words. Kept on the phone; sent with writing requests as their words.
 export interface StyleMemory { notes(): string[]; add(note: string): void }
+// A name spelled out when asked: letters, "P for papa", the phonetic alphabet,
+// with or without "it's spelled". Three letters at least, so two names that
+// happen to be alphabet words ("Charlie Echo") stay names.
+function spelledName(text: string): string | null {
+  const letters = text.replace(/\b([a-z])[, ]+(?:for|as in|like) [a-z]+/gi, '$1');
+  const found = spelledCorrection(letters)?.word ?? lettersFrom(letters);
+  return found && found.length >= 3 ? found : null;
+}
+
 export const memoryStyle = (initial: string[] = [], save?: (all: string[]) => void): StyleMemory => {
   let all = [...initial];
   return {
@@ -373,6 +383,7 @@ export class Composer {
   // What "try again" means: a remark that couldn't be worked on, or a send that
   // certainly didn't leave. Forgotten once anything else is said.
   private retry: { remark: string } | 'send' | null = null;
+  private lookupFailed = '';
   private warnings: string[] = [];
   // Warnings about the wording that they have already heard in full.
   private warned = new Set<string>();
@@ -494,6 +505,11 @@ export class Composer {
 
   get isReply(): boolean {
     return !!this.draft.reply;
+  }
+
+  // The Message-ID of the email the open draft answers.
+  get replyingToId(): string {
+    return this.step ? this.draft.reply?.messageId ?? '' : '';
   }
 
   // Phrases the draft review always keeps for itself.
@@ -777,7 +793,7 @@ export class Composer {
     }
     // Starting again, with no new words yet: the last ones are kept.
     const before = w.step === 'message' && !w.held && !w.draft.body ? w.versions[w.versions.length - 1] : undefined;
-    if (before) return this.saved({ ...w, step: 'confirm', draft: { ...w.draft, subject: w.draft.reply ? w.draft.subject : before.subject, body: before.body }, originalDictation: before.body });
+    if (before) return this.saved({ ...w, step: 'confirm', draft: { ...w.draft, subject: w.draft.reply ? w.draft.subject : before.subject, body: before.body }, originalDictation: before.original || before.body });
     const step = w.step === 'message' || w.step === 'body' ? w.step : 'confirm';
     if (step === 'confirm' && !w.draft.body) return null;
     return {
@@ -787,7 +803,8 @@ export class Composer {
       held: w.held,
       replyNote: w.replyNote,
       duplicateRisk: w.duplicateRisk,
-      attempt: w.lastSendAttempt && w.attemptOf === wordingOf(w.draft) ? w.lastSendAttempt : null,
+      attempt: w.lastSendAttempt,
+      ...(w.lastSendAttempt && w.attemptOf !== wordingOf(w.draft) ? { attemptOf: w.attemptOf } : {}),
       ...(w.filled.length ? { filled: w.filled } : {}),
     };
   }
@@ -802,6 +819,7 @@ export class Composer {
 
   private loadOne(saved: SavedDraft): void {
     this.restore(saved.draft, { ambiguous: saved.duplicateRisk, identifiers: saved.attempt });
+    if (saved.attemptOf !== undefined) this.attemptOf = saved.attemptOf;
     this.step = saved.step;
     this.pendingMessage = saved.waiting ?? '';
     this.originalDictation = saved.original;
@@ -1108,6 +1126,10 @@ export class Composer {
     if (this.step === 'to' && isExplicitSend(said)) return { turn: { say: "Not yet. I still don't know who it's for. What's their name?" } };
     if (this.held && (this.step === 'message' || this.step === 'body') && !VERIFY_ADDRESS.has(said)) {
       if (START_OVER.has(said)) return { turn: this.startOver() };
+      // Asking to hear it is not more of the email.
+      if (READ_BACK.has(said) || asksForReadback(text)) {
+        return { turn: { say: `So far: ${this.held.replace(/[.?!]+$/, '')}. Carry on, or tell me that's all.`, listen: 'dictation' } };
+      }
       const whole = USE_HELD.has(said) ? this.held : `${this.held} ${text.trim()}`;
       const wasBody = this.step === 'body';
       const turn = wasBody ? await this.replaceBody(whole, currentTurnSeq) : await this.writeDraft(whole, currentTurnSeq);
@@ -1259,9 +1281,12 @@ export class Composer {
     if (said.split(' ').length > 2 && /^(?:(?:and|so|wait|um|but) )*(?:who|who's|what|what's|when|where|how|why|which|is|are|does|did|have|has)\b/.test(said)) {
       return { say: "I don't know who it's for yet. What's their name?" };
     }
+    // The lookup failed and they want it done again; "try again" is nobody's name.
+    if (this.lookupFailed && ONCE_MORE.test(said)) return this.findRecipient(this.lookupFailed, expectedTurnSeq);
     const name = said.replace(/^(?:to|it'?s|it is|send it to|email|it goes to)\s+/, '');
-    if (name.split(' ').length > 6 && !spokenToEmail(name)) return { say: "Who's the email for? Just their name, or say leave it." };
-    return this.findRecipient(name, expectedTurnSeq);
+    const spelled = spelledName(text);
+    if (!spelled && name.split(' ').length > 6 && !spokenToEmail(name)) return { say: "Who's the email for? Just their name, or say leave it." };
+    return this.findRecipient(spelled ?? name, expectedTurnSeq);
   }
 
   private async findRecipient(raw: string, expectedTurnSeq = this.turnSeq): Promise<Turn> {
@@ -1269,6 +1294,7 @@ export class Composer {
     this.greetAs = firstWord(raw);
     const asEmail = looksLikeEmail(raw) ? raw.trim().toLowerCase() : spokenToEmail(raw);
     if (asEmail) return this.setRecipient({ name: '', email: asEmail, score: 0 }, raw, expectedTurnSeq);
+    this.lookupFailed = '';
     const whole = joinSpelledLetters(raw);
     const { name, hint } = splitPerson(whole.replace(/^our (?=\S)/i, ''));
     this.askedFor = name;
@@ -1287,6 +1313,7 @@ export class Composer {
         return { say: 'That recipient lookup is no longer current.' };
       }
       this.step = 'to';
+      this.lookupFailed = raw;
       return { say: "I couldn't look them up just now. What's their email address?" };
     }
     if (this.moved(startVersion, expectedTurnSeq)) {
@@ -1433,6 +1460,9 @@ export class Composer {
     }
     // Hold raw dictation while AI polishes so pressing Home mid-request
     // preserves every dictated word locally.
+    // Said in one breath ("reply saying…"), there was no open draft yet to hold
+    // it in, and a pause, a call or Home lost every word.
+    if (this.step !== 'confirm') this.step = 'message';
     this.held = dictation.trim();
     this.onHeld?.();
     const startVersion = this.draftVersion;
@@ -1598,7 +1628,7 @@ export class Composer {
   }
 
   private version(): Version {
-    return { subject: this.draft.subject, body: this.draft.body, said: [...this.said] };
+    return { subject: this.draft.subject, body: this.draft.body, said: [...this.said], original: this.originalDictation };
   }
 
   private goBack(toFirst: boolean): Turn {
@@ -1621,6 +1651,7 @@ export class Composer {
   private show(version: Version): void {
     this.warned.clear(); // other wording, so say again anything it needs checking for
     this.said = [...version.said];
+    if (version.original) this.originalDictation = version.original;
     this.draft.body = version.body;
     if (!this.draft.reply) this.draft.subject = version.subject;
     this.draftVersion += 1;
