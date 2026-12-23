@@ -108,17 +108,35 @@ export function pickByText(options: { body: string }[], said: string): number {
 // Every word they said fits one email and no other: "the second one", "Mel",
 // "the hall one". Anything more in the sentence is a request, not a choice.
 export function pickExactly(options: MailSummary[], said: string): number {
-  const plain = normalize(said).replace(/^(?:no |yes |yeah |oh |um |uh |ok |okay |the |that |number )+/, '').replace(/(?: (?:one|email|message|please|one please))+$/, '');
+  const plain = normalize(said).replace(/^(?:no |yes |yeah |oh |um |uh |ok |okay |the |that |number )+/, '').replace(/(?: (?:one|email|message|please|one please))+$/, '')
+    .replace(/^one (?=(?:from|about) )/, '');
   if (plain === 'last') return options.length - 1;
   if (plain in ORDINAL) return ORDINAL[plain] < options.length ? ORDINAL[plain] : -1;
+  // "The second Sarah", when every one on offer is a Sarah.
+  const nth = plain.match(/^(first|second|third|fourth|last) (.+)$/);
+  if (nth && options.length > 1 && options.every((m) => isFrom(m, nth[2]))) {
+    const i = nth[1] === 'last' ? options.length - 1 : ORDINAL[nth[1]];
+    return i < options.length ? i : -1;
+  }
   const asked = words(plain).map((w) => w.replace(/'s$/, '')).filter((w) => w && !['the', 's', 'from', 'about', 'a', 'an'].includes(w));
   if (!asked.length || asked.length > 4) return -1;
   const fits = options.map((m) => {
     const theirs = new Set([...words(spokenName(m.from)), ...words(m.subject)]);
     return asked.every((w) => theirs.has(w));
   });
-  return fits.filter(Boolean).length === 1 ? fits.indexOf(true) : -1;
+  if (fits.some(Boolean)) return fits.filter(Boolean).length === 1 ? fits.indexOf(true) : -1;
+  // "Sarahs one": the recogniser leaves out the apostrophe. Senders only, and
+  // only when nothing fits as said, so James stays James.
+  const owner = normalize(said).match(/([a-z]{3,})s (?:one|email|message)(?: please)?$/)?.[1];
+  if (!owner) return -1;
+  const theirs = options.map((m) => words(spokenName(m.from)).includes(owner));
+  return theirs.filter(Boolean).length === 1 ? theirs.indexOf(true) : -1;
 }
+
+// "The same as before", "what I told Tom": it points at other words, and typed
+// into an email as they stand it would say nothing.
+const POINTS_BACK = /^(?:(?:exactly|just) )?(?:the (?:exact )?same(?: (?:thing|message|again))?(?: (?:as (?:before|last time|earlier|the (?:last|other)(?: one)?|i (?:said|sent|told|wrote)\b.*|[a-z']+)|i (?:said|sent|told|wrote)\b.*))?|same (?:as (?:before|last time)|again)|what i (?:just )?(?:said|sent|wrote|told [a-z']+)(?: (?:before|earlier|last time|already))?|that again)(?: (?:please|again))?$/;
+export const refersBack = (body: string): boolean => POINTS_BACK.test(normalize(body));
 
 export function pick(options: MailSummary[], said: string, strict = false): number {
   const plain = normalize(said).replace(/^(?:no |yes |the |that |number |um |uh )+/, '').replace(/ (?:one|email|message|please)$/, '');
