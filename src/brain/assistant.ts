@@ -1208,6 +1208,11 @@ export class Assistant {
     // An answer to "which one?" and nothing more.
     if (choice) {
       if (local?.kind === 'yes' && choice.options.length === 1) return choice.act(choice.options[0]);
+      // "Yes" can't answer "this one or that one?": asked again, not dead air.
+      if (local?.kind === 'yes') {
+        keep();
+        return { say: this.which(choice.options) };
+      }
       const i = !local || CHOOSES.has(local.kind) ? pickExactly(choice.options, plain) : -1;
       if (i >= 0) return choice.act(choice.options[i]);
     }
@@ -2782,6 +2787,10 @@ export class Assistant {
 
   // Only ever on request. Short, about where they are, and no list to memorise.
   private help(): Turn {
+    // A question is waiting: help is how to answer it, ending with it, so that
+    // the next "yes" or name still counts.
+    if (this.choice) return { say: `Say a name, or never mind. ${this.which(this.choice.options)}` };
+    if (this.expect && this.vital.expect === this.expect) return { say: `Say yes, or no to leave things as they are. ${this.vital.say}` };
     if (this.open) return { say: `You're on ${spokenName(this.open.from)}'s email. Ask me about it, tell me what to write back, or say next.` };
     if (this.list.length) return { say: 'Give me a name or a number and I\'ll tell you what it says. Or ask for all of them, or your other tabs.' };
     return { say: `Ask what's new, or tell me who to write to and what to say. Nothing goes until I've read it back and you say send. ${this.voiceOver ? 'Double-tap' : 'Tap'} to interrupt me.` };
