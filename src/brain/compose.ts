@@ -279,6 +279,15 @@ export function asSpoken(original: string, normalizedTail: string): string {
 // Lasting preferences about how they write ("no exclamation marks"), in
 // their words. Kept on the phone; sent with writing requests as their words.
 export interface StyleMemory { notes(): string[]; add(note: string): void }
+// A name spelled out when asked: letters, "P for papa", the phonetic alphabet,
+// with or without "it's spelled". Three letters at least, so two names that
+// happen to be alphabet words ("Charlie Echo") stay names.
+function spelledName(text: string): string | null {
+  const letters = text.replace(/\b([a-z])[, ]+(?:for|as in|like) [a-z]+/gi, '$1');
+  const found = spelledCorrection(letters)?.word ?? lettersFrom(letters);
+  return found && found.length >= 3 ? found : null;
+}
+
 export const memoryStyle = (initial: string[] = [], save?: (all: string[]) => void): StyleMemory => {
   let all = [...initial];
   return {
@@ -1241,7 +1250,7 @@ export class Composer {
       return { say: "I don't know who it's for yet. What's their name?" };
     }
     const name = said.replace(/^(?:to|it'?s|it is|send it to|email|it goes to)\s+/, '');
-    return this.findRecipient(name, expectedTurnSeq);
+    return this.findRecipient(spelledName(text) ?? name, expectedTurnSeq);
   }
 
   private async findRecipient(raw: string, expectedTurnSeq = this.turnSeq): Promise<Turn> {
