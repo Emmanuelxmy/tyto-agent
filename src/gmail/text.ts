@@ -159,8 +159,27 @@ const CUT_PATTERNS: RegExp[] = [
 
 const NOISE_LINES = /^(?:sent from my (?:iphone|ipad|android|phone|mobile|samsung[^\n]*)|get outlook for (?:ios|android)|sent from (?:yahoo mail|mail for windows|outlook)[^\n]*|sent via [^\n]+|[-=_*~·•.]{3,})$/i;
 
+// Someone who answers between or under the quoted lines has written below the
+// first "> ". Cutting there would lose their answers without a word, so only
+// the quoted lines and their "… wrote:" heading go. An answer is told from a
+// quoted line that wrapped by the blank line before it.
+const ATTRIBUTION = /^(?:On|Le) [^\n]{4,200}(?:\n[^\n]{0,200})?\s?(?:wrote|a écrit)\s?:\s*\n(?=\n*>)/gm;
+
+function withoutQuotedLines(text: string): string {
+  const lines = text.split('\n');
+  const first = lines.findIndex((l) => l.startsWith('>'));
+  if (first < 0) return text;
+  for (let i = first + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^(?:-- ?$|_{8,})/.test(line)) break; // signature or list footer from here on
+    if (!line || line.startsWith('>') || lines[i - 1] !== '' || NOISE_LINES.test(line.trim())) continue;
+    return tidyWhitespace(text.replace(ATTRIBUTION, '').split('\n').filter((l) => !l.startsWith('>')).join('\n'));
+  }
+  return text;
+}
+
 export function cleanBody(raw: string): string {
-  const text = tidyWhitespace(raw.replace(/\r\n?/g, '\n'));
+  const text = withoutQuotedLines(tidyWhitespace(raw.replace(/\r\n?/g, '\n')));
   let cut = text.length;
   for (const re of CUT_PATTERNS) {
     const m = re.exec(text);
