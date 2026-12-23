@@ -2172,6 +2172,7 @@ export class Assistant {
   // Null means it belongs to the draft. While they're dictating, only phrases
   // nobody would put in an email count.
   private async aside(text: string, said: string): Promise<Turn | null> {
+    if (!this.composer.isSend(said)) await this.followDraft();
     const stage = this.composer.stage;
     if (stage !== 'recipient' && WHERE_WAS_I.test(said)) return this.composer.resumePrompt();
     const audience = await this.audience(said);
@@ -2263,6 +2264,20 @@ export class Assistant {
       const again = ai ? await this.act(ai, null, understand(text).said || said) : turn;
       return again.notFound ? this.offerOthers(again, null) : again;
     });
+  }
+
+  // The email being answered is the open draft's, which is not always the last
+  // one replied to: another draft was brought back, or iOS closed Tyto. If it
+  // can't be found it is nobody's, never somebody else's.
+  private async followDraft(): Promise<void> {
+    const id = this.composer.replyingToId;
+    if (!id || this.replyingTo?.messageId === id) return;
+    this.replyingTo = [...this.cache.values()].find((m) => m.messageId === id) ?? null;
+    if (this.replyingTo) return;
+    try {
+      const [ref] = await this.deps.mail.search(`rfc822msgid:${stripAngleBrackets(id)}`, 1);
+      this.replyingTo = ref ? await this.fetch(ref) : null;
+    } catch {}
   }
 
   // The AI's reading of a remark that made no sense as an answer about a draft.

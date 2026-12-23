@@ -501,6 +501,11 @@ export class Composer {
     return !!this.draft.reply;
   }
 
+  // The Message-ID of the email the open draft answers.
+  get replyingToId(): string {
+    return this.step ? this.draft.reply?.messageId ?? '' : '';
+  }
+
   // Phrases the draft review always keeps for itself.
   owns(said: string): boolean {
     if (this.spellAsk) return true;
