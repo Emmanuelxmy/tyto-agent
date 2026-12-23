@@ -157,7 +157,7 @@ const namesFit = (name: string, asked: string) => {
 
 const CONFIRM_PROMPT = 'Send it, or change it?';
 // Spoken with every bit of help inside a draft, so the way out is never a secret.
-export const LEAVE_HINT = 'To step away, say "leave the draft" or tap Home at the bottom of the screen. I\'ll keep it.';
+export const LEAVE_HINT = 'To stop, say "leave the draft". I\'ll keep it.';
 const DUPLICATE_CONFIRM_PROMPT = 'Say "check sent", "send anyway", "change it", or "cancel".';
 const DUPLICATE_WARNING = 'Warning: your last attempt may already have sent, so sending again could send a duplicate. ';
 
@@ -356,6 +356,7 @@ export class Composer {
   private pendingReadback: { token: number; draftVersion: number; snapshot: string } | null = null;
   // `whole`: played to the end, with nothing said or asked since.
   private completedReadback: Review | null = null;
+  private cameBack = false;
   private lastReadbackOutcome: SpeakOutcome | 'pending' | null = null;
   private lastListenId: number | null = null;
   private affirmed = false;
@@ -532,6 +533,20 @@ export class Composer {
     this.thrown = null;
   }
 
+  // The draft as it stands, or what they've said of it so far.
+  get words(): string {
+    return this.step ? this.held || this.draft.body || this.pendingMessage : '';
+  }
+
+  get parkedCount(): number {
+    return this.parked.length;
+  }
+
+  // Whether the open draft is the one just brought back from being thrown away.
+  get wasThrown(): boolean {
+    return this.step === 'confirm' && this.cameBack;
+  }
+
   get parkedName(): string | null {
     return this.parked.length ? this.parked[this.parked.length - 1].draft.toName || 'someone' : null;
   }
@@ -586,6 +601,7 @@ export class Composer {
       return { say: 'Okay.' };
     }
     this.thrown = { ...this.snapshot(), step: 'confirm', unfinished: '' };
+    this.cameBack = false;
     this.cancel();
     return { say: "Okay, it's gone. Undo if you want it back." };
   }
@@ -596,6 +612,7 @@ export class Composer {
     if (!work || this.step) return null;
     this.thrown = null;
     this.bringBack(work);
+    this.cameBack = true;
     return this.draft.to ? this.makeReadbackTurn("It's back. ") : this.resumePrompt();
   }
 
@@ -1027,7 +1044,7 @@ export class Composer {
       this.invalidateReview();
       return {
         turn: {
-          say: "I caught something from before, so I didn't send it.",
+          say: "That came too soon, so I haven't acted on it. Say it again?",
         },
       };
     }
@@ -1155,7 +1172,7 @@ export class Composer {
         return { turn: await this.replaceBody(text, currentTurnSeq) };
       default:
         this.cancel();
-        return { turn: { say: "I've lost that one, sorry. Who were you writing to?" } };
+        return { turn: { say: "I've lost that one, sorry. Say \"write to\" and a name to start again." } };
     }
   }
 
@@ -1171,13 +1188,13 @@ export class Composer {
       case 'pick':
         return { say: `${describePeople(this.candidates)}. A number will do, or a last name.` };
       case 'message':
-        return { say: `Just talk, and I'll write it up and read it back. It's going to ${this.draft.toName}.`, listen: 'dictation' };
+        return { say: `It's going to ${this.draft.toName}. Say what you want to say, and I'll read it back.`, listen: 'dictation' };
       case 'change':
         return { say: "Tell me what's wrong with it and I'll fix it: the wording, the subject, or who it goes to." };
       default:
         return this.duplicateRisk
           ? { say: 'Say "check sent", "read it back" then "send anyway", "verify address", "edit", or "cancel".' }
-          : { say: "Tell me anything you'd like different, or I can read it again. When it's right, say send." };
+          : { say: "Say send, tell me what to change, or say read it." };
     }
   }
 
@@ -2176,7 +2193,7 @@ export class Composer {
 
   // It stays unsent, and the same question is never put twice running.
   private notFollowing(): Turn {
-    const lines = ["I didn't follow that. The draft hasn't changed.", 'What would you like it to say?', 'Still not with you, sorry. Nothing has been sent. Shall I read it again?'];
+    const lines = ["I didn't follow that. The draft hasn't changed.", 'It still says the same. Which part should change?', 'Sorry, still not with you. Nothing has changed. Shall I read it again?'];
     this.unclearCount = (this.unclearCount + 1) % lines.length;
     return { say: lines[this.unclearCount] };
   }

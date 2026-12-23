@@ -7,7 +7,10 @@ import { stripAngleBrackets } from '../gmail/mime';
 import { type Address, shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, type FileAct, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
+import { Memory, welcomeBack } from './memory';
+import type { Doing, Happening, Moment, OrientAsk, Remark } from './moment';
 import { type NamedRequest, namedRequest } from './namedRequest';
+import { orient, orientAsked } from './orient';
 import { clocksIn, dayNow, detailsIn, hintsFor, madeUpGap } from './details';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
@@ -212,6 +215,8 @@ const WHERE_WAS_I = /^(?:(?:ok|okay|so|right|now|wait|sorry) )*(?:where (?:was|w
 const TO_EVERYONE = /^(?:(?:ok|okay|actually|no|wait|please|can you|and) )*(?:(?:reply|respond|send (?:it|this|that)|address it)(?: back)?(?: to)? (?:all|everyone|everybody|all of them|the (?:whole )?group)|make it (?:a )?reply(?: to)? all|(?:copy|include|add|cc) (?:in )?(?:everyone|everybody|them all|all of them|the others)(?: (?:in|on it|too|else))?)(?: please| instead)?$/;
 const JUST_THEM = /^(?:(?:ok|okay|actually|no|wait|please) )*(?:(?:reply|send it|make it) )?(?:to )?(?:just|only) (?:to |reply to )?((?:the )?\S+(?: \S+)?)$/;
 const PLAIN_YES = 'I need a plain yes or no for that.';
+// The answer to "if that was for them, say…".
+const FOR_THEM = /^(?:(?:yes|yeah|no|oh|sorry|please|ok|okay|actually|um) )*(?:(?:write|put|type|add|include|use) (?:that|it|this)(?: (?:in|down|there))?|(?:that|it)(?: was|'s| is|s) (?:for (?:her|him|them|the (?:e-?mail|message|reply))|(?:part of )?(?:the|my) (?:e-?mail|message|reply)))(?: please)?$/;
 const NEEDS_FRESH_YES = new Set<Expectation>(['delete_data', 'sign_out', 'archive', 'trash', 'many']);
 
 // "Change voice": each installed voice introduces itself in its own sound,
@@ -460,6 +465,15 @@ export class Assistant {
   private unanswered: { kind: 'archive' | 'trash'; id: string } | null = null;
   private journal: string[] = [];    // what has happened, in general terms, for the AI
 
+  // What has happened this sitting, and what they said, for when they ask.
+  // Names and their own words, so it never leaves the phone.
+  private memory = new Memory();
+  private remarks: Remark[] = [];
+  private spokenToEnd = true;
+  private leftAt = 0;
+  // Words answered as a question that could have been the message itself.
+  private maybeForThem = '';
+
   private inFull: boolean | null = null;
 
   // Which turn is current. Mail and AI answers meant for an earlier one are
@@ -671,6 +685,7 @@ export class Assistant {
   }
 
   private emitSend(status: SendEvent['status'], draft: ReadyDraft, identifiers: SendIdentifiers): void {
+    if (status !== 'pending') this.note(status === 'accepted' ? 'sent' : status === 'rejected' ? 'send_failed' : 'send_unsure', { who: draft.toName });
     try {
       this.deps.onSendEvent?.({
         status,
@@ -688,6 +703,8 @@ export class Assistant {
   opener(resumed = false): Turn {
     this.conversations += 1;
     void this.deps.ai.warm?.().catch(() => {});
+    const away = resumed && this.leftAt ? this.now - this.leftAt : 0;
+    if (away) this.note('came_back');
     if (this.sendInFlight) return this.remember({ say: "I'm still sending your email. Please wait a moment." });
     if (this.unheardReceipt) return this.receipt(this.unheardReceipt);
     const resume = this.composer.resumePrompt();
@@ -725,6 +742,8 @@ export class Assistant {
 
   onSessionEnd(): void {
     this.sessionEnds += 1;
+    this.leftAt = this.now;
+    this.note('paused');
     this.composer.invalidateReview();
     this.nonStop = false;
     this.heldStream = false;
@@ -785,6 +804,7 @@ export class Assistant {
   // submitted Gmail send was cancelled.
   async goHome(partial = ''): Promise<HomeResult> {
     this.homeEpoch += 1;
+    this.note('home');
     // Words for an email with no one to send it to can't be kept as a draft.
     const lost = !!this.heldBody && !this.composer.active;
     this.resetToNeutralHome();
@@ -893,14 +913,14 @@ export class Assistant {
       // Give the user room to think instead of silently dropping out.
       return this.remember({
         say: this.vary(
-          "Take your time, I'm still here.",
-          "No rush, I'm listening whenever you're ready.",
+          "Take your time. I'm listening.",
+          "No rush. I'm still here.",
         ),
         listen: 'decision',
       });
     }
     this.composer.invalidateReview();
-    return this.remember({ say: "I'll pause here for now.", then: 'pause' });
+    return this.remember({ say: this.composer.draftName ? `Paused. Your draft to ${this.composer.draftName} is kept.` : 'Paused.', then: 'pause' });
   }
 
   // What the AI needs to know to make sense of a follow-up. Deliberately
@@ -965,8 +985,11 @@ export class Assistant {
     this.turnCount += 1;
     this.justMissed = false;
     const news = this.lateNews;
+    const before = this.standing();
     const turn = await this.current(() => this.guard(() => this.route(text, meta)), meta?.signal);
     this.keepDraft();
+    this.noteWhatChanged(before, text);
+    this.remarks = [...this.remarks, { said: normalize(text), at: this.now, understood: !this.justMissed, interrupted: !!meta?.interruptedSpeech }].slice(-8);
     if (!turn || meta?.signal?.aborted || this.homeEpoch !== startHomeEpoch) return { say: '', quiet: true };
     if (!this.justMissed) this.misses = 0;
     if (this.isNew && !this.justMissed && (this.list.length || this.open || this.composer.active)) this.deps.intro!.reached(1);
@@ -1012,6 +1035,7 @@ export class Assistant {
     } catch (e) {
       this.nonStop = false;
       this.leadIn = '';
+      if (e instanceof GmailError && e.code === 'network') this.note('no_connection');
       if (e instanceof GmailError) {
         return this.remember({ say: e.spoken, then: e.code === 'signed_out' || e.code === 'auth' ? 'end' : 'listen' });
       }
@@ -1039,6 +1063,8 @@ export class Assistant {
       const toured = await this.continueVoiceTour(said, text, meta);
       if (toured) return toured;
     }
+    const oriented = meta?.stale ? null : await this.whatsGoingOn(text, said, meta);
+    if (oriented) return oriented;
     if (this.composer.active) {
       // "Stop" and "wait" stop Tyto. They never cost anyone their email.
       if (matchCommand(text)?.kind === 'pause' || isRepeatedStop(text)) return this.pauseTurn();
@@ -1433,6 +1459,128 @@ export class Assistant {
     return i >= 0 ? options[i] : null;
   }
 
+  // ─── What's going on ───────────────────────────────────────────────────────
+
+  private note(kind: Happening['kind'], extra: Pick<Happening, 'who' | 'what'> = {}): void {
+    this.memory.note({ kind, at: this.now, turn: this.turnCount, ...extra });
+  }
+
+  // What a remark changed is read off the state before and after it, so nothing
+  // can happen without being known about, and nothing is claimed that didn't.
+  private standing() {
+    return {
+      open: this.open?.id ?? '', list: this.list, action: this.lastAction,
+      drafting: this.composer.active, to: this.composer.draftName, words: this.composer.words, parked: this.composer.parkedCount, parkedName: this.composer.parkedName ?? '',
+    };
+  }
+
+  private noteWhatChanged(before: ReturnType<Assistant['standing']>, text: string): void {
+    const after = this.standing();
+    if (this.justMissed) this.note('not_understood');
+    if (after.list !== before.list) this.note(after.list.length ? 'listed' : 'found_none');
+    if (after.open && after.open !== before.open && this.open) this.note('opened', { who: spokenName(this.open.from) });
+    if (after.action && after.action !== before.action && !(before.action && after.action.kind === before.action.kind && after.action.refs.length < before.action.refs.length)) {
+      const { kind, whose } = after.action;
+      this.note(kind === 'archive' ? 'archived' : kind === 'trash' ? 'trashed' : 'marked', { who: whose });
+    }
+    if (after.parked > before.parked) this.note('draft_kept', { who: after.parkedName });
+    if (after.drafting && !before.drafting) this.note(after.parked < before.parked || (after.words && this.composer.wasThrown) ? 'draft_back' : 'draft_started', { who: after.to });
+    else if (after.drafting && before.words && after.words !== before.words) this.note('draft_changed', { who: after.to, what: normalize(text) });
+    else if (after.drafting && before.to && after.to && after.to !== before.to) this.note('draft_changed', { who: after.to, what: normalize(text) });
+    else if (after.drafting && this.justMissed && before.words) this.note('draft_unchanged', { who: after.to });
+    else if (before.drafting && !after.drafting && before.words && after.parked <= before.parked && !this.memory.history.some((h) => h.kind === 'sent' && h.turn === this.turnCount)) this.note('draft_dropped', { who: before.to });
+  }
+
+  // Everything Tyto truthfully knows about where they are.
+  moment(): Moment {
+    const draft = this.composer.view();
+    const sure = !!this.expect && NEEDS_FRESH_YES.has(this.expect);
+    const one = !this.open && this.mentioned.length === 1 ? this.summaryOf(this.mentioned[0]) : null;
+    const about = this.open ?? one;
+    const doing: Doing = this.sendInFlight || this.composer.sending ? 'sending'
+      : draft ? draft.stage
+        : this.choice ? 'choosing'
+          : sure ? 'confirming'
+            : about ? 'message'
+              : this.list.length || this.mentioned.length ? 'list' : 'nothing';
+    const asked = /[^.?!]*\?\s*$/.exec(this.lastSaid)?.[0].trim() ?? '';
+    const pending = this.unresolvedPendingSend;
+    return {
+      now: this.now,
+      turn: this.turnCount,
+      doing,
+      message: about ? {
+        who: spokenName(about.from),
+        subject: shortSubject(about.subject),
+        moreToHear: !!this.open && (this.openUnheard || this.openInterrupted || this.gistOf === this.open.id || this.partIndex < this.parts.length - 1),
+      } : null,
+      draft: draft ? { to: this.composer.draftName, isReply: draft.isReply, words: this.composer.words, mayHaveGone: draft.duplicateRisk }
+        : this.heldBody ? { to: '', isReply: true, words: this.heldBody, mayHaveGone: false } : null,
+      parked: this.composer.parkedName ?? '',
+      question: this.choice ? whichQuestion(this.choice.options) : sure ? this.vital.say : draft?.stage === 'recipient' ? 'Who should it go to?' : this.expect ? asked : '',
+      options: this.choice ? this.choice.options.map((m) => spokenName(m.from)) : this.composer.choices.map((p) => p.name || p.email),
+      last: this.memory.last,
+      history: this.memory.history,
+      send: this.memory.send ?? (pending ? { kind: 'send_unsure', at: pending.startedAt, turn: -1 } : null),
+      lastSaid: this.lastSaid,
+      heardAll: this.spokenToEnd,
+      lastAsked: [...this.remarks].reverse().find((r) => r.understood)?.said ?? '',
+      misses: Math.max(this.misses, this.draftMisses),
+      voiceOver: this.voiceOver,
+      isNew: this.isNew,
+    };
+  }
+
+  // "Where am I?", "did that work?", "are you listening?": answered from what
+  // Tyto knows, with the draft, the question and the place all left as they were.
+  private async whatsGoingOn(text: string, said: string, meta?: InputMeta): Promise<Turn | null> {
+    const before = this.maybeForThem;
+    this.maybeForThem = '';
+    if (before && this.composer.stage === 'dictating' && FOR_THEM.test(said)) return this.route(before, { ...meta, forThem: true });
+    if (meta?.forThem) return null;
+    const m = this.moment();
+    const ask = orientAsked(said, m.doing);
+    if (!ask) return null;
+    const known = this.checkable(ask, m);
+    if (known) return known;
+    const answer = this.orientation(ask, m);
+    if (!answer) return null;
+    if (ask.rest) {
+      const turn = await this.route(ask.rest, meta);
+      // Doing what they asked is the best proof of having listened.
+      return ask.kind === 'listening' || !turn.say ? turn : after(answer.say, turn);
+    }
+    if (!ask.sure && m.doing === 'dictating') {
+      this.maybeForThem = text;
+      return { ...answer, say: `${answer.say} If that was for ${m.draft?.to || 'them'}, say "write that".` };
+    }
+    return answer;
+  }
+
+  // Whether something went can be looked up when it isn't known, and a draft is
+  // read back rather than described.
+  private checkable(ask: OrientAsk, m: Moment): Promise<Turn> | Turn | null {
+    const unsure = m.draft?.mayHaveGone || m.send?.kind === 'send_unsure';
+    if (ask.kind === 'sent' || (ask.kind === 'worked' && m.last?.kind === 'send_unsure')) {
+      if (this.composer.active) return unsure ? this.checkSent(this.composer.unconfirmed?.draft, this.composer.unconfirmed?.identifiers) : null;
+      if (unsure || !m.send) return this.checkSent();
+    }
+    return ask.kind === 'saying' && (m.doing === 'review' || m.doing === 'ready') ? this.composer.resumePrompt() : null;
+  }
+
+  private orientation(ask: OrientAsk, m: Moment): Turn | null {
+    const say = orient(ask.kind, m);
+    if (!say) return null;
+    // A question that would do something lasting has to be the last thing heard.
+    const vital = m.doing === 'confirming' && this.vital.say && !say.includes(this.vital.say) ? ` ${this.vital.say}` : '';
+    return { say: `${say}${vital}`, ...(m.doing === 'dictating' ? { listen: 'dictation' as const } : m.doing === 'nothing' ? {} : { listen: 'decision' as const }) };
+  }
+
+  // The last line was spoken to its end, or it wasn't.
+  onSpoken(outcome: 'done' | string): void {
+    this.spokenToEnd = outcome === 'done';
+  }
+
   // ─── Getting it wrong ──────────────────────────────────────────────────────
 
   // "Read it to me" while Tyto is still asking who it's for: what they've said
@@ -1457,8 +1605,8 @@ export class Assistant {
     if (this.choice) return this.miss();
     this.noteMiss();
     return { say: this.misses > 1
-      ? "I still can't work that out. It may be the connection. Short requests like \"what's new\" don't need one."
-      : "I heard you, but I couldn't work that out just now. Try me again?" };
+      ? "Still can't. It may be the connection. \"What's new\" works without it."
+      : "I heard you, but I couldn't work that out. Nothing's changed. Once more?" };
   }
 
   // Asks only about what's missing, and differently each time.
@@ -2332,6 +2480,8 @@ export class Assistant {
       case 'check_inbox': return this.checkInbox();
       case 'delete_data':
         this.composer.forgetAll();
+        this.memory.forget();
+        this.remarks = [];
         return {
           say: "Done. I've signed you out and erased everything Tyto stored on this phone.",
           then: 'end',
@@ -2459,9 +2609,9 @@ export class Assistant {
 
   // Only ever on request. Short, about where they are, and no list to memorise.
   private help(): Turn {
-    if (this.open) return { say: `Ask me about ${spokenName(this.open.from)}'s email, or tell me what to write back. I can also file it, bin it or move on.` };
+    if (this.open) return { say: `You're on ${spokenName(this.open.from)}'s email. Ask me about it, tell me what to write back, or say next.` };
     if (this.list.length) return { say: 'Give me a name or a number and I\'ll tell you what it says. Or ask for all of them, or your other tabs.' };
-    return { say: "Just talk to me. Ask what's new, or what someone said. Tell me who to write to and what to say, and I'll read it back before it goes. Tap the screen to interrupt me. Voice, speed and the rest are in Settings, or just ask." };
+    return { say: `Ask what's new, or tell me who to write to and what to say. Nothing goes until I've read it back and you say send. ${this.voiceOver ? 'Double-tap' : 'Tap'} to interrupt me.` };
   }
 
   // ─── Reading ───────────────────────────────────────────────────────────────
@@ -3380,7 +3530,7 @@ export class Assistant {
   }
 
   private openSettings(): Turn {
-    if (!this.deps.settings) return { say: 'Settings is the button above Home. Or just tell me what to change.' };
+    if (!this.deps.settings) return { say: 'Just tell me what to change: the voice, the speed, or signing out.' };
     this.composer.invalidateReview();
     this.deps.settings.open();
     // With VoiceOver on they'll be listening to it, and so would the microphone.
@@ -3559,6 +3709,7 @@ export class Assistant {
           if (matched) {
             // It's in Sent, word for word, so the draft has done its job.
             if (identifiers) this.composer.markSent();
+            this.note('sent', { who: draft.toName });
             await this.keepDraft();
             await this.clearPendingSend();
             return { say: `Yes, it did go. I found that exact email to ${draft.toName} in your Sent folder.` };
@@ -3569,7 +3720,7 @@ export class Assistant {
           };
         }
         return {
-          say: 'I have no unconfirmed send attempt to match for this draft. Say "read it back", "edit", or "cancel".',
+          say: this.composer.hasDuplicateRisk ? "I can't tell. An earlier version may have gone, but this wording hasn't." : "No, this one hasn't been sent.",
         };
       }
 
@@ -3683,7 +3834,7 @@ export class Assistant {
         this.emitSend('rejected', draft, identifiers);
         if (signedOut(e)) return { say: `${e.spoken} I've kept your draft.`, then: 'end' };
         const why = e.renewable ? "Gmail didn't accept my sign-in that time." : e.spoken;
-        return { say: `${why} Nothing was sent, and your draft is safe. Say "read it back" to try again.` };
+        return { say: `${why} Nothing was sent, and your draft is safe. Say "try again".` };
       }
       if (e instanceof GmailError && e.code === 'in_flight') {
         this.composer.markSendFailed({ ambiguous: true, identifiers });
@@ -3701,16 +3852,16 @@ export class Assistant {
         this.emitSend('unknown', draft, identifiers);
         if (e instanceof GmailError && e.code === 'network') {
           return {
-            say: 'Connection dropped. I can\'t tell if that sent. Let\'s check Sent before trying again. I kept your draft. Say "check sent", "read it back", or "cancel".',
+            say: 'Connection dropped. I can\'t tell if that sent. I kept your draft. Let\'s check Sent before trying again: say "check sent".',
           };
         }
         return {
-          say: 'I can\'t tell if that sent. Let\'s check Sent before trying again. I kept your draft. Say "check sent", "read it back", or "cancel".',
+          say: 'I can\'t tell if that sent. I kept your draft. Let\'s check Sent before trying again: say "check sent".',
         };
       }
       await this.clearPendingSend();
       this.emitSend('rejected', draft, identifiers);
-      return { say: `${e.spoken} Your draft is safe. Say "read it back", "edit", or "cancel".` };
+      return { say: `${e.spoken} Your draft is safe. Say "try again".` };
     }
     // Gmail has it. Nothing from here on may turn that into a failure.
     this.composer.markSent();
@@ -3986,6 +4137,7 @@ export class Assistant {
         }
       } else await this.reverse(action.kind, action.refs[0]);
       if (this.lastAction === action) this.lastAction = null;
+      this.note('undone', { who: action.whose });
       say = action.refs.length > 1 ? `They're ${REVERSE[action.kind]}.` : action.kind === 'trash' ? `${capital(action.whose)} is ${REVERSE.trash}.` : `It's ${REVERSE[action.kind]}.`;
       if (moved()) this.lateNews = `${capital(action.whose)} ${action.refs.length > 1 ? 'are' : 'is'} ${REVERSE[action.kind]}.`;
     } catch (e) {

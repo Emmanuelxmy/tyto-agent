@@ -24,6 +24,8 @@ export interface InputMeta {
   // names of people they know, to settle it without asking where possible.
   doubt?: Doubt;
   known?: string[];
+  // They've said these words are the message, not a question for Tyto.
+  forThem?: boolean;
 }
 
 // One thing Tyto says, and what happens after it.
