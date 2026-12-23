@@ -119,6 +119,8 @@ export async function signIn(): Promise<SignInResult> {
     });
     const result = await request.promptAsync(DISCOVERY);
     if (result.type === 'cancel' || result.type === 'dismiss' || result.type === 'locked') return 'cancelled';
+    // "Cancel" on Google's own page arrives as an error redirect.
+    if (result.type === 'error' && result.params?.error === 'access_denied') return 'cancelled';
     if (result.type !== 'success' || !result.params.code || !request.codeVerifier) return 'failed';
 
     const res = await fetchWithTimeout(DISCOVERY.tokenEndpoint!, {
