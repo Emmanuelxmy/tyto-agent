@@ -1,6 +1,7 @@
 // Ways people got stuck in conversations written by somebody who hadn't seen
 // the code (set "aware2"): waiting for a name, half a sentence, a kept draft.
 import { Assistant } from '../assistant';
+import { isExplicitSend } from '../sendWords';
 import { INBOX, makeDeps } from './fakes';
 
 const sarah = { name: 'Sarah Jones', email: 'sarah@work.com', score: 1 };
@@ -115,5 +116,30 @@ describe('a draft put aside or thrown away', () => {
     await say('scrap it');
     expect(await say('have i left anything half done in there')).toMatch(/^No\. You threw away the one to Sarah Jones/);
     expect(a.view().draft ?? null).toBeNull();
+  });
+});
+
+describe('found by the final blind test', () => {
+  it('a remark to somebody in the room never touches the draft', async () => {
+    const aside = 'hamza put the kettle on please i am talking to my son';
+    const { a, say } = rig(INBOX, { [aside]: { command: { kind: 'repair', repair: { kind: 'not_for_you' } } } });
+    await say('email sarah');
+    await say('it will be ready by the first');
+    await say('add that the sleeves are no problem');
+    const before = a.view().draft?.body;
+    await say(aside);
+    expect(a.view().draft?.body).toBe(before);
+  });
+  it('"don\'t send that" keeps the words', async () => {
+    const { a, mail, say } = rig();
+    await say('email sarah');
+    await say('see you at noon');
+    await say("you know what don't send that this is a phone call");
+    expect(mail.sent).toHaveLength(0);
+    expect(a.view().draft?.body || (await say('go back to my draft'))).toMatch(/see you at noon/i);
+  });
+  it('a send said plainly counts, and a condition never does', () => {
+    for (const s of ['k send', 'all righty send it', 'send s e n d send', 'that is just how i wanted it send it']) expect([s, isExplicitSend(s)]).toEqual([s, true]);
+    for (const s of ['send it before i change my mind', 'send it to hector', "don't send", 'send send it tomorrow', 'k send it later']) expect([s, isExplicitSend(s)]).toEqual([s, false]);
   });
 });

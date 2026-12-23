@@ -2528,7 +2528,14 @@ export class Assistant {
         const ask = { kind: cmd.ask, sure: true, rest: '' };
         return (await this.checkable(ask, m)) ?? this.orientation(ask, m) ?? this.miss();
       }
-      case 'repair': return (await this.repair(cmd.repair, this.moment())) ?? this.wrong();
+      case 'repair':
+        // The AI heard them talking to somebody else just now: nothing to say, and
+        // nothing to undo, unless it's the last thing they said that wasn't for Tyto.
+        if (fromAi !== undefined && cmd.repair.kind === 'not_for_you' && !/\b(?:was ?n'?t|was not|were ?n'?t|did ?n'?t mean|(?:that|the) (?:last )?(?:bit|part|thing|one)|ignore (?:that|it))\b/.test(this.heardNow)) {
+          this.composer.questionAnswered();
+          return { say: '' };
+        }
+        return (await this.repair(cmd.repair, this.moment())) ?? this.wrong();
       case 'wrong': {
         this.calledThat = null;
         const instead = cmd.instead ?? (fromAi ? meantInstead(normalize(fromAi)) : null);
@@ -3903,6 +3910,9 @@ export class Assistant {
     if (!said || !/\b(?:him|her)\b/.test(this.heardNow)) return null;
     const people = options.filter((m) => m.from && soundsHuman(m.from));
     if (people.length !== 1 || options.length < 2) return null;
+    // "Dear Dilys" is not to Nia.
+    const greeted = said.match(/^(?:dear|hi|hello|hiya) ([a-z'-]+)/i)?.[1];
+    if (greeted && !normalize(people[0].from!.name).split(' ').includes(normalize(greeted))) return null;
     // A school or a surgery can be "her" too, so that's asked, once.
     const asked = this.put.about === options.map((m) => m.id).join() && this.turnCount - this.put.at <= 2;
     const automatic = (m: MailSummary) => {

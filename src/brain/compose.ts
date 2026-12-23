@@ -149,7 +149,9 @@ const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|du
 
 // "Forget that last thing I said" is about the last change, not the email.
 const PART_OF_IT = /\b(?:last|that) (?:thing|bit|part|change|line|sentence|word|edit)\b|\bwhat (?:i|you) just\b/;
-const givesUp = (said: string) => GIVE_UP.test(said) && !PART_OF_IT.test(said);
+// "Don't send that" is only that: not sent. Their words are kept.
+const HOLD_IT = /\b(?:don't|do not) send\b/g;
+const givesUp = (said: string) => GIVE_UP.test(said.replace(HOLD_IT, '')) && !PART_OF_IT.test(said);
 
 const namesFit = (name: string, asked: string) => {
   const theirs = normalize(name).split(' ');
@@ -1924,7 +1926,7 @@ export class Composer {
       case 'cancel':
         // Nor can it throw their words away on a guess.
         if (givesUp(said)) return { turn: this.throwAway() };
-        if (WALKING_AWAY.test(said)) return { turn: this.keepForLater() };
+        if (WALKING_AWAY.test(said) || /\b(?:don't|do not) send\b/.test(said)) return { turn: this.keepForLater() };
         return { turn: { say: "I've kept your draft. What isn't right about it?" } };
       case 'read_back':
         return { turn: this.makeReadbackTurn() };
@@ -2177,7 +2179,7 @@ export class Composer {
         return { turn: this.sayTheWord() };
       case 'cancel':
         if (givesUp(this.lastHeard(text))) return { turn: this.throwAway() };
-        if (WALKING_AWAY.test(normalize(text))) return { turn: this.keepForLater() };
+        if (WALKING_AWAY.test(normalize(text)) || /\b(?:don't|do not) send\b/.test(normalize(text))) return { turn: this.keepForLater() };
         return { turn: { say: "I've kept your draft. What isn't right about it?" } };
       case 'read_back':
         return { turn: this.makeReadbackTurn() };

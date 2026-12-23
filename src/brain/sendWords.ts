@@ -19,7 +19,7 @@ const GOOD = "(?:good|fine|great|perfect|lovely|grand|better|right|okay|ok|brill
 // What people call whoever they're talking to. Not "butt": that's "but…".
 const FRIENDLY = ['tyto', 'mate', 'love', 'pal', 'dear', 'honey', 'pet', 'hen', 'hun', 'duck', 'darling', 'bud', 'buddy', 'chuck', 'cariad', 'bach', 'bruv', 'bro', 'fam', 'lad', 'lass', 'boss', 'chief', 'petal', 'flower', 'sweetheart', 'sweetie', 'doll', 'cobber', 'yaar', "ma'am", 'sir', 'man'];
 const LEADS = [
-  'yes', 'yeah', 'yep', 'yup', 'aye', 'si', 'oui', 'ok', 'okay', 'alright', 'all right', 'all good', 'sure', 'great', 'good', 'perfect', 'fine', 'cool', 'lovely', 'nice', 'grand',
+  'yes', 'yeah', 'k', 'all righty', 'alrighty', "that(?:'?s| is) (?:just|exactly) (?:how|what) i wanted(?: it)?", 'yep', 'yup', 'aye', 'si', 'oui', 'ok', 'okay', 'alright', 'all right', 'all good', 'sure', 'great', 'good', 'perfect', 'fine', 'cool', 'lovely', 'nice', 'grand',
   'wonderful', 'excellent', 'brilliant', 'right', 'correct', 'now', 'oh', 'well', 'beauty', 'beaut', 'beautiful', 'champion', 'ace', 'smashing', 'super', 'fab', 'fabulous', 'magic',
   'marvellous', 'marvelous', 'gorgeous', 'amazing', 'awesome', 'fantastic', 'splendid', 'very good', 'very nice', 'much better', 'very well', 'clean', 'tidy', 'parfait', 'lekker', 'bueno', 'bet', 'aight', 'righto', 'sweet', 'sorted', 'ideal', 'spot on', 'nice one',
   `(?:that|it)(?:(?:'?s| is) (?:all |just |very |really |finally )?${GOOD}| (?:right|good|fine|perfect)|(?:'?s| is) straight)(?: now)?`, `(?:that |it |this )?(?:looks|sounds|reads) (?:all |just |very |really )?(?:good|great|fine|perfect|lovely|right|okay|ok|grand)`,
@@ -45,7 +45,10 @@ export function isApproval(said: string): boolean {
   return plain.replace(LEAD, '').trim() === '';
 }
 
-export function isExplicitSend(said: string): boolean {
+// "Send. S, E, N, D. Send.": the same word, said until it's heard.
+const onceOnly = (said: string) => said.replace(/\bs e n d\b/g, 'send').replace(/^send(?: send)+$/, 'send');
+export function isExplicitSend(heard: string): boolean {
+  const said = onceOnly(heard);
   if (SEND.has(said)) return true;
   const rest = core(said);
   return rest !== said && SEND.has(rest);
