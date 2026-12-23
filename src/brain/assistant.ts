@@ -960,7 +960,9 @@ export class Assistant {
       });
     }
     this.composer.invalidateReview();
-    return this.remember({ say: this.composer.draftName ? `Paused. Your draft to ${this.composer.draftName} is kept.` : 'Paused.', then: 'pause' });
+    // Someone who has done nothing yet doesn't know a tap brings it back.
+    const paused = this.isNew ? 'Paused. Tap the screen when you want to talk.' : 'Paused.';
+    return this.remember({ say: this.composer.draftName ? `Paused. Your draft to ${this.composer.draftName} is kept.` : paused, then: 'pause' });
   }
 
   // What the AI needs to know to make sense of a follow-up. Deliberately
