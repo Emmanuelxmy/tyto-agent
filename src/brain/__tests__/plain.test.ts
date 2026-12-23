@@ -35,6 +35,7 @@ function world(emails = EMAILS) {
 describe('the words of a reply', () => {
   it.each([
     ['answer no we are away that week', 'no we are away that week'],
+    ['answer him yes that suits', 'yes that suits'],
     ['okay say yes we would love that', 'yes we would love that'],
     ['reply to her and say the blue one please', 'the blue one please'],
     ['right write back and tell him the key is under the mat', 'the key is under the mat'],
@@ -44,12 +45,8 @@ describe('the words of a reply', () => {
   it.each([
     'say that again', 'say it slower', 'say the amount again', 'say what', 'answer the first one', 'answer the question', 'reply', 'reply to her',
     'answer it later', 'say yes and send it', 'tell \'em the time she said', 'write back something nice then delete it', 'ask her', 'say no',
-  ])('leaves "%s" alone', (said) => {
-    const got = replyIn(said);
-    // "answer the …" is somebody's email or somebody's words; only the AI can tell.
-    if (said.startsWith('answer the')) expect(got === null || got.startsWith('the ')).toBe(true);
-    else expect(got).toBeNull();
-  });
+    'write her a nice note', 'answer his question', 'answer him later', 'write back an apology', 'answer number two',
+  ])('leaves "%s" alone', (said) => expect(replyIn(said)).toBeNull());
 });
 
 describe('the open email', () => {
@@ -68,6 +65,10 @@ describe('the open email', () => {
       await w.say('read the one from greta', q);
       expect(w.asked).toEqual([q]);
     });
+  it('"where was I" is not asking for the address', async () => {
+    const w = world();
+    expect(await w.say('read the one from greta', 'where was i')).not.toMatch(/^“/);
+  });
   it('is never guessed at when it does not say', async () => {
     const w = world([{ id: 'x', from: 'Greta Lund <greta@example.com>', subject: 'Hi', minutesAgo: 5, body: 'Lovely to see you. Shall we do it again?' }]);
     await w.say('read the one from greta', 'how much is it');

@@ -18,7 +18,8 @@ const BACK = `(?:reply|respond|answer|write|write back|reply back)(?: back)?(?: 
 const REPLY = [
   new RegExp(`^${LEAD}${BACK}${JOIN} (.+)$`),
   // "Answer yes I will come at three", "write back, we'll go with the pine".
-  new RegExp(`^${LEAD}(?:answer|write back|reply back|write ${THEM}(?: back)?) (.+)$`),
+  // Not "answer the question" or "write her a nice note": those describe it.
+  new RegExp(`^${LEAD}(?:(?:answer|write back|reply back)(?: (?:to )?${THEM})?|write ${THEM}(?: back)?) (?!(?:a|an|the|my|his|her|their|number|one|both|all|some|${THEM})\\b)(.+)$`),
   new RegExp(`^${LEAD}(?:tell|let) (?:'?im|'?er|'?em) (?:know )?(?:that )?(.+)$`),
 ];
 // Asking them something: the asking is part of what to write.
@@ -66,7 +67,7 @@ export interface Asked { kind: 'when' | 'amount' | 'place'; about: string }
 export function askedOf(said: string, m: MailMessage, now: number): Asked | null {
   const q = said.replace(ASIDE, '').replace(/ (?:again|then|please|now)$/, '');
   const [kind, found] = ([['when', WHEN], ['amount', MONEY], ['place', WHERE]] as const).map(([k, re]) => [k, q.match(re)] as const).find(([, f]) => f) ?? [];
-  if (!kind || !found || OTHER.test(found[1] ?? '')) return null;
+  if (!kind || !found || OTHER.test(found[1] ?? '') || /^where (?:was|were|am|are) (?:i|we)$/.test(q)) return null;
   const about = (found[1] ?? '').split(' ').filter((w) => w && !EMPTY.has(w) && !(kind === 'amount' && COST.test(w)));
   const details = detailsIn(m, now);
   const lines = [...new Set(details.filter((d) => (kind === 'when' ? d.kind === 'time' || d.kind === 'day' : d.kind === kind)).map((d) => d.sentence))];
