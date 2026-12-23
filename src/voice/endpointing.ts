@@ -1,6 +1,6 @@
 // Adaptive silence / end-of-speech timing for Tyto.
 // Goals:
-// - Clearly complete short commands ("yes", "next", "read the last one", "send it")
+// - Clearly complete short commands ("yes", "next", "read the last one")
 //   finish quickly (~1.2s) so conversation feels responsive.
 // - Natural hesitation, unfinished sentences, conjunctions, and dictation-starting
 //   commands ("Reply saying... [4s] ...I'll be there tomorrow", "I'm going to...
@@ -25,7 +25,7 @@ export const DICTATION_PAUSE_MS = 5200;
 export const DICTATION_HESITATION_PAUSE_MS = 6500;
 
 // Clearly complete short commands that do not expect a trailing continuation.
-const COMPLETE_SHORT_COMMAND = /^(?:yes|yeah|yep|yup|no|nope|nah|next|next one|previous|go back|the other one|other one|send|send it|send now|send anyway|undo|cancel|never ?mind|stop|stop listening|pause|hold on|wait|help|repeat|read it|read it back|read that back|read it again|read the exact words|read the last one|read the newest one|check my email|check email|check sent|list my email|archive|archive it|delete|delete it|trash it|faster|slower|goodbye|bye|keep going|continue|more|resume|done|that's all|i'm done|number (?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|the (?:first|second|third|fourth|fifth) one|less formal|more formal|shorter|make it shorter|warmer|make it warmer)$/i;
+const COMPLETE_SHORT_COMMAND = /^(?:yes|yeah|yep|yup|no|nope|nah|next|next one|previous|go back|the other one|other one|undo|cancel|never ?mind|stop|stop listening|pause|hold on|wait|help|repeat|read it|read it back|read that back|read it again|read the exact words|read the last one|read the newest one|check my email|check email|check sent|list my email|archive|archive it|delete|delete it|trash it|faster|slower|goodbye|bye|keep going|continue|more|resume|done|that's all|i'm done|number (?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|the (?:first|second|third|fourth|fifth) one|less formal|more formal|shorter|make it shorter|warmer|make it warmer)$/i;
 
 // Utterances that open inline dictation or a multi-part instruction, where a
 // 3–4 second mid-sentence pause is completely normal.
@@ -54,6 +54,8 @@ const FINISHED = new RegExp([
 
 // Closed questions and changes that FINISHED or DICTATION_STARTER would hold.
 const WHO_TO = /^who(?:'s| is) (?:it|this|that) (?:going )?(?:to|for|from)$/i;
+// "Send it … to Alex instead": sent is sent, so nobody is hurried here.
+const SENDS = /^send(?: (?:it|now|anyway))?$/i;
 const NEW_DAY = /^(?:(?:ok|okay|yes|yeah|no|actually) )?(?:make|change) it (?:to )?(?:(?:next|this) )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tonight|tomorrow)$/i;
 
 function cleanForEndpoint(text: string): string {
@@ -93,6 +95,7 @@ export function adaptivePauseThreshold(mode: ListenMode, rawText: string): Adapt
   // Sends are not hurried here: "yes send it ... tomorrow" must not send.
   if (!hasTrailingPunctuation) {
     if (WHO_TO.test(normalized)) return { pauseMs: STANDARD_COMMAND_PAUSE_MS, profile: 'standard_command' };
+    if (SENDS.test(normalized)) return { pauseMs: LIKELY_FINISHED_PAUSE_MS, profile: 'likely_finished' };
     if (NEW_DAY.test(normalized)) return { pauseMs: LIKELY_FINISHED_PAUSE_MS, profile: 'likely_finished' };
   }
 
