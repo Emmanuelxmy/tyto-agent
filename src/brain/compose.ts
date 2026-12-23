@@ -1103,6 +1103,10 @@ export class Composer {
     if (this.step === 'to' && isExplicitSend(said)) return { turn: { say: "Not yet. I still don't know who it's for. What's their name?" } };
     if (this.held && (this.step === 'message' || this.step === 'body') && !VERIFY_ADDRESS.has(said)) {
       if (START_OVER.has(said)) return { turn: this.startOver() };
+      // Asking to hear it is not more of the email.
+      if (READ_BACK.has(said) || asksForReadback(text)) {
+        return { turn: { say: `So far: ${this.held.replace(/[.?!]+$/, '')}. Carry on, or tell me that's all.`, listen: 'dictation' } };
+      }
       const whole = USE_HELD.has(said) ? this.held : `${this.held} ${text.trim()}`;
       const wasBody = this.step === 'body';
       const turn = wasBody ? await this.replaceBody(whole, currentTurnSeq) : await this.writeDraft(whole, currentTurnSeq);
