@@ -27,7 +27,8 @@ const MAIN_LABEL = 'Tyto. Tap to talk';
 // VoiceOver would tap once and wait. Fixed per session, like the label above.
 const MAIN_LABEL_VOICEOVER = 'Tyto. Double-tap to talk';
 // Short, because Tyto waits for VoiceOver to read it before starting.
-const MAIN_HINT = 'Double-tap to talk, interrupt, or finish. Two-finger double-tap pauses or resumes. Swipe up or down for Help.';
+// The label already says "talk", so the hint doesn't repeat it.
+const MAIN_HINT = 'Double-tap also interrupts or finishes. Two-finger double-tap pauses or resumes. Swipe up or down for Help.';
 const HINT_WAIT_MS = 6000;
 // How long the black field takes to grow after Gmail accepts.
 const INK_MS = 420;
@@ -387,6 +388,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
           accessibilityRole={STARTS_AUDIO}
           accessibilityLabel={voiceOver ? MAIN_LABEL_VOICEOVER : MAIN_LABEL}
           accessibilityHint={MAIN_HINT}
+          accessibilityValue={model.summary ? { text: model.summary } : undefined}
         >
           <ScrollView
             style={[styles.upper, { marginBottom: optionsGap }]}
@@ -425,6 +427,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
               <View style={styles.actionPlate}>
                 {!!model.state && <Text style={[type.state, styles.inkSoft, styles.center]}>{model.state}</Text>}
                 <Text style={[type.action, styles.ink, styles.center]}>{model.action}</Text>
+                {!!model.hint && <Text style={[type.state, styles.inkSoft, styles.center]}>{model.hint}</Text>}
               </View>
             </FitOrScroll>
           </View>

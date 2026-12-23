@@ -35,6 +35,12 @@ export interface ScreenModel {
   // thing a touch does, or what to wait for.
   state?: string;
   action: string;
+  // A second thing a touch can do, under the action.
+  hint?: string;
+  // What VoiceOver adds to the main control while Tyto is silent and the mic is
+  // off, so touching it answers "where am I?". Never set while Tyto is active:
+  // a changing value could be read over its voice or into the mic.
+  summary?: string;
   // A touch does something right now.
   live: boolean;
   // The recovery choices may be offered.
@@ -64,7 +70,7 @@ export function outcomeOf(send: SendEntry | null, task: TaskView): Outcome {
   return 'none';
 }
 
-function lowerField(input: ScreenInput, sending: boolean): Pick<ScreenModel, 'state' | 'action' | 'live'> {
+function lowerField(input: ScreenInput, sending: boolean): Pick<ScreenModel, 'state' | 'action' | 'hint' | 'live'> {
   const { phase, micReady, voiceOver } = input;
   if (sending) return { action: 'Waiting for Gmail', live: false };
   switch (phase) {
@@ -77,11 +83,12 @@ function lowerField(input: ScreenInput, sending: boolean): Pick<ScreenModel, 'st
         ? { state: 'Listening', action: verb(voiceOver, 'when you’re done'), live: true }
         : { action: 'Wait for the chime', live: true };
     case 'thinking':
-      return { action: 'One moment', live: false };
+      return { state: 'Working', action: 'One moment', live: false };
     case 'speaking':
       return {
-        state: voiceOver ? 'Two-finger double-tap to pause' : 'Hold to pause',
+        state: 'Speaking',
         action: verb(voiceOver, 'to interrupt'),
+        hint: voiceOver ? 'Two-finger double-tap to pause' : 'Hold to pause',
         live: true,
       };
   }
@@ -114,6 +121,15 @@ function statusLabelOf(input: ScreenInput, sending: boolean): StatusLabel {
   return input.paused ? 'Paused' : 'Ready';
 }
 
+function summaryOf(input: ScreenInput, outcome: Outcome): string | undefined {
+  if (input.phase !== 'idle' || outcome === 'pending') return undefined;
+  if (outcome === 'accepted') return 'Sent';
+  if (outcome === 'unknown') return 'Not sure it sent';
+  if (outcome === 'rejected') return 'Not sent';
+  const words = [input.paused ? 'Paused' : '', input.task.kind === 'draft' ? 'Draft not sent' : ''].filter(Boolean);
+  return words.join('. ') || undefined;
+}
+
 export function screenModel(input: ScreenInput): ScreenModel {
   const { phase, task, send, now, line, heard } = input;
   const outcome = outcomeOf(send, task);
@@ -122,7 +138,10 @@ export function screenModel(input: ScreenInput): ScreenModel {
   const dust: ScreenModel['dust'] = sending ? 'thinking' : phase;
   const speaking = phase === 'speaking' && !!line;
   const caption = speaking ? line : phase === 'thinking' && heard ? quote(heard) : undefined;
-  const base = { ...lower, dust, outcome, status: statusLabelOf(input, sending), options: false, tone: 'paper' as Tone };
+  const base = {
+    ...lower, dust, outcome, summary: summaryOf(input, outcome),
+    status: statusLabelOf(input, sending), options: false, tone: 'paper' as Tone,
+  };
 
   if (outcome === 'pending') {
     const slow = now - send!.pendingSince >= STILL_SENDING_MS;
@@ -138,7 +157,8 @@ export function screenModel(input: ScreenInput): ScreenModel {
       ...base,
       heading: 'Send unconfirmed',
       detail: kept ? 'Say “Check sent” or “Read it back”' : 'Say “Check sent”',
-      caption,
+      // "Unconfirmed" alone could be read as "not sent".
+      caption: caption ?? 'It may or may not have sent',
       options: true,
     };
   }
@@ -153,7 +173,9 @@ export function screenModel(input: ScreenInput): ScreenModel {
   }
 
   const draft = draftHeading(task);
-  if (draft) return { ...base, ...draft, caption };
+  // A draft on screen looks much like a sent or sending one, so it says which.
+  // Not when an earlier try may already have gone out.
+  if (draft) return { ...base, ...draft, caption: caption ?? (task.draft!.duplicateRisk ? undefined : 'Not sent yet') };
   if (task.kind === 'message' && task.from) {
     return { ...base, heading: task.from, detail: task.subject || undefined, caption };
   }
@@ -165,9 +187,9 @@ export function screenModel(input: ScreenInput): ScreenModel {
   }
   if (phase === 'listening') {
     // The lower field already says "Listening"; up top, say what to say.
-    return { ...base, heading: input.micReady ? 'Go ahead' : 'One moment', detail: 'Say “Check my email” or “Help”' };
+    return { ...base, heading: input.micReady ? 'Go ahead' : 'Not listening yet', detail: 'Say “Check my email” or “Help”' };
   }
-  return { ...base, heading: phase === 'thinking' ? 'One moment' : 'Tyto', caption };
+  return { ...base, heading: phase === 'thinking' ? 'Working on it' : 'Tyto', caption };
 }
 
 // Longest page before a run-on sentence is split on word boundaries.

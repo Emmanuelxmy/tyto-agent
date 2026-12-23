@@ -55,63 +55,31 @@ test('the end chime lets the session go so other audio is unducked', async () =>
   expect(created[1].options?.keepAudioSessionActive).toBeFalsy();
 });
 
-test('sendBegin plays a rising buildup ramp even right after thinking()', () => {
+// Few and distinct: each moment is exactly one call, at once and with no tail.
+const felt = (fn: () => void) => {
   jest.useFakeTimers();
-  cues.thinking();
   impacts.length = 0;
+  notifications.length = 0;
+  fn();
+  jest.advanceTimersByTime(2000);
+  jest.useRealTimers();
+  return [...impacts, ...notifications];
+};
 
-  cues.sendBegin();
-  expect(impacts).toEqual(['soft']);
-
-  jest.advanceTimersByTime(105);
-  expect(impacts).toEqual(['soft', 'light']);
-
-  jest.advanceTimersByTime(105);
-  expect(impacts).toEqual(['soft', 'light', 'medium']);
-
-  jest.advanceTimersByTime(105);
-  expect(impacts).toEqual(['soft', 'light', 'medium', 'rigid']);
-
-  cues.sendPulse();
-  expect(impacts).toEqual(['soft', 'light', 'medium', 'rigid', 'heavy']);
+test('a send is one beat out, at most one while waiting, one answer', () => {
+  expect(felt(() => cues.sendBegin())).toEqual(['medium']);
+  expect(felt(() => cues.sendPulse())).toEqual(['soft']);
+  expect(felt(() => cues.success())).toEqual(['success']);
 });
 
-test('sendCancel stops queued buildup beats immediately', () => {
-  jest.useFakeTimers();
-  cues.sendBegin();
-  expect(impacts).toEqual(['soft']);
-
-  jest.advanceTimersByTime(105);
-  expect(impacts).toEqual(['soft', 'light']);
-
-  cues.sendCancel();
-  jest.advanceTimersByTime(500);
-  expect(impacts).toEqual(['soft', 'light']);
+test('sent, not sent and not sure are three different patterns', () => {
+  expect(felt(() => cues.success())).toEqual(['success']);
+  expect(felt(() => cues.attention('rejected'))).toEqual(['error']);
+  expect(felt(() => cues.attention('unknown'))).toEqual(['warning']);
+  // Until told which, never claim it failed.
+  expect(felt(() => cues.attention())).toEqual(['warning']);
 });
 
-test('success cancels remaining buildup and fires Heavy release + Success notification', () => {
-  jest.useFakeTimers();
-  cues.sendBegin();
-  cues.success();
-  expect(impacts).toEqual(['soft', 'heavy']);
-  expect(notifications).toEqual([]);
-
-  jest.advanceTimersByTime(95);
-  expect(notifications).toEqual(['success']);
-  // Buildup timers were cancelled, so no stray light/medium/rigid beats fire.
-  jest.advanceTimersByTime(500);
-  expect(impacts).toEqual(['soft', 'heavy']);
-});
-
-test('attention cancels buildup and fires Warning + Medium halt beat', () => {
-  jest.useFakeTimers();
-  cues.sendBegin();
-  cues.attention();
-  expect(impacts).toEqual(['soft']);
-  expect(notifications).toEqual(['warning']);
-
-  jest.advanceTimersByTime(150);
-  expect(impacts).toEqual(['soft', 'medium']);
-  jest.advanceTimersByTime(500);
-  expect(impacts).toEqual(['soft', 'medium']);
+test('Home is a single knock', () => {
+  expect(felt(() => cues.home())).toEqual(['rigid']);
 });
