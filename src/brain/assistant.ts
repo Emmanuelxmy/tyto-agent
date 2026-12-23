@@ -188,6 +188,9 @@ const KEEPS_PACE = new Set<Command['kind']>(['louder', 'quieter', 'settings', 'c
 
 // Never carried across a pause: "yes" has to answer a question just asked.
 // Asked while "whose email?" is still open, these can't be answered yet.
+// "Who is this going to?", with words waiting for "which Sarah?". Nothing to
+// answer it from yet, and following it would drop the words.
+const asksWithoutSaying = (c: Command): boolean => ['ask', 'meaning', 'look', 'which', 'shorter', 'repeat', 'included'].includes(c.kind) ? !('of' in c && c.of) : c.kind === 'gist' && !c.sender;
 const ABOUT_CHOICES = new Set<Command['kind']>(['other', 'open_current', 'reread', 'resume_draft']);
 // "…and send it first thing tomorrow."
 const SEND_LATER = /\band send (?:it|that|this)(?: off| out)? (?:first thing|later|tomorrow|tonight|next week|in the |on (?:mon|tues|wednes|thurs|fri|satur|sun)day|at \w+|when )/;
@@ -1047,7 +1050,6 @@ export class Assistant {
       if (this.composer.choices.length > 1) this.people = [...this.composer.choices];
       // Thinking, not talking to Tyto.
       if (this.composer.stage === 'review' && /^(?:h+m+|u+m+|u+h+|e+r+m*)$/.test(said)) {
-        this.composer.invalidateReview();
         return { say: '' };
       }
       const parkedBefore = this.composer.parkedName;
@@ -1161,7 +1163,7 @@ export class Assistant {
     if (local?.kind === 'reply' && !local.to && heldBody) this.heldBody = heldBody;
     // "Reply saying the kettle's fine." "Whose email?" "Email Sam."
     if (local?.kind === 'compose' && local.to && !local.body && heldBody) local.body = heldBody;
-    if (local && wanted && choice && ABOUT_CHOICES.has(local.kind) && !(local.kind === 'resume_draft' && this.composer.parkedName)) {
+    if (local && wanted && choice && (ABOUT_CHOICES.has(local.kind) || (heldBody && asksWithoutSaying(local))) && !(local.kind === 'resume_draft' && this.composer.parkedName)) {
       keep();
       return this.stillWhich(choice, heldBody);
     }
@@ -1359,7 +1361,7 @@ export class Assistant {
     // Never a gap the AI made up as something they said.
     if ('body' in ai.command && ai.command.body && madeUpGap(ai.command.body) && !madeUpGap(said)) delete ai.command.body;
     if (ai.command.kind === 'compose' && ai.command.to && !ai.command.body && heldBody) ai.command.body = heldBody;
-    if (wanted && this.choice && ABOUT_CHOICES.has(ai.command.kind) && !('of' in ai.command && ai.command.of)
+    if (wanted && this.choice && (ABOUT_CHOICES.has(ai.command.kind) || (heldBody && asksWithoutSaying(ai.command))) && !('of' in ai.command && ai.command.of)
       && !(ai.command.kind === 'resume_draft' && this.composer.parkedName)) return this.stillWhich(this.choice, heldBody);
     const described = this.choice && await this.describedAmong(this.choice.options, ai.command);
     if (described && this.choice) {
@@ -1692,7 +1694,7 @@ export class Assistant {
     this.setAsideFor = this.composer.isReply ? this.replyingTo : null;
     this.composer.park();
     this.parkedAt = this.turnCount;
-    return turn().then((t) => after(name ? `I'll keep your draft to ${name}.` : "I'll keep that email for later.", t));
+    return turn().then((t) => this.composer.dropTwin() ? after("That's who it's going to.", t) : after(name ? `I'll keep your draft to ${name}.` : "I'll keep that email for later.", t));
   }
 
   // Two misses: offer the way out. More: set the draft aside and give them
@@ -2662,7 +2664,7 @@ export class Assistant {
       if (!fits.length) return lost;
       this.guessed = fits[0].id;
       this.rivals = fits;
-      return after('This might be it.', await (wanted ?? this.lostAct ?? ((m: MailSummary) => this.tell(m)))(fits[0]));
+      return this.mightBe(fits[0], wanted);
     }
     // "My daughter" may well be someone they've already heard from.
     const described = PEOPLE_WORDS.test(lost.say);
@@ -2680,7 +2682,7 @@ export class Assistant {
     if (!described && named.length === 1) {
       this.guessed = named[0].id;
       this.rivals = named;
-      return after('This might be it.', await (wanted ?? this.lostAct ?? ((m: MailSummary) => this.tell(m)))(named[0]));
+      return this.mightBe(named[0], wanted);
     }
     // A shop is never offered as somebody's daughter: the next thing they say
     // could be a message to her.
@@ -2692,6 +2694,15 @@ export class Assistant {
     this.rivals = people;
     this.timesAsked(people);
     return { say: `${lost.say} There's email from ${this.names(people)}.${people.length > 1 ? ' One of those?' : ' That one?'}` };
+  }
+
+  // Said to be a guess once. Asked more about the same one, they've accepted it.
+  private lastGuess = '';
+  private async mightBe(m: MailSummary, wanted: Choice['act'] | null): Promise<Turn> {
+    const again = this.lastGuess === m.id;
+    this.lastGuess = m.id;
+    const turn = await (wanted ?? this.lostAct ?? ((x: MailSummary) => this.tell(x)))(m);
+    return again ? turn : after('This might be it.', turn);
   }
 
   // Up to three different people with email waiting.
@@ -3315,12 +3326,12 @@ export class Assistant {
     if (led) said = `${led}, ${said}`;
     const body = (to && said ? said : [this.heldBody, said].filter(Boolean).join('. ')) || undefined;
     this.heldBody = '';
-    const start = async (m: MailSummary) => {
+    const start = async (m: MailSummary, spoken = to) => {
       const message = await this.fetch(m);
       if (this.open?.id !== message.id) this.enter(message, this.list.findIndex((r) => r.id === message.id));
       this.replyingTo = message;
       this.toldDraftKept = false;
-      return this.composer.start({ replyTo: message, message: body, spoken: to });
+      return this.composer.start({ replyTo: message, message: body, spoken });
     };
     if (to && THE_OTHER.test(normalize(to))) {
       const before = this.open?.id;
@@ -3337,7 +3348,7 @@ export class Assistant {
       // "Reply to Shan", with Siân's email just read out. Said to be a guess,
       // and the name is read out before anything can be sent.
       const like = nobody ? this.known().filter((m) => soundsLikeSender(m, plainName(to))) : [];
-      if (like.length && like.every((m) => !differentSenders(m, like[0], ''))) return after(`I couldn't find ${capital(plainName(to))}, so this is to ${spokenName(like[0].from)}.`, await start(like[0]));
+      if (like.length && like.every((m) => !differentSenders(m, like[0], ''))) return after(`I couldn't find ${capital(plainName(to))}, so this is to ${spokenName(like[0].from)}.`, await start(like[0], '')); // "Hi Shan" is no way to greet Siân
       if (!BY_DESCRIPTION.test(normalize(to)) || !nobody) return this.composer.start({ to, message: body, about: this.open });
       // "The professor": nobody is called that, and nobody can spell it.
       this.leave();

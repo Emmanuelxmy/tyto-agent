@@ -524,6 +524,18 @@ export class Composer {
     return this.parked.length ? this.parked[this.parked.length - 1].draft.toName || 'someone' : null;
   }
 
+  // "Make sure that goes to Sarah" can come back as a request to write the same
+  // thing to Sarah. One email, not two: the copy set aside goes.
+  dropTwin(): boolean {
+    const last = this.parked[this.parked.length - 1];
+    if (!this.step || !last || last.duplicateRisk) return false;
+    const same = normalize(last.draft.body) === normalize(this.draft.body) && last.draft.to.toLowerCase() === this.draft.to.toLowerCase()
+      && (last.draft.reply?.threadId ?? '') === (this.draft.reply?.threadId ?? '');
+    if (!same || !this.draft.body) return false;
+    this.parked.pop();
+    return true;
+  }
+
   park(): void {
     if (!this.step) return;
     this.questionHeard = false;

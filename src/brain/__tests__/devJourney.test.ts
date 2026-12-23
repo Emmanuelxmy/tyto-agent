@@ -37,6 +37,8 @@ const mail = (id: string, from: string, subject: string, body: string, minutesAg
 const RICE = mail('w1', 'Wholesale Desk <orders@saffronwholesale.example.com>', 'Basmati delay', 'Dear Prakash, the 20 kg basmati is delayed to Thursday. You can wait, or take the 10 kg bags today at the same price per kilo. Which do you prefer?', 120);
 const CARD = mail('w2', 'Card Machine <support@paypoint.example.com>', 'Terminal update', 'Your terminal will update overnight.', 300);
 
+const GARY = mail('g1', 'Gary Platt <gary.platt@example.com>', 'five a side', 'We are one short Wednesday 8pm at the Dome. Who can play?', 60);
+const PHONE = mail('g2', 'Phone Company <bills@mobileco.example.com>', 'Bill ready', 'Your bill is 23 pounds.', 300);
 describe('a question about the open email keeps it open', () => {
   it('094: a topic nobody is called never swaps in another email', async () => {
     const t = setup([RICE, CARD], {
@@ -113,8 +115,6 @@ describe('after a send Gmail did not confirm', () => {
 });
 
 describe('choosing between emails', () => {
-  const GARY = mail('g1', 'Gary Platt <gary.platt@example.com>', 'five a side', 'We are one short Wednesday 8pm at the Dome. Who can play?', 60);
-  const PHONE = mail('g2', 'Phone Company <bills@mobileco.example.com>', 'Bill ready', 'Your bill is 23 pounds.', 300);
   it.each(['read it back to me', 'and take the bib bit out'])('005, 064, 098: "%s" while Tyto still asks who keeps what they dictated', async (words) => {
     const t = setup([GARY, PHONE], { 'read brian': { command: { kind: 'find', sender: 'Brian' } }, [words]: { command: { kind: 'resume_draft' } } });
     await t.say('read brian');
@@ -329,4 +329,38 @@ describe('words', () => {
     expect(isExplicitSend(said) || isLooseSend(said)).toBe(false);
   });
   it('and none of the new words send on their own', () => expect(isApproval('deadly') && isExplicitSend('deadly')).toBe(false));
+});
+
+describe('found on reading the core journeys again', () => {
+  const words = "tell him i'm in";
+  it('a question while Tyto asks who keeps what they dictated', async () => {
+    const t = setup([GARY, PHONE], { 'read brian': { command: { kind: 'find', sender: 'Brian' } }, 'who is this going to': { command: { kind: 'ask', aspect: 'who' } } });
+    await t.say('read brian');
+    await t.say("reply i'm in");
+    expect(await t.say('who is this going to')).toContain("So far you've said");
+    expect(await t.say('what does he need')).toContain("So far you've said");
+    expect(await t.say("that's right send it")).toMatch(/^Not yet/);
+    expect(await t.say('gary')).toMatch(/Your reply to Gary Platt.*I'm in/);
+  });
+
+  it('"make sure that goes to Gary" leaves one draft, not two', async () => {
+    const t = setup([GARY]);
+    await t.say('read gary platt');
+    await t.say(words);
+    t.deps.ai.reviewDraft = async () => ({ kind: 'elsewhere', wants: { command: { kind: 'reply', to: 'gary platt', body: "i'm in" } } }) as any;
+    const said = await t.say('make sure that goes to gary platt not the other one');
+    expect(said).toContain("That's who it's going to.");
+    expect(said).not.toContain('keep your draft');
+    expect(await t.say('send it')).not.toContain('still have a draft');
+    expect(t.mail.sent).toHaveLength(1);
+  });
+
+  it('"hmm" does not cost them another reading', async () => {
+    const t = setup([GARY]);
+    await t.say('read gary platt');
+    await t.say(words);
+    expect(await t.say('hmm')).toBe('');
+    await t.say('send it');
+    expect(t.mail.sent).toHaveLength(1);
+  });
 });
