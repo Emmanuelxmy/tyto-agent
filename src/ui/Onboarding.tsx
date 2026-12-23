@@ -23,6 +23,7 @@ type Step =
   | 'google'
   | 'signing_in'
   | 'google_retry'
+  | 'google_closed'
   | 'google_permission'
   | 'done';
 
@@ -85,6 +86,15 @@ const SCRIPT: Record<Step, StepCopy> = {
     title: 'Sign-in didn’t finish.',
     subtitle: 'Nothing was connected. Check your internet connection.',
     say: (g) => `Sign-in didn't finish, so nothing was connected. Check that you're online. ${g} to try again.`,
+    action: 'Try again',
+    hintAction: 'to try again',
+  },
+  // Google's page was closed or turned them away, which is not their
+  // connection: most often it is the unverified warning, or a blocked account.
+  google_closed: {
+    title: 'Sign-in didn’t finish.',
+    subtitle: 'Nothing was connected.',
+    say: (g) => `Google's page closed before sign-in finished, so nothing was connected. If Google warned that it hasn't verified Tyto, you can decide whether to go on: the way past is under Advanced. If Google said access is blocked, try a different account. ${g} to try again.`,
     action: 'Try again',
     hintAction: 'to try again',
   },
@@ -277,7 +287,8 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
           break;
         case 'google':
         case 'google_permission':
-        case 'google_retry': {
+        case 'google_retry':
+        case 'google_closed': {
           setStep('signing_in');
           const result = await signIn();
           if (result === 'ok') {
@@ -285,7 +296,7 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
             cues.success();
             setStep('done');
           } else {
-            setStep(result === 'no_permission' ? 'google_permission' : 'google_retry');
+            setStep(result === 'no_permission' ? 'google_permission' : result === 'cancelled' ? 'google_closed' : 'google_retry');
           }
           break;
         }
