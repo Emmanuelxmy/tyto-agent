@@ -56,6 +56,8 @@ export function reported(quote: string, name: string, when = ''): string | null 
 
 function retell(quote: string, name: string, sentToday: boolean): string | null {
   const s = quote.replace(/[‘’]/g, "'").replace(LEAD_IN, '').trim();
+  // Two questions run together don't turn round as one.
+  if (/, (?:and|or) (?:do|does|did|is|are|can|could|will|would|have|has)\b/i.test(s) && s.endsWith('?')) return null;
   if (!s || s.length > 170 || /["“”():;]|https?:|@|\bI mean\b/.test(s)) return null;
   // More than one sentence, or a first-person one that already has a "they".
   if (/[.!?]\s+\S/.test(s.replace(/\b(?:Mr|Mrs|Ms|Dr|St)\. /g, ''))) return null;

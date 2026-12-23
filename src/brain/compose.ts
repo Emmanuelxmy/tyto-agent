@@ -311,6 +311,9 @@ function looksTruncated(source: string, result: string, instruction = ''): boole
   return resLen < srcLen * 0.35;
 }
 
+// A reading of the draft that lets the next "send" count.
+interface Review { token: number; draftVersion: number; snapshot: string; validTurnSeq: number; completedAt: number; whole: boolean }
+
 export class Composer {
   private step: Step | null = null;
   private draft: ReadyDraft = { to: '', toName: '', subject: '', body: '', reply: null };
@@ -349,7 +352,7 @@ export class Composer {
   private readbackTokenSeq = 0;
   private pendingReadback: { token: number; draftVersion: number; snapshot: string } | null = null;
   // `whole`: played to the end, with nothing said or asked since.
-  private completedReadback: { token: number; draftVersion: number; snapshot: string; validTurnSeq: number; completedAt: number; whole: boolean } | null = null;
+  private completedReadback: Review | null = null;
   private lastReadbackOutcome: SpeakOutcome | 'pending' | null = null;
   private lastListenId: number | null = null;
   private affirmed = false;
@@ -857,6 +860,8 @@ export class Composer {
     this.cancel();
     this.thrown = null;
     this.signal = undefined;
+    // "I want to write to Peter", then a reply to him: nothing was written there.
+    this.parked = this.parked.filter((w) => w.draft.to || w.draft.body || w.held || w.pendingMessage);
     this.greetAs = firstWord(opts.spoken ?? opts.to ?? '');
     const message = opts.message?.trim() ?? '';
     this.source = opts.replyTo ?? opts.about ?? null;
@@ -1583,7 +1588,7 @@ export class Composer {
   }
 
   private canSendCurrentDraft(
-    review: { token: number; draftVersion: number; snapshot: string; validTurnSeq: number; completedAt: number } | null,
+    review: Review | null,
     priorTurnSeq: number,
   ): boolean {
     if (!review) return false;
@@ -1947,9 +1952,6 @@ export class Composer {
     return `${name || fullSpokenAddress(this.draft.to)}${copied(this.draft, true)}`;
   }
 
-  // They agree with it but haven't said "send", which uses up that hearing of
-  // the draft. So it is read again now: "yes", "just say send", "send" and only
-  // then the whole email again is how people give up.
   // "No, don't reply yet": with nothing written it's dropped, else it's kept.
   callOff(): Turn {
     this.takeUpLast();
@@ -1964,6 +1966,9 @@ export class Composer {
     return { say: `Okay${unsent}. I've kept it.` };
   }
 
+  // They agree with it but haven't said "send", which uses up that hearing of
+  // the draft. So it is read again now: "yes", "just say send", "send" and only
+  // then the whole email again is how people give up.
   private sayTheWord(): Turn {
     if (this.duplicateRisk) return { say: 'It may already have gone, so I\'m holding it. Say "check sent" and I\'ll look.' };
     // A second "yes" gets other words, not the same ones again.
@@ -1974,7 +1979,7 @@ export class Composer {
   // A question that leaves the draft exactly as heard doesn't make them hear
   // it all again before "send" counts. Any change to the draft still does.
   private keepReview(
-    review: { token: number; draftVersion: number; snapshot: string; validTurnSeq: number; completedAt: number } | null,
+    review: Review | null,
     currentTurnSeq: number,
     turn: Turn,
   ): Turn {

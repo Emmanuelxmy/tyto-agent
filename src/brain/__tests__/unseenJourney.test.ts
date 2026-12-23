@@ -21,7 +21,7 @@ function world(emails: FakeEmail[], ai: object = {}, people: object = {}) {
     }
     return last;
   };
-  return { ...w, say };
+  return { ...w, say, assistant: a };
 }
 const reads = (by: Record<string, Interpreted>) => ({ interpret: async (t: string) => by[t] ?? null });
 
@@ -37,7 +37,12 @@ describe('sending, in their own way', () => {
   it.each(['send it tomorrow', 'send it but', 'send it instead', 'send it monday', 'send it to alex', 'send it at nine', 'send it not', 'send it again', 'send it on friday', 'send it when ready'])(
     '"%s" is still taken as a condition', (s) => expect(almostSend(s)).toBe(false));
 
-  it('an unknown word costs one more "send", with the draft read again', async () => {
+  it.each(['yalla send it', 'canny now send it', 'now you can send it', 'perfect you send it', 'send lah', 'yes po please send it now', 'try again please send it'])(
+    '"%s" sends', (s) => expect(isExplicitSend(s)).toBe(true));
+  it.each(['did you send it', "you can't send it", "you don't send it", 'can you send it tomorrow', 'try again', 'you'])(
+    '"%s" does not send', (s) => expect(isExplicitSend(s)).toBe(false));
+
+  it('an unknown word costs one more "send", and only that', async () => {
     const w = world([{ id: 'a', from: 'Rhodri Vale <r@example.com>', subject: 'Match', minutesAgo: 9, body: 'Want a lift?' }]);
     await w.say('read the one from rhodri', 'reply saying yes please');
     expect(await w.say('send it sunshine')).toMatch(/^Not sent yet\. Just say send\. Your reply to Rhodri Vale/);
@@ -45,6 +50,32 @@ describe('sending, in their own way', () => {
     await w.say('send');
     expect(w.mail.sent).toHaveLength(1);
   });
+});
+
+it('a correction said while Tyto asks which email is not lost', async () => {
+  const asked: string[] = [];
+  const w = world([
+    { id: 'v', from: 'Harbourside Vets <desk@vets.example.com>', subject: 'Biscuit: dental and booster', minutesAgo: 60, body: 'Which day suits for the booster?' },
+    { id: 'g', from: 'Garden Centre <hi@garden.example.com>', subject: 'Members week', minutesAgo: 90, body: 'Ten percent off.' },
+  ], {
+    ...reads({
+      'read me the one from the bets': { command: { kind: 'find', sender: 'the bets' } },
+      'Reply and say yes to the rooster on Friday': { command: { kind: 'reply', body: 'yes to the rooster on Friday' } },
+      'Not rooster. Booster. B for Bravo. Booster.': { command: { kind: 'find', about: 'booster' } },
+    }),
+    reviewDraft: async (t: string) => { asked.push(t); return null; },
+    decideOnDraft: async (t: string) => { asked.push(t); return { kind: 'revise', instruction: t }; },
+  });
+  await w.say('read me the one from the bets', 'Reply and say yes to the rooster on Friday', 'Not rooster. Booster. B for Bravo. Booster.');
+  expect(asked.join()).toMatch(/not rooster/i);
+});
+
+it('starting to write to somebody and then replying leaves no empty draft behind', async () => {
+  const w = world([{ id: 'n', from: 'Peter Novak <pn@example.com>', subject: 'Key', minutesAgo: 60, body: 'I found the key.' }], {}, {
+    peter: [{ name: 'Peter Lang', email: 'pl@example.com', score: 5 }, { name: 'Peter Novak', email: 'pn@example.com', score: 5 }],
+  });
+  await w.say('I want to write to Peter', 'read the one from novak', 'reply saying thank you');
+  expect(await w.say('send')).toBe('Sent to Peter Novak.');
 });
 
 const MEETING: FakeEmail[] = [

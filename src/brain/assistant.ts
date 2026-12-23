@@ -1369,7 +1369,12 @@ export class Assistant {
       this.choice = null;
       this.wanted = null;
       this.heldBody = '';
-      return this.describedLoosely ? after('This might be it.', await act(described)) : act(described);
+      const turn = this.describedLoosely ? after('This might be it.', await act(described)) : await act(described);
+      // "Not rooster. Booster." chose the vet's, and also puts their words right.
+      const not = said.match(/^(?:no )?not (?:the )?(\w{3,}) \w/)?.[1];
+      if (!not || !this.composer.active || !normalize(heldBody).split(' ').includes(not)) return turn;
+      const fixed = await this.composer.handle(said);
+      return 'turn' in fixed ? fixed.turn : turn;
     }
     if (heldBody && !this.choice && ai.command.kind === 'resume_draft' && !this.composer.parkedName) return (this.expect = 'whose', { say: `So far you've said: ${heldBody.replace(/[.?!]+$/, '')}. Who is it for?` });
     if (!SIDE_QUESTIONS.has(ai.command.kind)) {

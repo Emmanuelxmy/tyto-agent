@@ -25,9 +25,9 @@ const LEADS = [
   `(?:that|it)(?:'?s| is) (?:all |just |very |really )?${GOOD}(?: now)?`, `(?:that |it |this )?(?:looks|sounds|reads) (?:all |very |really )?(?:good|great|fine|perfect|lovely|right|okay|ok|grand)`,
   "that'?ll do", "that'?s (?:(?:her|him|them|it|me|us|everything|all) done|everything|all|done|us|me)", "i(?:'?m| am) (?:happy|good|done)(?: with (?:it|that|this))?", 'i like (?:it|that)',
   'just', 'please do', 'please', 'do', 'finally', 'obviously', 'then', 'go ahead and', 'go ahead', 'go head and', 'go head', 'deadly', 'sound', 'go on and', 'go on', 'on ye go', 'on you go', 'you can go ahead and', 'you can', 'you may', 'so', 'thanks', 'thank you',
-  'off it goes', 'off you go', 'this one', 'that one', 'now you', ...FRIENDLY,
+  'off it goes', 'off you go', 'this one', 'that one', 'you', 'you go on and', 'you go ahead and', 'now you can', 'try again', 'yalla', 'canny', 'po', 'ya', ...FRIENDLY,
 ];
-const TAILS = ['please', 'now', 'then', 'already', 'thanks', 'thank you', 'cheers', 'for me', 'off', 'right now', 'right away', 'straight away', 'when you(?:\'re| are) ready', 'go on', 'yes', 'yeah', 'once more', 'innit', 'awa', ...FRIENDLY];
+const TAILS = ['please', 'now', 'then', 'already', 'thanks', 'thank you', 'cheers', 'for me', 'off', 'right now', 'right away', 'straight away', 'when you(?:\'re| are) ready', 'go on', 'yes', 'yeah', 'once more', 'innit', 'awa', 'lah', 'po', 'gwaan', ...FRIENDLY];
 const anyOf = (words: string[]) => [...words].sort((a, b) => b.length - a.length).join('|');
 const LEAD = new RegExp(`^(?:(?:${anyOf(LEADS)}) )+`);
 const TAIL = new RegExp(`(?: (?:${anyOf(TAILS)}))+$`);
@@ -64,7 +64,7 @@ export function sendsTo(said: string, toName: string): boolean {
 // how open. The owner's decision (December 2026): these count, only straight
 // after this exact draft was read out to the end, which names who it's to.
 const THING = "(?:it|that|this|(?:the|that|this|my) (?:one|email|reply|message|thing))";
-const LOOSE_SEND = new RegExp(`^(?:send ${THING} (?:on|off|over|out)|send (?:${THING} )?(?:(?:on|off|over|out) )?to (?:him|her|them)|send (?:him|her|them) ${THING}|send '?er|get ${THING} sent(?: (?:on|off|over|out))?(?: to (?:him|her|them))?)$`);
+const LOOSE_SEND = new RegExp(`^(?:send ${THING} (?:on|off|over|out)|send (?:${THING} )?(?:(?:on|off|over|out) )?to (?:him|her|them)|send (?:him|her|them) ${THING}|send ${THING} (?:him|her|them)|send '?er|get ${THING} sent(?: (?:on|off|over|out))?(?: to (?:him|her|them))?)$`);
 // "Send it, or change it?" "No, that's fine, send it." The "no" is to the
 // change. Said with nothing after it but approval and a whole send, and held to
 // the same rule as the looser sends.
