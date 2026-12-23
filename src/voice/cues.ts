@@ -41,23 +41,6 @@ function player(name: keyof typeof SOURCES): AudioPlayer | null {
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Active timers for the rising tactile send buildup, cleared the instant Gmail
-// responds, the send is cancelled, or the app is backgrounded.
-const sendTimers = new Set<ReturnType<typeof setTimeout>>();
-
-function clearSendBuildup(): void {
-  for (const timer of sendTimers) clearTimeout(timer);
-  sendTimers.clear();
-}
-
-function scheduleBuildup(fn: () => void, ms: number): void {
-  const timer = setTimeout(() => {
-    sendTimers.delete(timer);
-    fn();
-  }, ms);
-  sendTimers.add(timer);
-}
-
 // listen.wav is 180ms; end.wav is 200ms. Waiting 240ms ensures the chime
 // finishes cleanly before AVAudioEngine starts recording (no chime feedback).
 const CHIME_SETTLE_MS = 240;
@@ -133,51 +116,30 @@ export const cues = {
     if (!cueSettingsStore.get().haptics) return;
     Haptics.selectionAsync().catch(() => {});
   },
-  // Distinct, subtle tactile anchor when returning Home.
+  // One crisp knock: Home. Tyto says the rest.
   home(): void {
-    hapticImpact(Haptics.ImpactFeedbackStyle.Medium);
-    setTimeout(() => {
-      hapticImpact(Haptics.ImpactFeedbackStyle.Soft);
-    }, 65);
+    hapticImpact(Haptics.ImpactFeedbackStyle.Rigid);
   },
-  // Stop any queued buildup beats (fast acceptance, failure, backgrounding).
-  sendCancel(): void {
-    clearSendBuildup();
-  },
+  // Nothing is queued any more: every send signal is a single call, so there
+  // is nothing to stop. Kept for the send signal's cancel.
+  sendCancel(): void {},
+  // The three ways a send ends are the three iOS notification patterns, on
+  // their own, so nothing blurs one into another.
   // Gmail accepted a send. Called only by sendSignal, once per attempt.
-  // A crisp Heavy release followed by iOS's unmistakable Success notification.
   success(): void {
-    clearSendBuildup();
-    hapticImpact(Haptics.ImpactFeedbackStyle.Heavy);
-    setTimeout(() => {
-      hapticNotification(Haptics.NotificationFeedbackType.Success);
-    }, 95);
+    hapticNotification(Haptics.NotificationFeedbackType.Success);
   },
-  // A send was handed to Gmail: a rising 4-step tactile crescendo
-  // (Soft -> Light -> Medium -> Rigid) that builds tension until Gmail answers.
+  // A send was handed to Gmail.
   sendBegin(): void {
-    clearSendBuildup();
-    hapticImpact(Haptics.ImpactFeedbackStyle.Soft);
-    scheduleBuildup(() => {
-      hapticImpact(Haptics.ImpactFeedbackStyle.Light);
-    }, 105);
-    scheduleBuildup(() => {
-      hapticImpact(Haptics.ImpactFeedbackStyle.Medium);
-    }, 210);
-    scheduleBuildup(() => {
-      hapticImpact(Haptics.ImpactFeedbackStyle.Rigid);
-    }, 315);
+    hapticImpact(Haptics.ImpactFeedbackStyle.Medium);
   },
-  // Still waiting on Gmail after the buildup reaches its peak. Never repeated.
+  // Still waiting on Gmail. Never repeated.
   sendPulse(): void {
-    hapticImpact(Haptics.ImpactFeedbackStyle.Heavy);
+    hapticImpact(Haptics.ImpactFeedbackStyle.Soft);
   },
-  // Not sent, or can't tell. Distinct halt signature; the words say which.
-  attention(): void {
-    clearSendBuildup();
-    hapticNotification(Haptics.NotificationFeedbackType.Warning);
-    setTimeout(() => {
-      hapticImpact(Haptics.ImpactFeedbackStyle.Medium);
-    }, 150);
+  // 'rejected' is Error: it did not go. Otherwise Warning: can't tell whether
+  // it went. The words say the same.
+  attention(status?: 'rejected' | 'unknown'): void {
+    hapticNotification(status === 'rejected' ? Haptics.NotificationFeedbackType.Error : Haptics.NotificationFeedbackType.Warning);
   },
 };

@@ -36,8 +36,8 @@ describe('screen model: the sample journey', () => {
   });
 
   it('shows how to pause while Tyto is speaking', () => {
-    expect(at({ phase: 'speaking', line: 'Hi.' }).state).toBe('Hold to pause');
-    expect(at({ phase: 'speaking', line: 'Hi.', voiceOver: true }).state).toBe('Two-finger double-tap to pause');
+    expect(at({ phase: 'speaking', line: 'Hi.' })).toMatchObject({ state: 'Speaking', hint: 'Hold to pause' });
+    expect(at({ phase: 'speaking', line: 'Hi.', voiceOver: true })).toMatchObject({ state: 'Speaking', hint: 'Two-finger double-tap to pause' });
   });
 
   it('Listening only once recognition is ready', () => {
@@ -126,6 +126,63 @@ describe('screen model: the sample journey', () => {
   it('never claims more than Gmail acceptance', () => {
     const words = JSON.stringify(at({ send: entry('accepted') }));
     expect(words).not.toMatch(/deliver|received|arrived/i);
+  });
+});
+
+describe('every state can be told from the words alone', () => {
+  const seen = (patch: Partial<ScreenInput>) => {
+    const m = at(patch);
+    return [m.tone, m.heading, m.detail, m.caption, m.state, m.action].join('|');
+  };
+  const states: Record<string, Partial<ScreenInput>> = {
+    ready: {},
+    paused: { paused: true },
+    opening: { phase: 'listening' },
+    listening: { phase: 'listening', micReady: true },
+    processing: { phase: 'thinking' },
+    speaking: { phase: 'speaking', line: 'Hi.' },
+    drafting: { phase: 'listening', micReady: true, task: draft('dictating') },
+    pausedDraft: { paused: true, task: draft('review') },
+    deciding: { phase: 'listening', micReady: true, task: draft('ready') },
+    sending: { phase: 'thinking', task: draft('sending'), send: entry('pending') },
+    sent: { send: entry('accepted') },
+    failed: { task: draft('review'), send: entry('rejected') },
+    unsure: { task: { ...draft('review', { duplicateRisk: true }), unresolvedSend: true }, send: entry('unknown') },
+  };
+
+  it('no two states look the same', () => {
+    const all = Object.values(states).map(seen);
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it('names the live state in plain words', () => {
+    expect(at(states.processing)).toMatchObject({ heading: 'Working on it', state: 'Working' });
+    expect(at(states.opening).heading).toBe('Not listening yet');
+    expect(at(states.speaking).state).toBe('Speaking');
+  });
+
+  it('a draft says it has not been sent; an unsure send says it may have been', () => {
+    for (const s of [states.drafting, states.pausedDraft, states.deciding]) expect(at(s).caption).toBe('Not sent yet');
+    expect(at(states.unsure).caption).toBe('It may or may not have sent');
+    expect(at(states.sending).caption).toBeUndefined();
+    expect(at({ task: draft('review', { duplicateRisk: true }) }).caption).toBeUndefined();
+  });
+});
+
+describe('what VoiceOver finds on the main control', () => {
+  it('says where things stand while Tyto is silent', () => {
+    expect(at({}).summary).toBeUndefined();
+    expect(at({ paused: true }).summary).toBe('Paused');
+    expect(at({ paused: true, task: draft('review') }).summary).toBe('Paused. Draft not sent');
+    expect(at({ send: entry('accepted') }).summary).toBe('Sent');
+    expect(at({ send: entry('rejected') }).summary).toBe('Not sent');
+    expect(at({ task: { ...NO_TASK, unresolvedSend: true } }).summary).toBe('Not sure it sent');
+  });
+
+  it('never changes while Tyto is talking, listening or working', () => {
+    for (const phase of ['listening', 'speaking', 'thinking'] as const) {
+      expect(at({ phase, paused: false, task: draft('review'), send: entry('accepted'), line: 'x' }).summary).toBeUndefined();
+    }
   });
 });
 
