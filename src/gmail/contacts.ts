@@ -250,6 +250,17 @@ export async function findContacts(gmail: Gmail, rawName: string, hint = ''): Pr
     await tallyMessages(broadSent, broadReceived);
   }
 
+  // Gmail matches whole words, so "Sara" never finds Sarah. Look through recent
+  // mail for a name like it. Whoever that turns up is only a guess.
+  if (!buckets.size && !failure && !extra) {
+    const [recentSent, recentReceived] = await Promise.all([
+      gmail.search('in:sent', 15).catch(orNone),
+      gmail.search('-in:sent', 15).catch(orNone),
+    ]);
+    await tallyMessages(recentSent, recentReceived);
+    for (const c of Array.from(buckets.values())) c.guess = true;
+  }
+
   // Someone actually called that beats everyone who only sounds like it: asking
   // for "Dana" shouldn't bring up the Dan who was on the same email.
   const literal = Array.from(buckets.values()).some((c) => !c.guess);
