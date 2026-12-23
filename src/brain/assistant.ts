@@ -1047,16 +1047,18 @@ export class Assistant {
     let dropped = false;
     const turn = await this.current(() => this.guard(async () => {
       if (this.open && this.partIndex < this.parts.length - 1) return this.readOpen(this.partIndex + 1);
+      const gone = await this.skipGone(this.openIndex + 1);
+      const told = (t: Turn) => (gone ? after(gone, t) : t);
       const ref = this.list[this.openIndex + 1];
       if (ref) {
         await this.fetch(ref);
-        if (wanted()) return this.openAt(this.openIndex + 1);
+        if (wanted()) return told(await this.openAt(this.openIndex + 1));
       } else {
         const expected = this.expect;
         const done = this.listKind === 'unread' ? await this.endOfList() : { say: 'That was the last one I found.' };
         if (wanted()) {
           this.nonStop = false;
-          return done;
+          return told(done);
         }
         this.expect = expected;
       }
@@ -3611,7 +3613,27 @@ export class Assistant {
       if (this.listKind === 'search') return { say: "That was the last one I found." };
       return this.endOfList();
     }
+    const gone = await this.skipGone(this.openIndex + 1);
+    if (gone) return after(gone, await this.next());
     return this.openAt(this.openIndex + 1);
+  }
+
+  // Deleted elsewhere since it was listed: step over it, or "next" stops at it
+  // for good. Returns what to tell them, if anything was skipped.
+  private async skipGone(index: number): Promise<string> {
+    let said = '';
+    while (this.list[index]) {
+      try {
+        await this.fetch(this.list[index]);
+        break;
+      } catch (e) {
+        if (!(e instanceof GmailError && e.code === 'not_found')) throw e;
+        this.list.splice(index, 1);
+        if (this.listedUpTo > index) this.listedUpTo -= 1;
+        said = 'One email has been deleted or moved.';
+      }
+    }
+    return said;
   }
 
   private async previous(): Promise<Turn> {
