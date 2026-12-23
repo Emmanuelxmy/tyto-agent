@@ -52,6 +52,10 @@ const FINISHED = new RegExp([
   /\S \S.*(?<!\b(?:and|but|or|so|if|when|until|by|since)) then$/,
 ].map((r) => r.source).join('|'), 'i');
 
+// Closed questions and changes that FINISHED or DICTATION_STARTER would hold.
+const WHO_TO = /^who(?:'s| is) (?:it|this|that) (?:going )?(?:to|for|from)$/i;
+const NEW_DAY = /^(?:(?:ok|okay|yes|yeah|no|actually) )?(?:make|change) it (?:to )?(?:(?:next|this) )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tonight|tomorrow)$/i;
+
 function cleanForEndpoint(text: string): string {
   return text
     .trim()
@@ -86,6 +90,12 @@ export function adaptivePauseThreshold(mode: ListenMode, rawText: string): Adapt
   }
 
   // Command / decision mode:
+  // Sends are not hurried here: "yes send it ... tomorrow" must not send.
+  if (!hasTrailingPunctuation) {
+    if (WHO_TO.test(normalized)) return { pauseMs: STANDARD_COMMAND_PAUSE_MS, profile: 'standard_command' };
+    if (NEW_DAY.test(normalized)) return { pauseMs: LIKELY_FINISHED_PAUSE_MS, profile: 'likely_finished' };
+  }
+
   // 1. Unfinished sentences, fillers, or hesitation words get >= 5.2s so
   //    4-5 second thinking pauses never cut the user off.
   if (hasHesitation && !COMPLETE_SHORT_COMMAND.test(normalized)) {
