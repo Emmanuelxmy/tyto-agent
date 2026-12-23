@@ -128,6 +128,9 @@ function state(m: Moment): string {
   }
 }
 
+// Asked only where they are: one way on at most, never a list of choices.
+const nudge = (m: Moment) => (m.doing === 'message' && !m.message?.moreToHear ? 'Say "reply" to answer it.' : step(m));
+
 // The one thing that moves them on.
 function step(m: Moment): string {
   switch (m.doing) {
@@ -241,7 +244,7 @@ export function orient(kind: OrientKind, m: Moment): string {
       const parked = m.parked && !drafting(m) ? ` Your draft to ${m.parked} is set aside.` : '';
       const help = m.doing === 'nothing' || m.doing === 'choosing' || m.doing === 'dictating' || m.doing === 'ready' || m.isNew || m.misses > 0;
       if (m.doing === 'choosing') return `${state(m)} Which one?`;
-      return `${state(m)}${parked}${m.doing === 'confirming' || !help ? '' : ` ${step(m)}`}`;
+      return `${state(m)}${parked}${m.doing === 'confirming' || !help ? '' : ` ${nudge(m)}`}`;
     }
     case 'worked': return worked(m);
     case 'listening': return listening(m);

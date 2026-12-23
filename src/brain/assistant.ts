@@ -1602,6 +1602,7 @@ export class Assistant {
   private orientation(ask: OrientAsk, m: Moment): Turn | null {
     const say = orient(ask.kind, m);
     if (!say) return null;
+    this.composer.questionAnswered();
     // A question that would do something lasting has to be the last thing heard.
     const vital = m.doing === 'confirming' && this.vital.say && !say.includes(this.vital.say) ? ` ${this.vital.say}` : '';
     return { say: `${say}${vital}`, ...(m.doing === 'dictating' ? { listen: 'dictation' as const } : m.doing === 'nothing' ? {} : { listen: 'decision' as const }) };
@@ -1634,12 +1635,13 @@ export class Assistant {
       case 'not_for_you':
       case 'for_you': {
         const forTyto = asked.kind === 'for_you';
-        if (!drafting) return { say: '' };
+        // "Yes", said to somebody else, must not answer this.
+        if (!drafting) return { say: m.doing === 'confirming' ? this.vital.say || m.question : '' };
         if (this.composer.stage === 'recipient') return { say: forTyto ? 'Okay. Who should it go to?' : '' };
         if (justChanged) return undone();
         const out = this.composer.takeBack(before, forTyto);
         if (out) return out;
-        return forTyto ? this.composer.askWhichBit('Okay. Which words should come out?') : { say: '' };
+        return forTyto ? this.composer.askWhichBit('Okay. Which words should come out?') : this.composer.interrupted();
       }
       case 'heard_wrong': {
         // A question is waiting: that is what to go back to.

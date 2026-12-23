@@ -89,6 +89,22 @@ describe('with a draft read back', () => {
     }
   });
 
+  it('after a question, only a plain "send" counts', async () => {
+    const { say, mail } = await ready();
+    await say('where am i');
+    await say('yep send her');
+    expect(mail.sent).toHaveLength(0);
+  });
+
+  it('after talking to somebody else, the draft is read out again before it can go', async () => {
+    const { say, mail } = await ready();
+    expect(await say('sorry i was talking to my daughter')).toBe('');
+    expect(await say('send')).toMatch(/the cake is ready/i);
+    expect(mail.sent).toHaveLength(0);
+    await say('send');
+    expect(mail.sent).toHaveLength(1);
+  });
+
   it('after an edit, says what changed', async () => {
     const { say } = await ready();
     await say('change ready to finished');

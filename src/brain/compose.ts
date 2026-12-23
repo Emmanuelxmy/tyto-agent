@@ -2249,6 +2249,19 @@ export class Composer {
     return this.makeReadbackTurn("Okay, I've taken that out. ");
   }
 
+  // They asked where things stand. What they heard read out is still what would
+  // go, but from here only a plain "send" says so.
+  questionAnswered(): void {
+    if (this.completedReadback) this.completedReadback = { ...this.completedReadback, whole: false };
+  }
+
+  // Somebody else was being spoken to. The draft stays, and has to be heard
+  // again before anything said in the room can send it.
+  interrupted(): Turn {
+    this.invalidateReview();
+    return { say: '' };
+  }
+
   // "Which bit is wrong?" The draft stays, and their answer is a change to it.
   askWhichBit(say: string): Turn {
     this.invalidateReview();

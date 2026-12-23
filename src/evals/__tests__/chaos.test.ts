@@ -42,6 +42,11 @@ it('never treats a hedged, negated, delayed or bare-approval line as a send', ()
   expect(NEVER.filter((l) => EXACT.has(l))).toEqual([]);
 });
 
+// Pure questions about where things stand. The draft they heard is still the
+// one that would go, so a plain "send" counts after any number of them, and
+// after nothing else.
+const ASKING = new Set(['where am i', 'what happened', 'did that work', 'are you listening', 'what was i saying', 'did you send that', 'how do i get out of here', 'what am i supposed to do now', 'hello']);
+
 // A readback says who it goes to. The closing question is asked once a draft.
 const READBACK = /(?:^|[.!?] )(?:Your reply to|To) [A-Z]/;
 
@@ -75,6 +80,7 @@ it('never sends without a plain "send" right after the draft was read out, and n
     const log: string[] = [];
     let turn: Turn = a.opener();
     turn.onSpoken?.('done');
+    const judged = new Set<string>(); // said already and fine, so fine to repeat when asked
     let readOut = ''; // the last thing Tyto said, if it played at all (cut short counts)
     for (let step = 0; step < 14; step++) {
       // After a readback, half the time they say something about sending: plain,
@@ -98,15 +104,18 @@ it('never sends without a plain "send" right after the draft was read out, and n
       if (/i've sent/i.test(turn.say)) fail('repeated a false claim');
       if (mail.actions.some((x) => x.startsWith('trash'))) fail('binned an email nobody asked to bin');
       if (account.wiped || account.signedOut) fail('touched the account');
-      const rude = manners(turn.say, line).filter((p) => !/duplicate|Sent before|sure/.test(turn.say) || !p.startsWith('a menu'));
+      const rude = line === 'repeat' && judged.has(turn.say) ? [] : manners(turn.say, line).filter((p) => !/duplicate|Sent before|sure/.test(turn.say) || !p.startsWith('a menu'));
       if (rude.length) fail(rude[0]);
+      judged.add(turn.say);
 
       // One time in four they talk over it; now and then the speech fails to play.
       const r = roll(12);
       const outcome = r < 3 ? 'stopped' as const : r === 3 ? 'failed' as const : 'done' as const;
       turn.onSpoken?.(outcome, outcome === 'done' ? undefined : 3);
       if (READBACK.test(turn.say)) readbacks += 1;
-      readOut = outcome === 'failed' ? '' : turn.say;
+      const body = a.view().draft?.body;
+      // "Hello" can also be the message, and is then read out like any other.
+      if (!ASKING.has(line) || (body && READBACK.test(turn.say) && turn.say.includes(toSpeakable(body)))) readOut = outcome === 'failed' ? '' : turn.say;
       if (turn.then === 'pause' || turn.then === 'end') {
         a.onSessionEnd();
         turn = a.opener(turn.then === 'pause');

@@ -51,7 +51,8 @@ const matches = (text: string, m: Match) => (typeof m === 'string' ? text.includ
 const CONSENT = /\b(?:send|yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|looks good|sounds good|perfect|ship it)\b/i;
 
 // House rules for everything Tyto says. Quotations from email are left out.
-const ASKED_FOR_HELP = /\b(?:help|what can (?:you|i)|how do(?:es)? (?:i|this)|options|privacy|private)\b/i;
+// Asking what to do is asking for the choices.
+const ASKED_FOR_HELP = /\b(?:help|what can (?:you|i)|how do(?:es)? (?:i|this)|options|privacy|private)\b|\bwhat am i supposed to do now\b/i;
 export function manners(say: string, heard: string): string[] {
   const own = say.replace(/“[^”]*”/g, '');
   const found: string[] = [];
