@@ -75,6 +75,10 @@ export interface ConversationDeps {
     onPartial?(text: string): void;
     handle(text: string, meta?: InputMeta): Promise<Turn>;
     onSilence(count: number): Turn;
+    // How each line ended: spoken through, or cut off.
+    onSpoken?(outcome: SpeakOutcome): void;
+    // A line the loop said by itself, so "what did you say?" can repeat it.
+    onOwnLine?(say: string): void;
     hints(): string[];
     onSessionEnd?(): void;
     goHome?(partial?: string): Promise<HomeResult> | HomeResult;
@@ -99,6 +103,8 @@ export interface ConversationDeps {
 
 // Gmail or the AI can take several seconds; silence that long sounds broken.
 const STILL_WORKING_MS = 5000;
+// A send or a slow connection can take twenty. Said once more, then left alone.
+const STILL_WAITING_MS = 15000;
 // Two taps this close are one double tap. The first has already been acted on;
 // a second would undo it: cut off the greeting, pause before the tone, or throw
 // away the answer they just asked for.
@@ -117,18 +123,23 @@ const CHANGES_MAIL = /\b(?:send|archive|file|delete|trash|bin|chuck|discard|eras
 const REFUSES = /^(?:please )?(?:no|nope|don['’]?t|do not|never|cancel|stop|wait)\b/i;
 const couldDoHarm = (text: string) => CHANGES_MAIL.test(text) && !REFUSES.test(text);
 
-function errorTurn(reason: Extract<ListenResult, { kind: 'error' }>['reason']): Turn {
+// Under VoiceOver a single tap only reads the label.
+const gesture = (voiceOver: boolean) => (voiceOver ? 'Double-tap' : 'Tap');
+
+// 'pause' keeps the place, so trying again carries on where they were.
+function errorTurn(reason: Extract<ListenResult, { kind: 'error' }>['reason'], voiceOver: boolean): Turn {
+  const again = `${gesture(voiceOver)} to try again.`;
   switch (reason) {
     case 'permission':
       return { say: "I can't use the microphone. Open Settings, find Tyto, and turn on Microphone and Speech Recognition.", then: 'end' };
     case 'network':
-      return { say: "I couldn't hear you because the internet dropped. Tap to try again.", then: 'end' };
+      return { say: `I couldn't hear you because the internet dropped. ${again}`, then: 'pause' };
     case 'unavailable':
-      return { say: "Speech recognition isn't available right now. Check Siri and Dictation in Settings.", then: 'end' };
+      return { say: "Speech recognition isn't available right now. Check Siri and Dictation in Settings.", then: 'pause' };
     case 'audio_route':
-      return { say: 'Audio changed while I was listening. Tap to try again.', then: 'end' };
+      return { say: `The audio changed again. ${again}`, then: 'pause' };
     default:
-      return { say: 'Something went wrong with the microphone. Tap to try again.', then: 'end' };
+      return { say: `Something went wrong with the microphone. ${again}`, then: 'pause' };
   }
 }
 
@@ -164,6 +175,8 @@ export class Conversation {
   private activeTurnAbort: AbortController | null = null;
   private cancelThinking: (() => void) | null = null;
   private activeHome: Promise<HomeResult> | null = null;
+  // Turns the loop made up itself, which the brain has never seen.
+  private ownTurns = new WeakSet<Turn>();
 
   constructor(private deps: ConversationDeps) {
     this.state.set((s) => ({ ...s, task: this.readTask() }));
@@ -183,8 +196,12 @@ export class Conversation {
     this.lastTapAt = now;
     const { phase } = this.state.get();
     if (phase === 'thinking') {
-      // Never abort or disrupt an in-flight Gmail send RPC.
-      if (this.isSending()) return;
+      // Never abort or disrupt an in-flight Gmail send RPC. The tap is still
+      // felt, so it isn't taken for a dead screen.
+      if (this.isSending()) {
+        this.deps.cues.tap();
+        return;
+      }
       this.deps.cues.tap();
       this.interruptProcessing();
       return;
@@ -440,7 +457,14 @@ export class Conversation {
   private reportSpoken(outcome: SpeakOutcome): void {
     const turn = this.speakingTurn;
     this.speakingTurn = null;
-    turn?.onSpoken?.(outcome, this.deps.speaker.wordsSpoken?.());
+    if (!turn) return;
+    turn.onSpoken?.(outcome, this.deps.speaker.wordsSpoken?.());
+    this.deps.brain.onSpoken?.(outcome);
+  }
+
+  private own(turn: Turn): Turn {
+    this.ownTurns.add(turn);
+    return turn;
   }
 
   // Whatever goes wrong inside the brain, the person hears about it.
@@ -449,7 +473,7 @@ export class Conversation {
       return await this.deps.brain.handle(text, meta);
     } catch (e) {
       console.warn('[conversation] brain', e);
-      return { say: 'Sorry, something went wrong on my end. Tap to try again.', then: 'end' };
+      return this.own({ say: `Sorry, something went wrong on my end. ${gesture(!!meta.voiceOverRunning)} to try again.`, then: 'pause' });
     }
   }
 
@@ -457,12 +481,22 @@ export class Conversation {
   // interruption when not sending.
   private async think<T>(work: Promise<T>, epoch: number): Promise<{ cancelled: true } | { cancelled: false; value: T }> {
     let spoke = false;
-    const timer = setTimeout(() => {
-      if (!this.alive(epoch)) return;
+    let done = false;
+    const say = (line: string) => {
       spoke = true;
-      const sending = this.isSending();
-      this.deps.speaker.speak(sending ? 'Still sending.' : 'Still working on it.').catch(() => {});
+      this.deps.brain.onOwnLine?.(line);
+      this.deps.speaker.speak(line).catch(() => {});
+    };
+    const timer = setTimeout(() => {
+      if (this.alive(epoch)) say(this.isSending() ? 'Still sending.' : 'Still working on it.');
     }, STILL_WORKING_MS);
+    const later = setTimeout(async () => {
+      const voiceOver = await this.isVoiceOverOn();
+      if (done || !this.alive(epoch)) return;
+      say(this.isSending()
+        ? "Still sending. I'll tell you what Gmail says."
+        : `Still working. ${gesture(voiceOver)} to stop waiting.`);
+    }, STILL_WAITING_MS);
 
     let resolveCancel!: () => void;
     const cancelledPromise = new Promise<{ cancelled: true }>((resolve) => {
@@ -477,7 +511,9 @@ export class Conversation {
       ]);
       return result;
     } finally {
+      done = true;
       clearTimeout(timer);
+      clearTimeout(later);
       if (this.cancelThinking === resolveCancel) this.cancelThinking = null;
       if (spoke && this.alive(epoch)) this.deps.speaker.stop();
     }
@@ -575,7 +611,9 @@ export class Conversation {
         turn = this.deps.brain.opener(resumed);
       } catch (e) {
         console.warn('[conversation] opener', e);
-        turn = { say: 'Sorry, something went wrong on my end. Tap to try again.', then: 'end' };
+        const again = gesture(await this.isVoiceOverOn());
+        if (!this.alive(epoch)) return;
+        turn = this.own({ say: `Sorry, something went wrong on my end. ${again} to try again.`, then: 'pause' });
       }
     }
 
@@ -588,6 +626,7 @@ export class Conversation {
     let paused = false;
     let finished = true; // false when iOS cut in: no chime over a phone call
     let micRetried = false;
+    let routeRetried = false;
     try {
       while (this.alive(epoch)) {
         let bargeInAllowed = false;
@@ -609,6 +648,7 @@ export class Conversation {
           this.cutOff = true;
           this.reportSpoken('failed');
         } else if (turn.say && !turn.quiet) {
+          if (this.ownTurns.has(turn)) this.deps.brain.onOwnLine?.(turn.say);
           this.setPhase('speaking', {
             said: turn.say,
             listenMode: undefined,
@@ -661,7 +701,11 @@ export class Conversation {
           try { await turn.after(); } catch (e) { console.warn('[conversation] after', e); }
           if (!this.alive(epoch)) return;
         }
-        if (turn.then === 'end' || turn.then === 'pause') {
+        // Talking over a goodbye, or tapping over "I'll pause here", means they
+        // are still here. Not when something has just been done for good.
+        const stillHere = !!turn.say && !turn.quiet && !turn.after
+          && (this.bargeInTriggered || (turn.then === 'pause' && this.cutOff));
+        if (!stillHere && (turn.then === 'end' || turn.then === 'pause')) {
           endedNaturally = true;
           paused = turn.then === 'pause';
           break;
@@ -773,12 +817,13 @@ export class Conversation {
           silences = 0;
           missedOnce = false;
           micRetried = false;
+          routeRetried = false;
           // "Don't archive that" with its start missing is "archive that".
           // The same when the end is missing. Asked once: in a noisy place the
           // second time is taken as said.
           if ((result.lostStart || result.cutShort) && !askedAgain && nextMode !== 'dictation' && couldDoHarm(result.text)) {
             askedAgain = true;
-            turn = { say: 'I missed part of that. Say it again?', listen: nextMode };
+            turn = this.own({ say: 'I missed part of that. Say it again?', listen: nextMode });
             continue;
           }
           askedAgain = false;
@@ -831,7 +876,7 @@ export class Conversation {
           // recognised. Once only: in a noisy room a second tap still pauses.
           if (this.finishedByTap && result.sound && !missedOnce) {
             missedOnce = true;
-            turn = { say: 'I missed that. Say it again?', listen: nextMode };
+            turn = this.own({ say: 'I missed that. Say it again?', listen: nextMode });
             continue;
           }
           // Tapping without saying anything means "not now".
@@ -872,8 +917,21 @@ export class Conversation {
           turn = { say: '', listen: turn.listen };
           continue;
         }
-        turn = errorTurn(result.reason);
+        // AirPods in or out. Listening again is safe: nothing was heard, and a
+        // draft read through the old route has to be heard again before "send".
+        if (result.reason === 'audio_route' && !routeRetried) {
+          routeRetried = true;
+          if (this.readTask().draft?.stage === 'ready') this.deps.brain.onSessionEnd?.();
+          turn = this.own({ say: 'The audio changed, so I may have missed you. Go ahead.', listen: nextMode });
+          continue;
+        }
+        turn = this.own(errorTurn(result.reason, voiceOverNow));
       }
+    } catch (e) {
+      // Silence would leave them not knowing Tyto has stopped.
+      endedNaturally = true;
+      paused = true;
+      throw e;
     } finally {
       if (this.epoch === epoch) {
         this.running = false;
