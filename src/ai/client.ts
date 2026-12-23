@@ -1,6 +1,6 @@
 import { diagnostics } from '../voice/diagnostics';
 import { getIdentityToken } from '../auth/google';
-import { SERVER_URL } from '../config';
+import { AWARE_PROMPTS, SERVER_URL } from '../config';
 import type { Command } from '../brain/commands';
 import type { OrientKind } from '../brain/moment';
 
@@ -244,7 +244,7 @@ export async function interpret(text: string, asked: string, situation: string, 
     task: 'interpret', v: protocol, text: clean, asked: asked.slice(0, 500), situation: situation.slice(0, 500),
     recent: recent.slice(protocol >= 4 ? -6 : -3).map((s) => s.slice(0, 200)),
     ...(protocol >= 5 ? logOf(log) : {}),
-    ...(protocol >= 6 ? { can: CAN } : {}),
+    ...(protocol >= 6 && AWARE_PROMPTS ? { can: CAN } : {}),
   });
   // An older server turns a newer version down; step back until one is taken.
   let raw: RawInterpretation | null = null;
@@ -335,7 +335,7 @@ export async function reviewDraft(text: string, draft: Draft, isReply: boolean, 
   const clean = text.trim();
   if (writer === 'old' || !clean || clean.length > AI_LIMITS.interpretText || draft.body.length > AI_LIMITS.body || draft.subject.length > AI_LIMITS.subject) return null;
   const raw = await call<{ kind: string; subject: string | null; body: string | null; missing: string | null; say: string | null; remember?: string | null; command?: RawInterpretation | null }>({
-    task: 'review', v: 2, can: CAN, text: clean, subject: draft.subject, body: draft.body, isReply, said: history(said),
+    task: 'review', v: 2, ...(AWARE_PROMPTS ? { can: CAN } : {}), text: clean, subject: draft.subject, body: draft.body, isReply, said: history(said),
     ...(greet ? { greet: true } : {}), ...styleOf(style), ...logOf(context.log), ...hintsOf(context.hints), ...(context.situation ? { situation: context.situation.slice(0, 500) } : {}),
   });
   if (!raw || typeof raw.kind !== 'string') return null;

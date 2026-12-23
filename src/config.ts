@@ -18,3 +18,7 @@ export const OAUTH_SCHEME = 'com.emmanuelxmy.tyto';
 // worked out from Gmail. Turn on only with the owner's yes, once Google's review
 // is settled and the privacy policy says so. Blanks are filled in either way.
 export const EMAIL_HINTS = process.env.EXPO_PUBLIC_EMAIL_HINTS === 'on';
+// Lets the AI name a question about where things stand, or a mishearing, that
+// the phone didn't recognise by itself. Needs a server that knows these words,
+// and hasn't been tried on the real model, so it's off.
+export const AWARE_PROMPTS = process.env.EXPO_PUBLIC_AWARE_PROMPTS === 'on';
