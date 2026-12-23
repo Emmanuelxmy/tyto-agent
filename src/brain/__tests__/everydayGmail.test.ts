@@ -232,10 +232,30 @@ describe('filing by number and in groups', () => {
     expect(changes(r).filter((x) => x.startsWith('unarchive')).sort()).toEqual(['unarchive:t-a', 'unarchive:t-c']);
   });
 
-  it('still never bins more than one', async () => {
+  it('bins several by number or list after naming them, without opening, and undo brings them back', async () => {
     const r = rig();
     await r.say('list my email');
-    for (const w of ['delete the first two', 'delete numbers one and two', 'delete all of them']) expect(await r.say(w)).toMatch(/one email at a time/);
+    const ask = await r.a.handle('delete numbers one and three');
+    expect(ask.say).toBe('Move 2 emails, from Sarah Jones and Mom to the trash?');
+    expect(ask.allowVoiceBargeIn).toBe(false);
+    expect(changes(r)).toEqual([]);
+    expect(r.mail.actions.filter((x) => x.startsWith('read:'))).toEqual([]);
+
+    expect(await r.say('yes')).toBe('Moved 2 emails to the trash. Say undo to put them back.');
+    expect(changes(r).sort()).toEqual(['trash:t-a', 'trash:t-c']);
+
+    expect(await r.say('undo')).toBe("They're out of the trash and back in your inbox.");
+    expect(changes(r).filter((x) => x.startsWith('untrash')).sort()).toEqual(['untrash:t-a', 'untrash:t-c']);
+  });
+
+  it('bins the first N after naming them, and still refuses unbounded inbox wipes', async () => {
+    const r = rig();
+    await r.say('list my email');
+    expect(await r.say('delete the first two')).toBe('Move 2 emails, from Sarah Jones and Alex Lee to the trash?');
+    expect(changes(r)).toEqual([]);
+    expect(await r.say('no')).toMatch(/left them|okay/i);
+    expect(changes(r)).toEqual([]);
+    expect(await r.say('delete all my emails')).toMatch(/whole inbox/i);
     expect(changes(r)).toEqual([]);
   });
 });

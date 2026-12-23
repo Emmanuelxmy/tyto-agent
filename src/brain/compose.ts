@@ -146,6 +146,12 @@ const EDIT = /^(?:make (?:it|that|this|the)|say\b|add\b|also (?:say|mention|add|
 const ASKING = /^(?:(?:ok|okay|yes|yeah|no|actually|wait|um|uh|and|but|hmm|maybe|please|can you|could you|would you|can we|could we|i want to|i'd like to|i want you to|let's|just) )+/;
 // "Who am I replying to again?", "who's this going to", "who is it for".
 const WHO_TO = /^(?:(?:wait|sorry|um|hang on|remind me)\s+)*who(?:'s| is| am i| are we| was i)?\s*(?:this|it|that|the (?:email|reply|draft|message))?\s*(?:going|sending|writing|replying|addressed|being sent)?\s*(?:to|for)(?: again| exactly)?$/;
+// "What's the subject?", "read the subject".
+const WHAT_SUBJECT = /^(?:(?:wait|sorry|um|hang on|remind me)\s+)*(?:what(?:'s| is) (?:the |my )?subject(?: line)?|read (?:me )?(?:the |my )?subject(?: line)?)$/;
+// Direct subject/body edit commands while reviewing a draft.
+const BARE_CHANGE_SUBJECT = /^(?:(?:change|edit|fix|update|replace|set|new) )?(?:the |my )?subject(?: line)?$/;
+const INLINE_SUBJECT = /^(?:(?:change|edit|fix|update|set|make) (?:the |my )?subject(?: line)?(?: to| as)?|(?:the |my )?subject(?: line)?(?: should be| is)|new subject(?: line)?(?: is| to)?)\s+(.+)$/;
+const BARE_CHANGE_BODY = /^(?:(?:change|edit|fix|update|replace|rewrite) )?(?:the |my )?(?:message|body|whole message|text|email body)$/;
 const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|dump|ditch|kill (?:it|that|this)|get rid|never ?mind|(?:don't|do not) (?:want|send|bother)|changed my mind)\b/;
 
 // "Forget that last thing I said" is about the last change, not the email.
@@ -909,7 +915,7 @@ export class Composer {
     this.invalidateReview();
   }
 
-  async start(opts: { to?: string; message?: string; replyTo?: MailMessage; spoken?: string; about?: MailMessage | null; cc?: Address[] }): Promise<Turn> {
+  async start(opts: { to?: string; subject?: string; message?: string; replyTo?: MailMessage; spoken?: string; about?: MailMessage | null; cc?: Address[] }): Promise<Turn> {
     // Never over the top of something they've written.
     if (this.step && this.draft.to && (this.draft.body || this.held)) this.park();
     else this.cancel();
@@ -919,6 +925,7 @@ export class Composer {
     // "I want to write to Peter", then a reply to him: nothing was written there.
     this.parked = this.parked.filter((w) => w.draft.to || w.draft.body || w.held || w.pendingMessage);
     this.greetAs = firstWord(opts.spoken ?? opts.to ?? '');
+    this.givenSubject = opts.subject ? capitalizeSentence(opts.subject).replace(/[.]$/, '') : '';
     const message = opts.message?.trim() ?? '';
     this.source = opts.replyTo ?? opts.about ?? null;
     if (opts.replyTo) {
@@ -1429,7 +1436,12 @@ export class Composer {
     }
     void expectedTurnSeq;
     this.step = 'message';
-    return { say: `To ${this.draft.toName}. Go ahead.`, listen: 'dictation' };
+    return {
+      say: this.givenSubject
+        ? `To ${this.draft.toName}. Subject: ${this.givenSubject}. What should the email say?`
+        : `To ${this.draft.toName}. Go ahead.`,
+      listen: 'dictation',
+    };
   }
 
   // ─── Drafting ──────────────────────────────────────────────────────────────
@@ -1884,6 +1896,9 @@ export class Composer {
     // "Wait, who am I replying to again?" Answered here, at once, and the
     // draft they've already heard stays ready to send.
     if (WHO_TO.test(said) || asksWhoTo(said)) return { turn: this.keepReview(review, currentTurnSeq, { say: `${this.recipientWords()}.` }) };
+    if (WHAT_SUBJECT.test(said)) return { turn: this.keepReview(review, currentTurnSeq, { say: `The subject is ${this.draft.subject}.` }) };
+    const subjectEdit = this.handleDirectSubjectOrBody(text, said);
+    if (subjectEdit) return { turn: subjectEdit };
     if (CHANGE_RECIPIENT.has(said)) {
       if (this.draft.reply) {
         return {
@@ -2402,8 +2417,10 @@ export class Composer {
     }
     if (/^(?:the )?subject(?: line)?$/.test(said) && !this.draft.reply) {
       this.step = 'subject';
-      return { say: 'Say the new subject.' };
+      return { say: `Current subject is ${this.draft.subject}. Say the new subject.` };
     }
+    const subjectEdit = this.handleDirectSubjectOrBody(text, said);
+    if (subjectEdit) return subjectEdit;
     if (/^(?:the )?(?:message|body|whole message|text|email)$/.test(said)) {
       this.step = 'body';
       return { say: 'Say the new message.', listen: 'dictation' };
@@ -2413,6 +2430,34 @@ export class Composer {
     if (!this.unfinished && UNDO_CHANGE.test(said)) return this.goBack(false);
     if (!this.unfinished && FIRST_VERSION.test(said)) return this.goBack(true);
     return this.revise(text, currentTurnSeq);
+  }
+
+  private handleDirectSubjectOrBody(text: string, said: string): Turn | null {
+    const clean = said.replace(ASKING, '');
+    const inline = clean.match(INLINE_SUBJECT);
+    if (inline) {
+      if (this.draft.reply) return { say: 'This is a reply, so it keeps the original subject.' };
+      const rawNext = asSpoken(text, inline[1]).replace(/[.]+$/, '').trim();
+      if (!rawNext) return null;
+      this.keepVersion();
+      this.said.push(text);
+      this.draft.subject = capitalizeSentence(rawNext).replace(/[.]$/, '');
+      this.draftVersion += 1;
+      this.step = 'confirm';
+      return this.makeReadbackTurn(`Subject changed to ${this.draft.subject}. `);
+    }
+    if (BARE_CHANGE_SUBJECT.test(clean)) {
+      if (this.draft.reply) return { say: 'This is a reply, so it keeps the original subject.' };
+      this.step = 'subject';
+      this.invalidateReview();
+      return { say: `Current subject is ${this.draft.subject}. Say the new subject.` };
+    }
+    if (BARE_CHANGE_BODY.test(clean)) {
+      this.step = 'body';
+      this.invalidateReview();
+      return { say: 'Say the new message.', listen: 'dictation' };
+    }
+    return null;
   }
 
   private useExactly(words: string, text: string): Turn {

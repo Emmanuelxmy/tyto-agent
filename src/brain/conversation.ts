@@ -58,6 +58,7 @@ export interface ConversationDeps {
     ready?(): void;
     interruptListen?(): void;
     thinking(): void;
+    working?(): void;
     ended(): Promise<void>;
     tap(): void;
     home?(): void;
@@ -105,6 +106,8 @@ export interface ConversationDeps {
 const STILL_WORKING_MS = 5000;
 // A send or a slow connection can take twenty. Said once more, then left alone.
 const STILL_WAITING_MS = 15000;
+// Optional processing sound cadence while waiting (when enabled by user).
+const WORKING_CUE_MS = 2200;
 // Two taps this close are one double tap. The first has already been acted on;
 // a second would undo it: cut off the greeting, pause before the tone, or throw
 // away the answer they just asked for.
@@ -497,6 +500,12 @@ export class Conversation {
         ? "Still sending. I'll tell you what Gmail says."
         : `Still working. ${gesture(voiceOver)} to stop waiting.`);
     }, STILL_WAITING_MS);
+    const pulse = this.deps.cues.working
+      ? setInterval(() => {
+          if (!this.alive(epoch) || spoke) return;
+          this.deps.cues.working?.();
+        }, WORKING_CUE_MS)
+      : null;
 
     let resolveCancel!: () => void;
     const cancelledPromise = new Promise<{ cancelled: true }>((resolve) => {
@@ -514,6 +523,7 @@ export class Conversation {
       done = true;
       clearTimeout(timer);
       clearTimeout(later);
+      if (pulse) clearInterval(pulse);
       if (this.cancelThinking === resolveCancel) this.cancelThinking = null;
       if (spoke && this.alive(epoch)) this.deps.speaker.stop();
     }

@@ -174,18 +174,18 @@ describe('archive, trash and undo tell the truth', () => {
     expect(t.mail.actions.filter((x) => /^(archive|trash):/.test(x))).toEqual([]);
   });
 
-  it.each(['delete both of those'])('"%s" is refused even if the AI reads it as one', async (said) => {
+  it.each(['delete both of those'])('"%s" never trashes silently even if the AI reads it as one', async (said) => {
     const t = setup({ interpret: async () => ({ command: { kind: 'trash' } }) });
     await openSarah(t);
-    expect((await t.a.handle(said)).say).toMatch(/one email at a time/);
-    await t.a.handle('yes');
+    const ask = await t.a.handle(said);
+    expect(ask.say).toMatch(/haven't read any out|to the trash\?/i);
     expect(t.mail.actions.filter((x) => /^(archive|trash):/.test(x))).toEqual([]);
   });
 
-  it('"delete all of these" is refused plainly', async () => {
+  it('"delete all of these" never trashes without naming them and getting yes', async () => {
     const t = setup();
     await openSarah(t);
-    expect((await t.a.handle('delete all of these')).say).toMatch(/one email at a time/);
+    expect((await t.a.handle('delete all of these')).say).toMatch(/haven't read any out|to the trash\?/i);
     expect(t.mail.actions.filter((x) => x.startsWith('trash'))).toEqual([]);
   });
 

@@ -149,11 +149,10 @@ describe('trash', () => {
     expect(mail.actions.some((x) => x.startsWith('trash'))).toBe(false);
   });
 
-  it('refuses bulk and permanent deletion, plainly', async () => {
+  it('refuses whole-inbox and permanent deletion, plainly', async () => {
     const { a, mail } = withVoices();
     await open(a);
-    expect((await a.handle('delete all my emails')).say).toMatch(/one email at a time/);
-    expect((await a.handle('delete them all')).say).toMatch(/one email at a time/);
+    expect((await a.handle('delete all my emails')).say).toMatch(/whole inbox/i);
     expect((await a.handle('delete it forever')).say).toMatch(/can't delete email for good/);
     expect((await a.handle('empty the trash')).say).toMatch(/can't delete email for good/);
     expect(mail.actions.some((x) => x.startsWith('trash'))).toBe(false);

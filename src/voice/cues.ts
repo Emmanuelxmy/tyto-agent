@@ -9,9 +9,12 @@ import { enterPlaybackSession } from './audioSession';
 export interface CueSettings {
   sound: boolean;
   haptics: boolean;
+  // Off by default: some users want an audible cue while Tyto is working,
+  // while others find repeating processing sounds irritating.
+  processingSound: boolean;
 }
 
-export const cueSettingsStore = createStore<CueSettings>({ sound: true, haptics: true });
+export const cueSettingsStore = createStore<CueSettings>({ sound: true, haptics: true, processingSound: false });
 
 export function setCueSettings(patch: Partial<CueSettings>): void {
   cueSettingsStore.set((s) => ({ ...s, ...patch }));
@@ -19,14 +22,17 @@ export function setCueSettings(patch: Partial<CueSettings>): void {
 
 const SOURCES = {
   listen: require('../../assets/sounds/listen.wav'),
+  // Plays non-blocking when listening stops and processing starts, while
+  // keeping the audio session active so it never collides with TTS startup.
+  stop: require('../../assets/sounds/end.wav'),
   end: require('../../assets/sounds/end.wav'),
 };
 
 // expo-audio switches the audio session off ~100ms after a sound ends. The
 // listening chime is followed at once by the recognizer starting the mic, and
-// a switch-off landing mid-start makes iOS throw "Input HW format is invalid",
-// which crashes the app. So that chime leaves the session on.
-const KEEP_SESSION: Record<keyof typeof SOURCES, boolean> = { listen: true, end: false };
+// the listen-stop chime is followed by TTS playback; a switch-off landing
+// mid-start makes iOS throw "Input HW format is invalid" or clip speech.
+const KEEP_SESSION: Record<keyof typeof SOURCES, boolean> = { listen: true, stop: true, end: false };
 
 const players: Partial<Record<keyof typeof SOURCES, AudioPlayer>> = {};
 
@@ -69,13 +75,13 @@ async function chime(name: keyof typeof SOURCES): Promise<void> {
 // turn the open microphone off. expo-audio's play() only activates the session
 // the recognizer already set up (playAndRecord, loudspeaker), so this is safe.
 // Never awaited: nothing waits on the sound, and the mic is already hearing.
-function chimeInPlace(name: keyof typeof SOURCES): void {
+function chimeInPlace(name: keyof typeof SOURCES, volume = 0.9): void {
   if (!cueSettingsStore.get().sound) return;
   const p = player(name);
   if (!p) return;
   settleWithin((async () => {
     await p.seekTo(0);
-    p.volume = 0.9;
+    p.volume = volume;
     p.play();
   })(), 1000).catch(() => {});
 }
@@ -105,8 +111,17 @@ export const cues = {
   interruptListen(): void {
     hapticImpact(Haptics.ImpactFeedbackStyle.Light);
   },
+  // Listening just stopped and Tyto is processing: play an immediate,
+  // non-blocking audible cue alongside the soft haptic so blind users hear
+  // clearly that the mic has closed (without adding latency or dropping the session).
   thinking(): void {
     hapticImpact(Haptics.ImpactFeedbackStyle.Soft);
+    chimeInPlace('stop', 0.7);
+  },
+  // Optional gentle pulse while waiting on Gmail or AI (off by default).
+  working(): void {
+    if (!cueSettingsStore.get().processingSound) return;
+    chimeInPlace('stop', 0.25);
   },
   async ended(): Promise<void> {
     hapticImpact(Haptics.ImpactFeedbackStyle.Medium);

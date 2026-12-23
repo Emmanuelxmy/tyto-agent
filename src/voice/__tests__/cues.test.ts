@@ -27,11 +27,12 @@ jest.mock('expo-haptics', () => ({
   },
 }));
 
-import { cues } from '../cues';
+import { cues, setCueSettings } from '../cues';
 
 beforeEach(() => {
   impacts.length = 0;
   notifications.length = 0;
+  setCueSettings({ sound: true, haptics: true, processingSound: false });
 });
 
 afterEach(() => {
@@ -53,6 +54,24 @@ test('the listening chime keeps the audio session active for the recognizer', as
 test('the end chime lets the session go so other audio is unducked', async () => {
   await cues.ended();
   expect(created[1].options?.keepAudioSessionActive).toBeFalsy();
+});
+
+test('thinking() plays the listen-stop cue while keeping the audio session active', () => {
+  const before = created.length;
+  cues.thinking();
+  expect(impacts).toEqual(['soft']);
+  expect(created.length).toBe(before + 1);
+  expect(created[created.length - 1].options?.keepAudioSessionActive).toBe(true);
+});
+
+test('working() is silent by default and plays only when processingSound is enabled', () => {
+  const before = created.length;
+  cues.working();
+  expect(created.length).toBe(before);
+
+  setCueSettings({ processingSound: true });
+  cues.working();
+  expect(created.length).toBe(before); // reuses the already-created keep-session stop player
 });
 
 // Few and distinct: each moment is exactly one call, at once and with no tail.

@@ -17,7 +17,7 @@ import { createStore } from './lib/store';
 import { spokenVersion } from './lib/version';
 import { closeSettings, openSettings, settingsStore } from './settingsScreen';
 import { releaseAudioSessionSoon, restoreAudioSessionAfterInterruption } from './voice/audioSession';
-import { cues } from './voice/cues';
+import { cues, setCueSettings } from './voice/cues';
 import { listener } from './voice/listener';
 import { chooseVoice, currentVoiceId, previousVoiceId, faster, installedVoices, loadVoiceSettings, nextVoice, previewVoice, slower } from './voice/settings';
 import { speaker } from './voice/speaker';
@@ -32,6 +32,19 @@ readKey(KEYS.readInFull).then((v) => { readInFullStore.set(v === 'yes'); }).catc
 function saveReadInFull(full: boolean): Promise<void> {
   readInFullStore.set(full);
   return writeKey(KEYS.readInFull, full ? 'yes' : 'no').then(() => {});
+}
+
+// Optional processing sound while waiting (off by default), for voice and Settings.
+export const processingSoundStore = createStore(false);
+readKey(KEYS.processingSound).then((v) => {
+  const on = v === 'yes';
+  processingSoundStore.set(on);
+  setCueSettings({ processingSound: on });
+}).catch(() => {});
+export function setProcessingSound(on: boolean): Promise<void> {
+  processingSoundStore.set(on);
+  setCueSettings({ processingSound: on });
+  return writeKey(KEYS.processingSound, on ? 'yes' : 'no').then(() => {});
 }
 
 // How much of the introduction they've heard. Until the keychain answers they
@@ -136,6 +149,8 @@ async function eraseScope(mine: Scope): Promise<void> {
   await signOut();
   await wipeAll();
   readInFullStore.set(false);
+  processingSoundStore.set(false);
+  setCueSettings({ processingSound: false });
   introStage = 0;
   forgetPersonal();
   await loadVoiceSettings();
@@ -168,6 +183,10 @@ function makeAssistant(): Assistant {
     reading: {
       inFull: () => readInFullStore.get(),
       setInFull: saveReadInFull,
+    },
+    cues: {
+      processingSound: () => processingSoundStore.get(),
+      setProcessingSound,
     },
     account: {
       canModify: () => authStore.get().canModify,

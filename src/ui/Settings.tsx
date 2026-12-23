@@ -5,7 +5,7 @@ import { useAuth } from '../auth/google';
 import { PRIVACY_URL } from '../billing/subscription';
 import { useStore } from '../lib/store';
 import { spokenVersion } from '../lib/version';
-import { connectedAddress, conversation, deleteMyData, readInFullStore, sendSignal, setReadInFull, signOutOfGmail } from '../session';
+import { connectedAddress, conversation, deleteMyData, processingSoundStore, readInFullStore, sendSignal, setProcessingSound, setReadInFull, signOutOfGmail } from '../session';
 import { closeSettings, settingsStore } from '../settingsScreen';
 import { faster, installedVoices, slower, useVoiceSettings } from '../voice/settings';
 import { announceForVoiceOver, focusForVoiceOver } from '../voice/voiceover';
@@ -34,6 +34,7 @@ export default function Settings({ insets, onHome }: { insets: Insets; onHome: (
   const [problem, setProblem] = useState('');
   const { status, canModify } = useAuth();
   const inFull = useStore(readInFullStore);
+  const processingSound = useStore(processingSoundStore);
   const { speed, voiceId } = useVoiceSettings();
   const shown = useAppActive();
   const headingRef = useRef<Text>(null);
@@ -78,6 +79,11 @@ export default function Settings({ insets, onHome }: { insets: Insets; onHome: (
   const choose = (full: boolean) => {
     takeOver();
     setReadInFull(full).catch(() => {});
+  };
+
+  const chooseProcessingSound = (on: boolean) => {
+    takeOver();
+    setProcessingSound(on).catch(() => {});
   };
 
   const leave = async (how: () => Promise<void>) => {
@@ -155,6 +161,11 @@ export default function Settings({ insets, onHome }: { insets: Insets; onHome: (
             <Section title="Reading emails">
               <Choice label="Main point first" selected={!inFull} onPress={() => choose(false)} />
               <Choice label="Read in full" selected={inFull} onPress={() => choose(true)} />
+            </Section>
+
+            <Section title="Processing sound">
+              <Choice label="Processing sound off" selected={!processingSound} onPress={() => chooseProcessingSound(false)} />
+              <Choice label="Processing sound on" selected={processingSound} onPress={() => chooseProcessingSound(true)} />
             </Section>
 
             <Section title="Account">

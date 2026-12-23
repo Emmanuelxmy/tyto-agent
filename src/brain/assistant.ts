@@ -65,6 +65,8 @@ export interface AssistantDeps {
   };
   // "Always read in full", remembered between launches.
   reading?: { inFull(): boolean; setInFull(full: boolean): Promise<void> };
+  // Optional processing sound while waiting (off by default).
+  cues?: { processingSound(): boolean; setProcessingSound(on: boolean): Promise<void> };
   // How much of the introduction they've had: 0 none, 1 their first request
   // worked, 2 they've been told how to cut in. Kept between launches.
   intro?: { stage(): number; reached(stage: 1 | 2): void };
@@ -113,10 +115,10 @@ const FILED: Record<FileAct, string> = { archive: 'Archived', trash: 'Moved to t
 const REVERSE: Record<FileAct, string> = { archive: 'back in your inbox', trash: 'out of the trash and back in your inbox', mark_read: 'unread again', mark_unread: 'marked as read again', star: 'no longer starred', unstar: 'starred again' };
 // Whether an email isn't that way already, so that undo only puts back what
 // was really changed. Unknown counts as a change.
-function alters(act: Exclude<FileAct, 'trash'>, m: MailSummary): boolean {
+function alters(act: FileAct, m: MailSummary): boolean {
   if (!m.labels) return true;
   const has = (label: string) => m.labels!.includes(label);
-  return { archive: has('INBOX'), mark_read: has('UNREAD'), mark_unread: !has('UNREAD'), star: !has('STARRED'), unstar: has('STARRED') }[act];
+  return { archive: has('INBOX'), trash: !has('TRASH'), mark_read: has('UNREAD'), mark_unread: !has('UNREAD'), star: !has('STARRED'), unstar: has('STARRED') }[act];
 }
 // As many as one search for a sender looks at.
 const MANY = 50;
@@ -158,7 +160,7 @@ const isSingle = (tabs: TabUnread[]) => tabs.length === 1 && tabs[0].refs.length
 function isConfident(cmd: Command): boolean {
   switch (cmd.kind) {
     case 'compose':
-      return !cmd.body;
+      return !cmd.body || !!cmd.subject;
     // "Tell him three's fine" is complete as it stands: the reply is drafted
     // from those words and read back, so there's nothing for the AI to work out.
     case 'reply':
@@ -191,7 +193,7 @@ const CORRECTING = /^(?:(?:no|nope|oh|sorry|wait|actually|um|uh|i said|i meant|i
 const ASK_AGAIN = /^(?:wait |sorry |hang on |hold on )?(?:what did .+ (?:say|ask|want)(?: for)? again|what was the question(?: again)?|remind me what .+ (?:said|asked|wanted))$/;
 const INSTEAD = /^(?:(?:no|wait|actually|sorry|oh) )*(?:(?:reply|respond|answer)(?: to)?|(send|e-?mail|address)(?: (?:it|this|that))?(?: to)?) (.+?) instead$/;
 
-const KEEPS_PACE = new Set<Command['kind']>(['louder', 'quieter', 'settings', 'close_settings', 'how_sign_out', 'use_voice', 'previous_voice', 'continue', 'read_all', 'resume', 'pause', 'volume', 'version', 'repeat', 'faster', 'slower', 'change_voice', 'ask', 'meaning', 'reply', 'reply_all', 'archive', 'trash', 'mark_unread', 'star', 'unstar', 'undo', 'yes', 'no', 'thanks', 'unknown', 'help']);
+const KEEPS_PACE = new Set<Command['kind']>(['louder', 'quieter', 'settings', 'close_settings', 'what_can_i_change', 'processing_sound', 'how_sign_out', 'use_voice', 'previous_voice', 'continue', 'read_all', 'resume', 'pause', 'volume', 'version', 'repeat', 'faster', 'slower', 'change_voice', 'ask', 'meaning', 'reply', 'reply_all', 'archive', 'trash', 'mark_unread', 'star', 'unstar', 'undo', 'yes', 'no', 'thanks', 'unknown', 'help']);
 
 // Never carried across a pause: "yes" has to answer a question just asked.
 // Asked while "whose email?" is still open, these can't be answered yet.
@@ -250,9 +252,9 @@ const DAY = /^(?:on )?(?:last |this )?(mon|tues|wednes|thurs|fri|satur|sun)day$|
 // Done in passing, so a second request can follow in the same breath.
 const QUICK = new Set<Command['kind']>(['archive', 'trash', 'undo', 'mark_read', 'mark_unread', 'star', 'unstar', 'at', 'faster', 'slower', 'prefer']);
 // Answering these leaves whatever Tyto was asking still open.
-const SIDE_QUESTIONS = new Set<Command['kind']>(['repeat', 'faster', 'slower', 'louder', 'quieter', 'settings', 'close_settings', 'how_sign_out', 'use_voice', 'previous_voice', 'change_voice', 'volume', 'version', 'help', 'privacy', 'which', 'look', 'orient']);
+const SIDE_QUESTIONS = new Set<Command['kind']>(['repeat', 'faster', 'slower', 'louder', 'quieter', 'settings', 'close_settings', 'what_can_i_change', 'processing_sound', 'how_sign_out', 'use_voice', 'previous_voice', 'change_voice', 'volume', 'version', 'help', 'privacy', 'which', 'look', 'orient']);
 // About Tyto rather than any email. Answered from anywhere, draft left open.
-const ABOUT_TYTO = new Set<Command['kind']>(['faster', 'slower', 'louder', 'quieter', 'volume', 'change_voice', 'use_voice', 'previous_voice', 'list_voices', 'which_voice', 'settings', 'close_settings', 'how_sign_out', 'version']);
+const ABOUT_TYTO = new Set<Command['kind']>(['faster', 'slower', 'louder', 'quieter', 'volume', 'change_voice', 'use_voice', 'previous_voice', 'list_voices', 'which_voice', 'settings', 'close_settings', 'what_can_i_change', 'processing_sound', 'how_sign_out', 'version']);
 // Too common to say which sentence "when" is about.
 const WHEN_WORDS = new Set('what when time does that this they them again want wants with have said says about date from their would could going will your before'.split(' '));
 const LEAVES_DRAFT = new Set<Command['kind']>(['check_inbox', 'list_inbox', 'find', 'gist', 'open_latest', 'next', 'other', 'check_tabs', 'compose']);
@@ -423,7 +425,7 @@ export class Assistant {
 
   private lastAction: { kind: FileAct; refs: MessageRef[]; whose: string } | null = null;
   // Several emails they've been asked about by name, waiting for a yes.
-  private batch: { act: Exclude<FileAct, 'trash'>; refs: MessageRef[]; whose: string } | null = null;
+  private batch: { act: FileAct; refs: MessageRef[]; whose: string } | null = null;
   private keepUnread = new Set<string>(); // marked unread on purpose: hearing it again doesn't undo that
   private toldDraftKept = false; // that the reply is where they left it, once per reply
   // The email "yes" would archive or trash, fixed when Tyto asked.
@@ -1514,9 +1516,8 @@ export class Assistant {
     // "Archive all of these" must not quietly become the one that's open.
     const c = ai.command;
     if (SEVERAL.test(said)) {
-      if (c.kind === 'trash') return { say: 'I can only move one email at a time to the trash.' };
       // Named and asked about first, so a misreading files nothing.
-      if (c.kind === 'archive' || c.kind === 'mark_read' || c.kind === 'mark_unread' || c.kind === 'star' || c.kind === 'unstar') return this.confirmMany(c.kind, c.of ? { from: c.of.name } : {});
+      if (c.kind === 'archive' || c.kind === 'trash' || c.kind === 'mark_read' || c.kind === 'mark_unread' || c.kind === 'star' || c.kind === 'unstar') return this.confirmMany(c.kind, c.of ? { from: c.of.name } : {});
     }
     let turn = await this.run(ai.command, expected, said);
     const [then] = ai.more ?? [];
@@ -2614,6 +2615,11 @@ export class Assistant {
       case 'close_settings':
         this.deps.settings?.close();
         return this.composer.active ? this.composer.resumePrompt() ?? { say: 'Okay.' } : { say: 'Okay.' };
+      case 'what_can_i_change':
+        return { say: 'You can change my voice, speaking speed, whether I read emails in full or the main point first, and whether to play a processing sound while I work. Just ask, or open Settings.' };
+      case 'processing_sound':
+        await this.deps.cues?.setProcessingSound(cmd.on).catch(() => {});
+        return { say: cmd.on ? "Okay, I'll play a processing sound while I work." : 'Okay, processing sound is off.' };
       case 'how_sign_out': return { say: 'Just say "sign me out". It\'s in Settings too.' };
       case 'previous_voice': return this.previousVoice();
       // iOS gives an app no say in how loud its speech is.
@@ -2671,8 +2677,8 @@ export class Assistant {
         return this.reply(undefined, cmd.body);
       }
       case 'compose':
-        if (cmd.to && (THE_OTHER.test(normalize(cmd.to)) || BY_DESCRIPTION.test(normalize(cmd.to)))) return this.reply(cmd.to, cmd.body, cmd.also);
-        return this.composer.start({ to: cmd.to, message: cmd.body, about: this.open });
+        if (cmd.to && !cmd.subject && (THE_OTHER.test(normalize(cmd.to)) || BY_DESCRIPTION.test(normalize(cmd.to)))) return this.reply(cmd.to, cmd.body, cmd.also);
+        return this.composer.start({ to: cmd.to, subject: cmd.subject, message: cmd.body, about: this.open });
       case 'archive': return this.archiveOrTrash('archive');
       // "Delete it" in answer to "Move it to the trash?" is their yes.
       case 'trash': return this.archiveOrTrash('trash', expected === 'trash' && fromAi === undefined);
@@ -2693,7 +2699,7 @@ export class Assistant {
       case 'use_voice': return this.useVoice(cmd.name);
       case 'list_voices': return this.listVoices();
       case 'which_voice': return this.whichVoice();
-      case 'trash_many': return { say: "I can only move one email at a time to the trash. I can archive several at once, though." };
+      case 'trash_many': return { say: "I won't move your whole inbox to the trash at once. Tell me which numbers or whose emails you want to delete." };
       case 'delete_forever': return { say: "I can't delete email for good. Anything in the trash stays there for 30 days, then Gmail removes it, so it can always be brought back until then." };
       case 'change_voice': {
         if (this.deps.voice.installed && this.deps.voice.preview) return this.startVoiceTour();
@@ -4335,9 +4341,10 @@ export class Assistant {
     this.openMarkedRead = !unread;
   }
 
-  private async apply(act: Exclude<FileAct, 'trash'>, ref: MessageRef): Promise<void> {
+  private async apply(act: FileAct, ref: MessageRef): Promise<void> {
     const { mail } = this.deps;
     if (act === 'archive') await mail.archive(ref.threadId);
+    else if (act === 'trash') await mail.trash(ref.id);
     else if (act === 'star' || act === 'unstar') await mail.star(ref.id, act === 'star');
     else {
       await (act === 'mark_read' ? mail.markRead(ref.id) : mail.markUnread(ref.id));
@@ -4384,7 +4391,7 @@ export class Assistant {
 
   // Several at once: never without saying whose they are and hearing yes. Only
   // ones Tyto has told them about, unless they gave numbers or a sender.
-  private async confirmMany(act: Exclude<FileAct, 'trash'>, which: { numbers?: number[]; from?: string }): Promise<Turn> {
+  private async confirmMany(act: FileAct, which: { numbers?: number[]; from?: string }): Promise<Turn> {
     const refused = this.noChanges();
     if (refused) return refused;
     let refs: MessageRef[];
@@ -4415,8 +4422,8 @@ export class Assistant {
     const whose = `${refs.length === 1 ? 'one email' : `${refs.length} emails`}, from ${shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : shown[0]}`;
     this.batch = { act, refs: refs.map(({ id, threadId }) => ({ id, threadId })), whose };
     this.expect = 'many';
-    const ask = { archive: `Archive ${whose}`, mark_read: `Mark ${whose}, as read`, mark_unread: `Mark ${whose}, as unread`, star: `Star ${whose}`, unstar: `Take the star off ${whose}` }[act];
-    return { say: `${ask}?${full ? " That's as many as I can do at once." : ''}` };
+    const ask = { archive: `Archive ${whose}`, trash: `Move ${whose} to the trash`, mark_read: `Mark ${whose}, as read`, mark_unread: `Mark ${whose}, as unread`, star: `Star ${whose}`, unstar: `Take the star off ${whose}` }[act];
+    return { say: `${ask}?${full ? " That's as many as I can do at once." : ''}`, ...(act === 'trash' ? { allowVoiceBargeIn: false } : {}) };
   }
 
   // A few at a time, to stay under Gmail's limits. `left`: those that may not

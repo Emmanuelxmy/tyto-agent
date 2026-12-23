@@ -34,6 +34,8 @@ export type Command =
   | { kind: 'back' }                      // "okay, back to what we were doing"
   | { kind: 'settings' }
   | { kind: 'close_settings' }
+  | { kind: 'what_can_i_change' }
+  | { kind: 'processing_sound'; on: boolean }
   | { kind: 'how_sign_out' }
   | { kind: 'previous_voice' }
   | { kind: 'louder' }
@@ -57,14 +59,14 @@ export type Command =
   | { kind: 'starred' }                                // read out the starred ones
   | { kind: 'at'; act: FileAct; index: number }        // "archive number two" (0-based)
   // Several at once, always asked about by name first. `numbers` are 1-based;
-  // neither means the ones Tyto has read out. Never the trash.
-  | { kind: 'many'; act: Exclude<FileAct, 'trash'>; numbers?: number[]; from?: string }
+  // neither means the ones Tyto has read out. Unbounded inbox wipes still hit `trash_many`.
+  | { kind: 'many'; act: FileAct; numbers?: number[]; from?: string }
   | { kind: 'reply_all'; body?: string }
   | { kind: 'forward' }                                // can't yet, said plainly
   | { kind: 'intro' }
   // `at`: "reply to the second one", 0-based; -1 is the last.
   | { kind: 'reply'; to?: string; body?: string; also?: string[]; at?: number }
-  | { kind: 'compose'; to?: string; body?: string; also?: string[] }
+  | { kind: 'compose'; to?: string; subject?: string; body?: string; also?: string[] }
   | { kind: 'archive'; of?: Whose }
   | { kind: 'trash'; of?: Whose }
   | { kind: 'undo' }
@@ -188,10 +190,10 @@ function fileAct(verb: string, marked: string | undefined): FileAct | null {
   return verb === 'archive' ? 'archive' : verb === 'unstar' ? 'unstar' : verb === 'star' || verb === 'flag' ? 'star' : 'trash';
 }
 function many(act: FileAct | null, which: { numbers?: number[]; from?: string } = {}): Command | null {
-  return act === 'trash' ? { kind: 'trash_many' } : act && { kind: 'many', act, ...which };
+  return act ? { kind: 'many', act, ...which } : null;
 }
 
-type Rule = [RegExp, (m: RegExpMatchArray) => Command | null];
+type Rule = [RegExp, (m: RegExpMatchArray, original: string) => Command | null];
 
 const rules: Rule[] = [
   // ── account + data (before generic "delete") ──
@@ -345,6 +347,10 @@ const rules: Rule[] = [
   }],
 
   // ── composing ──
+  // One-shot compose with an explicit subject (and optional body):
+  // "send an email to Emmanuel, subject testing Tyto 6.2, this app is great"
+  [/^(?:send|write|compose|draft|create|start|new|make)\s+(?:a\s+|an\s+)?(?:new\s+|quick\s+)?(?:e-?mail|message|mail|note)\s+to\s+(.+?)\s+(?:with\s+)?(?:the\s+)?subject(?:\s+line)?(?:\s+is)?\s+(.+)$/, (m, orig) => composeWithSubject(m[1], m[2], orig)],
+  [/^(?:e-?mail|message|write to)\s+(.+?)\s+(?:with\s+)?(?:the\s+)?subject(?:\s+line)?(?:\s+is)?\s+(.+)$/, (m, orig) => composeWithSubject(m[1], m[2], orig)],
   [new RegExp(`^(?:send|write|compose|draft|create|start|new|make)\\s+(?:a\\s+|an\\s+)?(?:new\\s+|quick\\s+)?(?:e-?mail|message|mail|note)(?:\\s+to\\s+(.+?))?(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => composeFrom(m[1], m[2])],
   [new RegExp(`^(?:send|e-?mail|write|message|shoot|drop|fire off)\\s+(.+?)\\s+(?:a|an)\\s+(?:quick\\s+|short\\s+)?(?:e-?mail|message|mail|note|line)(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => composeFrom(m[1], m[2])],
   [new RegExp(`^(?:e-?mail|message|write to|send (?:an? )?(?:e-?mail|message) to)\\s+(.+?)(?:\\s+${TOPIC_JOIN}\\s+(.+))?$`), (m) => composeFrom(m[1], m[2], true)],
@@ -362,6 +368,9 @@ const rules: Rule[] = [
   [/^(?:undo|undo that|undo it|take that back|bring it back|put it back|restore it|oops|wait undo)$/, () => ({ kind: 'undo' })],
 
   // ── Tyto's own settings ──
+  [/^what (?:can i|settings can i|things can i|preferences can i) (?:change|adjust|customize|customise|set)$|^what (?:settings|preferences|options) (?:are there|do you have|can i change)$/, () => ({ kind: 'what_can_i_change' })],
+  [/^(?:turn on|enable|switch on|use|play) (?:the |a )?(?:processing|thinking|working|waiting) (?:sound|chime|tone|cue)$|^(?:processing|thinking|working|waiting) (?:sound|chime|tone|cue) on$/, () => ({ kind: 'processing_sound', on: true })],
+  [/^(?:turn off|disable|switch off|stop|mute|no) (?:the |a )?(?:processing|thinking|working|waiting) (?:sound|chime|tone|cue)$|^(?:processing|thinking|working|waiting) (?:sound|chime|tone|cue) off$/, () => ({ kind: 'processing_sound', on: false })],
   [/^(?:(?:open|show|show me|go to|take me to|bring up|get to) )?(?:the |your |my |tyto'?s? )?(?:settings|preferences)(?: (?:screen|page|menu|button))?$|^where(?:'s| is| are) (?:the |your |my |tyto'?s )?(?:settings|preferences)(?: (?:screen|page|menu|button))?$/, () => ({ kind: 'settings' })],
   [/^(?:close|leave|exit|get out of|quit|done with|i'?m done with|finished with) (?:the |your |my )?(?:settings|preferences)$/, () => ({ kind: 'close_settings' })],
   [/^(?:how|where) (?:do|can|would) i (?:sign|log) out$/, () => ({ kind: 'how_sign_out' })],
@@ -445,6 +454,44 @@ function composeFrom(rawTo: string | undefined, body: string | undefined, requir
   return cmd;
 }
 
+// Extract explicit subject + optional body from a one-shot compose request.
+// Uses original punctuation when present (e.g., "subject testing Tyto 6.2. This app is great")
+// without splitting decimal numbers like "6.2", or explicit cues like "saying" / "body".
+function composeWithSubject(rawTo: string, normalizedRest: string, original: string): Command | null {
+  const to = cleanName(rawTo.replace(/\s+who(?:'s|\s+is|\s+works)?\s+(?:for\s+|(?=(?:at|from|with)\s))/, (m) => (/for\s$/.test(m) ? ' at ' : ' ')));
+  if (!to) return null;
+  // Locate the tail after "subject [line] [is][:]" in the original text to preserve capitals & punctuation.
+  const origMatch = original.match(/\bsubject(?:\s+line)?(?:\s+is)?\s*[:,]?\s+([\s\S]+)$/i);
+  const rawRest = (origMatch?.[1] ?? normalizedRest).trim();
+  if (!rawRest) return null;
+
+  // 1. Explicit body marker: "subject testing Tyto 6.2, body / message / saying ..."
+  const explicit = rawRest.match(/^(.+?)(?:[,;:.]?\s+)(?:body|message|saying|that says|to say|telling (?:them|him|her)|letting (?:them|him|her) know)\s*[:,]?\s+([\s\S]+)$/i);
+  if (explicit) {
+    const subject = explicit[1].replace(/[.,;:\s]+$/, '').trim();
+    const body = explicit[2].trim();
+    if (subject && body) return { kind: 'compose', to, subject, body };
+  }
+
+  // 2. Punctuation boundary in original text (comma, semicolon, or sentence end not inside a decimal like 6.2).
+  const punct = rawRest.match(/^([^.?!,;]+(?:\.\d+[^.?!,;]*)*)[.?!,;]\s+([\s\S]+)$/);
+  if (punct) {
+    const subject = punct[1].trim();
+    const body = punct[2].trim();
+    if (subject && body && subject.split(/\s+/).length <= 12) {
+      return { kind: 'compose', to, subject, body };
+    }
+  }
+
+  // 3. Short tail with no body separator: treat the whole tail as the subject only.
+  if (rawRest.split(/\s+/).length <= 8) {
+    return { kind: 'compose', to, subject: rawRest.replace(/[.]+$/, '').trim() };
+  }
+
+  // 4. Long unpunctuated utterance: let the AI split subject and body cleanly.
+  return null;
+}
+
 export function matchCommand(text: string): Command | null {
   const plain = normalize(text);
   if (!plain) return null;
@@ -455,7 +502,7 @@ export function matchCommand(text: string): Command | null {
     for (const [re, build] of rules) {
       const m = candidate.match(re);
       if (!m) continue;
-      const cmd = build(m);
+      const cmd = build(m, text);
       if (cmd) return cmd;
     }
   }

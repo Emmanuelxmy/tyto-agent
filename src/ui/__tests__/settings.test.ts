@@ -34,11 +34,14 @@ jest.mock('../../session', () => {
   const { SendSignal } = jest.requireActual('../../brain/sendSignal');
   const state = createStore({ phase: 'idle', heard: '', said: '', micReady: false, task: { kind: 'none', unresolvedSend: false } });
   const readInFullStore = createStore(false);
+  const processingSoundStore = createStore(false);
   const calls: string[] = [];
   return {
     calls,
     readInFullStore,
     setReadInFull: async (full: boolean) => { calls.push(`full:${full}`); readInFullStore.set(full); },
+    processingSoundStore,
+    setProcessingSound: async (on: boolean) => { calls.push(`processingSound:${on}`); processingSoundStore.set(on); },
     signOutOfGmail: jest.fn(async () => { calls.push('signOut'); }),
     deleteMyData: jest.fn(async () => { calls.push('delete'); }),
     connectedAddress: jest.fn(async () => 'someone@example.com'),
@@ -143,8 +146,9 @@ describe('opening and closing', () => {
     const header = vo.focusForVoiceOver.mock.calls.at(-1)[0].current;
     expect(header.props.accessibilityRole).toBe('header');
     expect(labels(r.root)).toEqual([
-      'Voice: Ava', 'Slower', 'Faster', 'Main point first', 'Read in full', 'Sign out',
-      'Read the privacy policy', 'Delete my data', 'Done', 'Home',
+      'Voice: Ava', 'Slower', 'Faster', 'Main point first', 'Read in full',
+      'Processing sound off', 'Processing sound on',
+      'Sign out', 'Read the privacy policy', 'Delete my data', 'Done', 'Home',
     ]);
     expect(texts(r.root)).toEqual(expect.arrayContaining(['someone@example.com', 'Tyto version 9.9.9, build 7.']));
   });
