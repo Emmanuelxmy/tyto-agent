@@ -3367,7 +3367,11 @@ export class Assistant {
     }
     if (to) {
       const found = await this.bySender(to, start) ?? (also.length ? await this.findDescribed(undefined, plainName(to), also, start) : null);
-      if (found) return found;
+      if (found) {
+        // Asked which one: what they've said so far is still being held.
+        if (this.choice && body) this.heldBody = body;
+        return found;
+      }
       const nobody = !(await this.deps.contacts.find(plainName(to)).catch(() => [null])).length;
       // "Reply to Shan", with Siân's email just read out. Said to be a guess,
       // and the name is read out before anything can be sent.
