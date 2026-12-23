@@ -1413,6 +1413,9 @@ export class Composer {
     }
     // Hold raw dictation while AI polishes so pressing Home mid-request
     // preserves every dictated word locally.
+    // Said in one breath ("reply saying…"), there was no open draft yet to hold
+    // it in, and a pause, a call or Home lost every word.
+    if (this.step !== 'confirm') this.step = 'message';
     this.held = dictation.trim();
     this.onHeld?.();
     const startVersion = this.draftVersion;
