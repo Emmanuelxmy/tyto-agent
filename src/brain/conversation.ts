@@ -92,10 +92,17 @@ export interface ConversationDeps {
   bargeInEnabled?(): boolean | Promise<boolean>;
   // Reports whether VoiceOver is active, for InputMeta and audio coordination.
   isVoiceOverRunning?(): boolean | Promise<boolean>;
+  // A second tap within this long of the last is the same double tap. The app
+  // passes DOUBLE_TAP_MS; left out, every tap counts.
+  doubleTapMs?: number;
 }
 
 // Gmail or the AI can take several seconds; silence that long sounds broken.
 const STILL_WORKING_MS = 5000;
+// Two taps this close are one double tap. The first has already been acted on;
+// a second would undo it: cut off the greeting, pause before the tone, or throw
+// away the answer they just asked for.
+export const DOUBLE_TAP_MS = 600;
 // Between emails in non-stop reading: room to tap before the next one.
 const BETWEEN_EMAILS_MS = 1500;
 
@@ -144,6 +151,7 @@ export class Conversation {
   private listenSeq = 0;
   private running = false;
   private finishedByTap = false;
+  private lastTapAt = -Infinity;
   private screenCommand: ScreenCommand | null = null;
   private cutOff = false;
   private bargeInTriggered = false;
@@ -170,6 +178,9 @@ export class Conversation {
   }
 
   tap(): void {
+    const now = Date.now();
+    if (now - this.lastTapAt < (this.deps.doubleTapMs ?? 0)) return;
+    this.lastTapAt = now;
     const { phase } = this.state.get();
     if (phase === 'thinking') {
       // Never abort or disrupt an in-flight Gmail send RPC.
@@ -179,7 +190,12 @@ export class Conversation {
       return;
     }
     this.deps.cues.tap();
-    if (phase === 'idle') this.start();
+    if (phase === 'idle') {
+      // Started but not yet saying anything (VoiceOver is still talking): a tap
+      // means "let me talk".
+      if (this.running) this.skipSpeech = true;
+      else this.start();
+    }
     else if (phase === 'speaking') {
       const detectedAt = Date.now();
       this.cutOff = true;
@@ -304,6 +320,7 @@ export class Conversation {
     const partial = this.dictating || this.bargeInTriggered ? this.deps.listener.partial?.() ?? '' : '';
     const prevStatus = this.state.get().status;
     this.deps.cues.home?.();
+    this.lastTapAt = -Infinity;
 
     const homeEpoch = ++this.epoch;
     this.running = false;
@@ -386,6 +403,7 @@ export class Conversation {
   }
 
   private halt(paused: boolean, detectedAt?: number): void {
+    this.lastTapAt = -Infinity;
     const partial = this.dictating ? this.deps.listener.partial?.() : '';
     const prevStatus = this.state.get().status;
     this.epoch++;
@@ -552,7 +570,13 @@ export class Conversation {
         turn = thought.value;
       }
     } else {
-      turn = this.deps.brain.opener(resumed);
+      // Thrown from here, nothing would ever mark the conversation as over.
+      try {
+        turn = this.deps.brain.opener(resumed);
+      } catch (e) {
+        console.warn('[conversation] opener', e);
+        turn = { say: 'Sorry, something went wrong on my end. Tap to try again.', then: 'end' };
+      }
     }
 
     // The listen this turn answers, so a delay can be traced to its stage.
@@ -721,7 +745,7 @@ export class Conversation {
         // The mic dropped out after the tone (Bluetooth, a route change) with
         // nothing heard. It is back, and only the tone can tell them so.
         const onReopened = () => {
-          cued = !cueOnReady;
+          cued = !this.deps.cues.ready;
           cueNow();
         };
 
@@ -733,6 +757,9 @@ export class Conversation {
         const promoted = fromBargeIn && this.deps.listener.promoteBargeInToListen
           ? this.deps.listener.promoteBargeInToListen(nextMode, this.deps.brain.hints(), onReady, listenOpts)
           : null;
+        // The microphone that heard them over Tyto has gone: open another, and
+        // give the tone so they know to say it again.
+        if (fromBargeIn && !promoted) cued = !this.deps.cues.ready;
         // A tap while the mic was still being set up had nothing to finish yet.
         // It means the same as a tap with nothing said.
         const result: ListenResult = this.finishedByTap && !promoted
@@ -747,8 +774,9 @@ export class Conversation {
           missedOnce = false;
           micRetried = false;
           // "Don't archive that" with its start missing is "archive that".
-          // Asked once: in a noisy place the second time is taken as said.
-          if (result.lostStart && !askedAgain && nextMode !== 'dictation' && couldDoHarm(result.text)) {
+          // The same when the end is missing. Asked once: in a noisy place the
+          // second time is taken as said.
+          if ((result.lostStart || result.cutShort) && !askedAgain && nextMode !== 'dictation' && couldDoHarm(result.text)) {
             askedAgain = true;
             turn = { say: 'I missed part of that. Say it again?', listen: nextMode };
             continue;
