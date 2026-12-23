@@ -118,7 +118,7 @@ const SAYS_NOW = /^(?:(?:so|and|ok|okay|right|wait) )*(?:what(?:'s|s| is| does)?
 // They're off to do something else about it, not unhappy with the wording.
 const WALKING_AWAY = /\b(?:leave (?:it|that)|never ?mind|forget|don't bother|not bother(?:ing)?|(?:i'll|i will) (?:just )?(?:text|call|ring|phone|tell|see|do it))\b/;
 // "Try again": whatever just failed, not the writing from scratch.
-const ONCE_MORE = /^(?:(?:ok|okay|yes|yeah|please|just|now|well|um|uh|right|can you|could you|let's) )*(?:(?:try|do) (?:(?:it|that|this) )?(?:again|once more|one more time)|(?:try|have|give (?:it|that)) another (?:go|try|shot)|try (?:sending|to send)(?: (?:it|that))?(?: again)?|retry(?: (?:it|that))?)(?: (?:please|now|then|for me))*$/;
+export const ONCE_MORE = /^(?:(?:ok|okay|yes|yeah|please|just|now|well|um|uh|right|can you|could you|let's) )*(?:(?:try|do) (?:(?:it|that|this) )?(?:again|once more|one more time)|(?:try|have|give (?:it|that)) another (?:go|try|shot)|try (?:sending|to send)(?: (?:it|that))?(?: again)?|retry(?: (?:it|that))?)(?: (?:please|now|then|for me))*$/;
 const VERIFY_ADDRESS = new Set([
   'spell', 'spell it', 'spell the address', 'spell email', 'spell the email', 'spell their address',
   'spell recipient', 'spell the recipient', 'verify address', 'verify the address', 'check address',
@@ -378,6 +378,7 @@ export class Composer {
   // What "try again" means: a remark that couldn't be worked on, or a send that
   // certainly didn't leave. Forgotten once anything else is said.
   private retry: { remark: string } | 'send' | null = null;
+  private lookupFailed = '';
   private warnings: string[] = [];
   // Warnings about the wording that they have already heard in full.
   private warned = new Set<string>();
@@ -1258,6 +1259,8 @@ export class Composer {
     if (said.split(' ').length > 2 && /^(?:(?:and|so|wait|um|but) )*(?:who|who's|what|what's|when|where|how|why|which|is|are|does|did|have|has)\b/.test(said)) {
       return { say: "I don't know who it's for yet. What's their name?" };
     }
+    // The lookup failed and they want it done again; "try again" is nobody's name.
+    if (this.lookupFailed && ONCE_MORE.test(said)) return this.findRecipient(this.lookupFailed, expectedTurnSeq);
     const name = said.replace(/^(?:to|it'?s|it is|send it to|email|it goes to)\s+/, '');
     return this.findRecipient(spelledName(text) ?? name, expectedTurnSeq);
   }
@@ -1267,6 +1270,7 @@ export class Composer {
     this.greetAs = firstWord(raw);
     const asEmail = looksLikeEmail(raw) ? raw.trim().toLowerCase() : spokenToEmail(raw);
     if (asEmail) return this.setRecipient({ name: '', email: asEmail, score: 0 }, raw, expectedTurnSeq);
+    this.lookupFailed = '';
     const whole = joinSpelledLetters(raw);
     const { name, hint } = splitPerson(whole.replace(/^our (?=\S)/i, ''));
     this.askedFor = name;
@@ -1285,6 +1289,7 @@ export class Composer {
         return { say: 'That recipient lookup is no longer current.' };
       }
       this.step = 'to';
+      this.lookupFailed = raw;
       return { say: "I couldn't look them up just now. What's their email address?" };
     }
     if (this.moved(startVersion, expectedTurnSeq)) {
