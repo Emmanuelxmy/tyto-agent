@@ -3,7 +3,7 @@ import { ai } from './ai/client';
 import { manageSubscription, PAYWALL_ENABLED } from './billing/subscription';
 import { authStore, getAccountId, signOut } from './auth/google';
 import { Assistant } from './brain/assistant';
-import { Conversation } from './brain/conversation';
+import { Conversation, DOUBLE_TAP_MS } from './brain/conversation';
 import { type DraftStore, secureDraftStore } from './brain/draftStore';
 import { type PendingSendStore, securePendingSendStore } from './brain/pendingSend';
 import { SendSignal } from './brain/sendSignal';
@@ -226,6 +226,7 @@ export async function adoptAccount(): Promise<void> {
 const KEEP_AWAKE_TAG = 'tyto-conversation';
 
 export const conversation = new Conversation({
+  doubleTapMs: DOUBLE_TAP_MS,
   speaker,
   listener,
   cues: {
