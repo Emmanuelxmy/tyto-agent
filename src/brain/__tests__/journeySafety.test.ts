@@ -256,7 +256,7 @@ async function walker() {
   // Everywhere their words can still be got back from.
   const holders = () => {
     const c = composer();
-    const work = (w: any) => (w ? [w.draft?.body, w.draft?.subject, w.held, w.originalDictation, w.pendingMessage, ...(w.versions ?? []).map((v: any) => v.body), ...(w.undone ?? []).map((v: any) => v.body)] : []);
+    const work = (w: any) => (w ? [w.draft?.body, w.draft?.subject, w.held, w.originalDictation, w.pendingMessage, ...(w.versions ?? []).flatMap((v: any) => [v.body, v.original]), ...(w.undone ?? []).map((v: any) => v.body)] : []);
     return {
       kept: [...(c.step ? work(c) : []), ...c.parked.flatMap(work), (a as any).heldBody, (a as any).fragment, world.stored(), ...world.attempts.filter((x) => x.accepted).map((x) => x.body)].join(' ').toLowerCase(),
       thrown: work(c.thrown).join(' ').toLowerCase(),

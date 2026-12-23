@@ -54,6 +54,7 @@ export interface SavedDraft {
   replyNote: string;
   duplicateRisk: boolean;
   attempt: SendIdentifiers | null;
+  attemptOf?: string; // the wording it carried, when the draft has changed since
   // What the phone put in from an email, so it is blanked out for the AI again.
   filled?: Filled[];
   // Drafts set aside behind this one, oldest first.
@@ -235,7 +236,7 @@ function fallbackSubject(text: string): string {
 }
 
 // An earlier wording, with what they had said by then.
-type Version = Draft & { said: string[] };
+type Version = Draft & { said: string[]; original: string };
 
 // A new email's words, plus everything they've asked to change since.
 interface Work {
@@ -788,7 +789,7 @@ export class Composer {
     }
     // Starting again, with no new words yet: the last ones are kept.
     const before = w.step === 'message' && !w.held && !w.draft.body ? w.versions[w.versions.length - 1] : undefined;
-    if (before) return this.saved({ ...w, step: 'confirm', draft: { ...w.draft, subject: w.draft.reply ? w.draft.subject : before.subject, body: before.body }, originalDictation: before.body });
+    if (before) return this.saved({ ...w, step: 'confirm', draft: { ...w.draft, subject: w.draft.reply ? w.draft.subject : before.subject, body: before.body }, originalDictation: before.original || before.body });
     const step = w.step === 'message' || w.step === 'body' ? w.step : 'confirm';
     if (step === 'confirm' && !w.draft.body) return null;
     return {
@@ -798,7 +799,8 @@ export class Composer {
       held: w.held,
       replyNote: w.replyNote,
       duplicateRisk: w.duplicateRisk,
-      attempt: w.lastSendAttempt && w.attemptOf === wordingOf(w.draft) ? w.lastSendAttempt : null,
+      attempt: w.lastSendAttempt,
+      ...(w.lastSendAttempt && w.attemptOf !== wordingOf(w.draft) ? { attemptOf: w.attemptOf } : {}),
       ...(w.filled.length ? { filled: w.filled } : {}),
     };
   }
@@ -813,6 +815,7 @@ export class Composer {
 
   private loadOne(saved: SavedDraft): void {
     this.restore(saved.draft, { ambiguous: saved.duplicateRisk, identifiers: saved.attempt });
+    if (saved.attemptOf !== undefined) this.attemptOf = saved.attemptOf;
     this.step = saved.step;
     this.pendingMessage = saved.waiting ?? '';
     this.originalDictation = saved.original;
@@ -1567,7 +1570,7 @@ export class Composer {
   }
 
   private version(): Version {
-    return { subject: this.draft.subject, body: this.draft.body, said: [...this.said] };
+    return { subject: this.draft.subject, body: this.draft.body, said: [...this.said], original: this.originalDictation };
   }
 
   private goBack(toFirst: boolean): Turn {
@@ -1590,6 +1593,7 @@ export class Composer {
   private show(version: Version): void {
     this.warned.clear(); // other wording, so say again anything it needs checking for
     this.said = [...version.said];
+    if (version.original) this.originalDictation = version.original;
     this.draft.body = version.body;
     if (!this.draft.reply) this.draft.subject = version.subject;
     this.draftVersion += 1;
