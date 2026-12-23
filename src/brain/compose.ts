@@ -1758,11 +1758,7 @@ export class Composer {
       return { turn: this.keepReview(review, currentTurnSeq, this.verifyAddressTurn(said, '')) };
     }
     if (SPELL_SUBJECT.has(said)) {
-      return {
-        turn: {
-          say: `Subject spelled: ${spellLiteral(this.draft.subject)}. `,
-        },
-      };
+      return { turn: this.keepReview(review, currentTurnSeq, { say: `Subject spelled: ${spellLiteral(this.draft.subject)}.` }) };
     }
     if (USE_ORIGINAL.has(said) && this.originalDictation) {
       this.keepVersion();

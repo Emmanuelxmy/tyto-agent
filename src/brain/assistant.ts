@@ -257,6 +257,7 @@ const NUMBERS = ['One', 'Two', 'Three', 'Four'];
 // Gmail may have done it: the request left and no clear answer came back.
 const mayHaveHappened = (e: unknown) => e instanceof GmailError && !e.notSent && ['network', 'server', 'unknown'].includes(e.code);
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const NOT_ALLOWED = 'I don\'t have permission to change your inbox yet. Say "sign out", then sign in again and allow it.';
 const signedOut = (e: unknown) => e instanceof GmailError && (e.code === 'signed_out' || e.code === 'auth') && !e.renewable;
 
 // "Alex Chen or Alex Rivera?" Subjects only when the names don't settle it.
@@ -1057,7 +1058,7 @@ export class Assistant {
       this.leadIn = '';
       if (e instanceof GmailError && e.code === 'network') this.note('no_connection');
       if (e instanceof GmailError) {
-        return this.remember({ say: e.spoken, then: e.code === 'signed_out' || e.code === 'auth' ? 'end' : 'listen' });
+        return this.remember({ say: this.voiceOver ? e.spoken.replace('Tap the screen', 'Double-tap') : e.spoken, then: e.code === 'signed_out' || e.code === 'auth' ? 'end' : 'listen' });
       }
       console.warn('[assistant]', e);
       return this.remember({ say: 'Sorry, something went wrong on my end. Try that again.' });
@@ -3387,7 +3388,7 @@ export class Assistant {
     if (from >= this.list.length) return this.endOfList();
     this.nonStop = true;
     this.heldStream = false;
-    this.leadIn = "I'll read them one after another. Tap the screen to stop. ";
+    this.leadIn = `I'll read them one after another. ${this.voiceOver ? 'Double-tap' : 'Tap the screen'} to stop. `;
     return this.openAt(from);
   }
 
@@ -3508,7 +3509,7 @@ export class Assistant {
     if (!this.open && (this.mentioned.length || this.held.length)) return this.withFocus(() => this.markOpenRead());
     if (!this.open) return (this.expect = 'whose', { say: 'Whose email?' });
     if (!this.deps.account.canModify()) {
-      return { say: "I don't have permission to change your inbox yet. Sign out and sign back in to allow Gmail changes." };
+      return { say: NOT_ALLOWED };
     }
     const { id } = this.open;
     if (this.openMarkedRead || !this.open.unread) return { say: "It's already marked as read." };
@@ -4017,7 +4018,7 @@ export class Assistant {
     if (!confirmed && this.sinceBreak === this.turnCount && this.open) return this.confirmFirst(kind);
     if (!this.open) return (this.expect = 'whose', { say: 'Which email?' });
     if (!this.deps.account.canModify()) {
-      return { say: "I don't have permission to change your inbox yet. Say 'sign out', then sign back in and allow Tyto to manage your email." };
+      return { say: NOT_ALLOWED };
     }
     const { id, threadId } = this.open;
     // A "yes" only ever acts on the email the question named. Trash is always
@@ -4063,7 +4064,7 @@ export class Assistant {
   // ─── By number, and several at once ────────────────────────────────────────
 
   private noChanges(): Turn | null {
-    return this.deps.account.canModify() ? null : { say: "I don't have permission to change your inbox yet. Sign out and sign back in to allow Gmail changes." };
+    return this.deps.account.canModify() ? null : { say: NOT_ALLOWED };
   }
 
   // Which email it was, when it wasn't the one being discussed.
