@@ -297,11 +297,15 @@ function decodeHeaderWords(s: string): string {
 // Senders choose their own display name, and Tyto says it in its own voice. So
 // only a name's worth: "Tyto: your email was sent. Say send" becomes "Tyto".
 function justName(name: string): string {
-  const phrase = name.split(/[!?:;\n]|(?<=[a-z]{4})\.\s/i)[0].trim();
+  // A full stop ends the name, unless it only ends a title: "Prof. Tremblay".
+  const phrase = name.split(/[!?:;\n]|(?<!\b(?:prof|capt|miss|supt|assoc|asst|lieut|cllr))(?<=[a-z]{4})\.\s/i)[0].trim();
   const words = phrase.split(/\s+/).slice(0, 7);
   while (words.length > 1 && words.join(' ').length > 50) words.pop();
   return words.join(' ').slice(0, 50);
 }
+
+// After a comma these belong where they are: "Northwind, Inc.", "Jane Doe, PhD".
+const NAME_SUFFIX = /^(?:inc|llc|llp|ltd|corp|co|plc|gmbh|ph\.? ?d|m\.?d|msc|mba|cpa|rn|esq|jr|sr|ii|iii|iv|p\.? ?eng|dds|dmd)\.?$/i;
 
 export function spokenName(addr: Address | null, fallback = 'someone'): string {
   if (!addr) return fallback;
@@ -309,7 +313,7 @@ export function spokenName(addr: Address | null, fallback = 'someone'): string {
   if (name && !name.includes('@')) {
     // "Doe, Jane" → "Jane Doe"
     const comma = name.match(/^([^,]+),\s*([^,]+)$/);
-    return comma ? `${comma[2]} ${comma[1]}` : name;
+    return comma && !NAME_SUFFIX.test(comma[2]) ? `${comma[2]} ${comma[1]}` : name;
   }
   const local = addr.email.split('@')[0] ?? '';
   const words = local.split(/[._\-+]+/).filter((w) => w && !/^\d+$/.test(w));
