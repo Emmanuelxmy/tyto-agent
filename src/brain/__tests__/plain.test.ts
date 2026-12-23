@@ -200,3 +200,19 @@ describe('from a second look at how people talk', () => {
     expect(w.mail.sent).toHaveLength(0);
   });
 });
+
+describe('an answer that is there in other words', () => {
+  const ask = async (q: string, body: string) => {
+    const w = makeDeps({ emails: [{ id: 'a', from: 'Abena Owusu <abena@example.com>', subject: 'Venue viewing', minutesAgo: 60, body }], ai: { interpret: async () => ({ command: q.includes('who') ? { kind: 'look', text: 'living', also: ['tenant', 'lodger'] } : { kind: 'look', text: 'place', also: ['address', 'at', 'venue'] } }) } } as any);
+    const a = new Assistant(w.deps);
+    (await a.handle('read the one from abena')).onSpoken?.('done');
+    return (await a.handle(q)).say;
+  };
+  it('gives the address when asked where', async () => {
+    expect(await ask('where exactly is the place', "The hall can be viewed on Saturday at 10am. It's the Palm Court, 14 Cedar Road, behind the filling station. They want half as deposit.")).toMatch(/14 Cedar Road/);
+  });
+  it('never says it is missing when it could be there', async () => {
+    const said = await ask("and who's living there", "The room is still going. You'd be flatting with me, Jess and a greyhound called Noodle.");
+    expect(said).toMatch(/could be missing it/);
+  });
+});

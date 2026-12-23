@@ -1595,11 +1595,20 @@ export class Assistant {
     const sums = new Set(detailsIn(message, this.now).filter((d) => d.kind === 'amount').map((d) => d.sentence));
     const near = all.map((s) => ({ s, hits: hints.filter((w) => mentions(s, w)).length + ((money ? sums.has(s) : /\bhow (?:many|long|late)\b/.test(this.heardNow) && /\d/.test(s)) ? 1 : 0) }));
     const best = Math.max(0, ...near.map((x) => x.hits));
+    // "Where exactly is it?": the line with the address, not one that merely
+    // shares a word with the question.
+    if (/^(?:(?:and|so|but|ok|okay|before that|wait|hang on) )*(?:where|what(?:'s| is) the address)\b/.test(this.heardNow)) {
+      const places = [...new Set(detailsIn(message, this.now).filter((d) => d.kind === 'place').map((d) => d.sentence))];
+      if (places.length === 1 && !near.some((x) => x.hits === best && x.s === places[0])) return { say: quote(places) };
+    }
     if (best && (also.length || open)) return { say: quote(near.filter((x) => x.hits === best).map((x) => x.s)) };
     // "What time?", "how much?": the one sentence that has such a thing in it.
     const kind = /\bwhat time\b/.test(this.heardNow) ? 'time' : /\b(?:how much|price|cost)\b/.test(this.heardNow) ? 'amount' : /\b(?:where|address)\b/.test(this.heardNow) ? 'place' : /\b(?:phone |his |her |their )number\b/.test(this.heardNow) ? 'number' : null;
     const having = kind ? [...new Set(detailsIn(message, this.now).filter((d) => d.kind === kind).map((d) => d.sentence))] : [];
     if (having.length && having.length <= 2) return { say: quote(having) };
+    // The answer can be there in other words ("with me, Jess and a greyhound"
+    // for who lives there), so don't say it isn't.
+    if (/\b(?:who|why|how)\b/.test(this.heardNow)) return { say: `I don't see that in ${spokenName(message.from)}'s email, but I could be missing it. Say "read it" to hear it all.` };
     return { say: `I don't see ${open ? 'that' : text} in ${spokenName(message.from)}'s email.` };
   }
 
