@@ -25,7 +25,7 @@ const ASKS: { kind: OrientKind; sure: boolean; said: RegExp }[] = [
   { kind: 'where', sure: true, said: new RegExp(`^(?:(?:where|wear) am i (?:in|on|with) (?:this|the|my|these) ?(?:e-?mails?|message|reply|app|list|inbox|draft)?|(?:where|wear) (?:was|were) (?:i|we)|(?:i(?:ve| have)? )?lost (?:my place|track|track of (?:this|where i am))|what was i (?:just )?(?:doing|up to|in the middle of)|which (?:e-?mail|message|one) (?:is this|am i on|is open|are we on|am i in)|what (?:e-?mail|message) (?:is this|am i on|is open|are we on)|what (?:am i|are we) (?:on|in|looking at))$`) },
   { kind: 'where', sure: false, said: new RegExp(`^(?:(?:where|wear|were)${HELL} am i(?: at| up to)?|where are we(?: at| up to)?|what${HELL}(?:s| is)${HELL} (?:going on|happening)|what am i doing|what are we doing|(?:im|i am) (?:a bit |so |totally |completely |really |all |very )?(?:lost|confused|muddled|disoriented|mixed up)(?: here)?|i (?:dont|do not|have no idea) ?(?:know|understand|have a clue)? (?:where i am|whats (?:going on|happening)|what is (?:going on|happening))|ive no idea (?:where i am|whats (?:going on|happening))|(?:im|i am) not sure (?:where i am|whats (?:going on|happening))|where (?:do|does) (?:things|we|it) stand|whats the (?:situation|state of play))$`) },
   { kind: 'worked', sure: false, said: new RegExp(`^(?:did ${IT} (?:just )?(?:work|take|register|stick|save|change|do it|do anything|happen)|(?:has|have) ${IT} (?:worked|registered|saved|changed|taken)|is ${IT} (?:done|sorted|changed|fixed|saved|in|on|okay|ok)|did you (?:manage to )?(?:get|do|change|fix|save|catch|add|put|manage|delete|archive|understand) (?:${IT}|all (?:of )?that|any of that|all that|what i said)(?: in)?|(?:have|has) you (?:done|changed|fixed|saved|got|added) ${IT}|have you got (?:that|all that|it))$`) },
-  { kind: 'next', sure: false, said: /^(?:what (?:am i|are we) (?:supposed|meant) to (?:do|say|be doing|be saying)(?: next)?|what (?:do|should|shall|must) i (?:do|say|press)(?: next)?|what now|now what|and now|(?:and )?then what|what happens (?:now|next)|what do you (?:want|need)(?: from me| me to (?:do|say))?|(?:what do you want )?what are you waiting for|what are you asking(?: me)?|what was the question|whats the question|what did you ask(?: me)?|(?:i )?(?:dont|do not) (?:know|understand) what (?:to|i(?:m| am) (?:supposed|meant) to) (?:do|say)(?: next)?|(?:im|i am) stuck|whats next for me)$/ },
+  { kind: 'next', sure: false, said: /^(?:what (?:am i|are we) (?:supposed|meant) to (?:do|say|be doing|be saying)(?: next)?|what (?:do|should|shall|must) i (?:do|press)(?: next)?|what (?:do|must) i say(?: next)?|what now|now what|and now|(?:and )?then what|what happens (?:now|next)|what do you (?:want|need)(?: from me| me to (?:do|say))?|(?:what do you want )?what are you waiting for|what are you asking(?: me)?|what was the question|whats the question|what did you ask(?: me)?|(?:i )?(?:dont|do not) (?:know|understand) what (?:to|i(?:m| am) (?:supposed|meant) to) (?:do|say)(?: next)?|(?:im|i am) stuck|whats next for me)$/ },
 ];
 
 // What a second request in the same breath starts with. "Are you there read me
@@ -63,7 +63,7 @@ export function orientAsked(heard: string, doing: Moment['doing']): OrientAsk | 
   const words = said.split(' ');
   if (!said || words.length > 24) return null;
   // "Hello" is how a message starts.
-  if (doing === 'dictating' && /^(?:hello ?|hi ?)+$/.test(said)) return null;
+  if (doing === 'dictating' && /^(?:(?:hello|hi|hey|hiya|there|sorry|oh) ?)+$/.test(said)) return null;
   const certain = (ask: { kind: OrientKind; sure: boolean }) => doing !== 'dictating' || ask.sure;
   // "Where was I?" in the middle of writing means the words.
   const meant = (kind: OrientKind, way: string): OrientKind => (kind === 'where' && (doing === 'dictating' || doing === 'review' || doing === 'ready') && /\b(?:where (?:was|were) (?:i|we)|lost my place)\b/.test(way) ? 'saying' : kind);
@@ -213,7 +213,7 @@ function listening(m: Moment): string {
 }
 
 function saying(m: Moment): string {
-  if (m.draft?.words) return `So far: “${tail(m.draft.words)}”. ${m.doing === 'recipient' || !m.draft.to ? "Who's it for?" : m.doing === 'dictating' ? 'Carry on.' : 'Not sent yet.'}`;
+  if (m.draft?.words) return `So far: “${tail(m.draft.words)}”. ${m.doing === 'recipient' || !m.draft.to ? "Who's it for?" : m.doing === 'dictating' ? 'Carry on.' : m.draft.mayHaveGone ? "I can't tell whether it went." : 'Not sent yet.'}`;
   if (drafting(m)) return state(m);
   return m.lastAsked ? `You said: “${tail(m.lastAsked, 15)}”.` : `Nothing yet. ${state(m)}`;
 }

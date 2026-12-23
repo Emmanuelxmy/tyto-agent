@@ -133,7 +133,7 @@ describe('when a send fails', () => {
     const failed = await a.handle('send');
     failed.onSpoken?.('done');
     expect(failed.say).toBe(
-      'Connection dropped. I can\'t tell if that sent. Let\'s check Sent before trying again. I kept your draft. Say "check sent", "read it back", or "cancel".',
+      'Connection dropped. I can\'t tell if that sent. Let\'s check Sent before trying again. I kept your draft. Say "check sent".',
     );
     expect((await a.handle('send')).say).toMatch(/duplicate/i);
     expect(mail.sent).toHaveLength(0);
@@ -249,9 +249,9 @@ describe('writing email', () => {
     const a = new Assistant(deps);
     await say(a, 'email sarah', 'running late');
     mail.failSendOnce(new GmailError('rate', 429));
-    expect((await a.handle('send')).say).toMatch(/Your draft is safe\. Say "read it back"/);
+    expect((await a.handle('send')).say).toMatch(/Your draft is safe\. Say "try again"/);
     expect(mail.sent).toHaveLength(0);
-    await say(a, 'read it back');
+    await say(a, 'try again');
     expect((await a.handle('send')).say).toBe('Sent to Sarah Jones.');
     expect(mail.sent).toHaveLength(1);
   });

@@ -1561,7 +1561,7 @@ export class Assistant {
   // read back rather than described.
   private checkable(ask: OrientAsk, m: Moment): Promise<Turn> | Turn | null {
     const unsure = m.draft?.mayHaveGone || m.send?.kind === 'send_unsure';
-    if (ask.kind === 'sent' || (ask.kind === 'worked' && m.last?.kind === 'send_unsure')) {
+    if (ask.kind === 'sent' || (ask.kind === 'worked' && unsure && (!m.last || m.last.kind === 'send_unsure'))) {
       if (this.composer.active) return unsure ? this.checkSent(this.composer.unconfirmed?.draft, this.composer.unconfirmed?.identifiers) : null;
       if (unsure || !m.send) return this.checkSent();
     }
@@ -3852,11 +3852,11 @@ export class Assistant {
         this.emitSend('unknown', draft, identifiers);
         if (e instanceof GmailError && e.code === 'network') {
           return {
-            say: 'Connection dropped. I can\'t tell if that sent. I kept your draft. Let\'s check Sent before trying again: say "check sent".',
+            say: 'Connection dropped. I can\'t tell if that sent. Let\'s check Sent before trying again. I kept your draft. Say "check sent".',
           };
         }
         return {
-          say: 'I can\'t tell if that sent. I kept your draft. Let\'s check Sent before trying again: say "check sent".',
+          say: 'I can\'t tell if that sent. Let\'s check Sent before trying again. I kept your draft. Say "check sent".',
         };
       }
       await this.clearPendingSend();

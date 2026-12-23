@@ -1044,7 +1044,7 @@ export class Composer {
       this.invalidateReview();
       return {
         turn: {
-          say: "That came too soon, so I haven't acted on it. Say it again?",
+          say: "I caught something from before, so I haven't acted on it. Say it again?",
         },
       };
     }

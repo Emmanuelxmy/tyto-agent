@@ -60,7 +60,7 @@ export const sendSignal = new SendSignal({
   begin: () => cues.sendBegin(),
   pulse: () => cues.sendPulse(),
   success: () => cues.success(),
-  attention: () => cues.attention(),
+  attention: (status) => cues.attention(status),
   cancel: () => cues.sendCancel(),
 });
 

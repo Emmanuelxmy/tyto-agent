@@ -37,7 +37,7 @@ describe('knowing an orientation question when it is one', () => {
     const sure = (s: string) => orientAsked(normalize(s), 'dictating')?.sure;
     for (const s of ['are you listening', 'what was I saying', 'how do I get out of here', 'tyto where am I', 'have I sent it', 'which email am I on']) expect([s, sure(s)]).toEqual([s, true]);
     for (const s of ['where am I', 'what happened', 'did that work', 'are you there', 'did you get that', "I'm lost", 'what do I do']) expect([s, sure(s)]).toEqual([s, false]);
-    for (const s of ['hello', 'hello hello', 'are you there on Thursday', 'did you get that parcel I sent', 'what happened I waited an hour', 'where am I going to park', 'are you there tell me when you land']) expect([s, sure(s)]).toEqual([s, undefined]);
+    for (const s of ['hello', 'hello hello', 'hello there', 'hi there', 'are you there on Thursday', 'did you get that parcel I sent', 'what happened I waited an hour', 'where am I going to park', 'are you there tell me when you land']) expect([s, sure(s)]).toEqual([s, undefined]);
   });
 
   it('keeps what else was said in the same breath', () => {

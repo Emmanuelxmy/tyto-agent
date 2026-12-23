@@ -14,7 +14,7 @@ export interface SendCues {
   begin(): void;
   pulse(): void;
   success(): void;
-  attention(): void;
+  attention(status?: 'rejected' | 'unknown'): void;
   cancel?(): void;
 }
 
@@ -36,7 +36,7 @@ interface Timers {
   clear(handle: unknown): void;
 }
 
-const PULSE_AFTER_MS = 420; // lands right after the 315ms tactile buildup peak
+const PULSE_AFTER_MS = 3000; // when the screen says "Still sending"
 
 export class SendSignal {
   readonly store = createStore<SendEntry | null>(null);
@@ -99,7 +99,7 @@ export class SendSignal {
       resolvedAt: this.now(),
     });
     if (event.status === 'accepted') this.cues.success();
-    else this.cues.attention();
+    else this.cues.attention(event.status);
   }
 
   // The user said or chose something new. A settled receipt can go; a send
