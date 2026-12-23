@@ -38,8 +38,8 @@ const nameOf = (raw: string | undefined): string | null => {
 const READ = new RegExp(`^(?:read|open|play|hear)(?: (?:me|us))? ${NAME}(?:'s)?(?: ${ONE})?${ASIDE}$`);
 const TELL = [
   // "What's Alfie said", "what Keisha sayin", "what did Tracey send"
-  new RegExp(`^what(?:'s| is| has| did| does)? ${NAME} (?:been )?(?:say|said|says|saying|sayin|send|sent|sends|sending|ask|asks|asked|asking|want|wants|wanted|wanting|need|needs|write|wrote|written|after|on about)${ASIDE}$`),
-  new RegExp(`^(?:what'?s|what is|anything|owt|any word|any news|something) (?:new |come |came )?(?:in )?from ${NAME}${ASIDE}$`),
+  new RegExp(`^what(?:'s| is| has| did| does)? ${NAME} (?:been )?(?:say|said|says|saying|sayin|send|sent|sends|sending|ask|asks|asked|asking|want|wants|wanted|wanting|need|needs|write|wrote|written|after|(?:on|going on|talking|talkin|moaning|chatting|asking|writing) (?:about|bout))${ASIDE}$`),
+  new RegExp(`^(?:what'?s|what is|anything|owt|any word|any news|something) (?:new |come |came |important |urgent |interesting |good )?(?:in )?from ${NAME}${ASIDE}$`),
   new RegExp(`^(?:has|did) ${NAME} (?:sent?|e-?mail(?:ed)?|messaged?|write|written|been in touch|get in touch|got in touch)(?: (?:me|us))?(?: (?:anything|something|owt))?${ASIDE}$`),
   new RegExp(`^(?:tell me |and )what ${NAME} (?:says|said|wants|wanted|sent|wrote|is saying|is asking|asked)${ASIDE}$`),
 ];

@@ -9,6 +9,7 @@ import type { SpeakOutcome } from '../voice/speaker';
 import { agreedTo, approves, blankKind, blankOut, choose, couldBe, fill, hasBlank, hintsFor, kindName, madeUpGap, soft, type Filled, type Unfilled } from './details';
 import { matchCommand, normalize } from './commands';
 import { lostNegation, takenOutNot, unsaidNote } from './drift';
+import { asksWhoTo, dayToChange, saysIt, takesItBack, wantsToHear } from './plain';
 import { almostSend, isApproval, isExplicitSend, isLooseSend, sendsTo } from './sendWords';
 import { asName, closestWord, type Doubt, lettersFrom, memorySpellings, replaceWord, settleDoubt, spelledCorrection, type SpellingMemory, spellOut } from './spelling';
 import { applySwap, bare, countOf, isLiteral, mendDictation, swapIn, understand } from './speech';
@@ -93,7 +94,7 @@ const READ_BACK = new Set(['read it', 'read it back', 'read it again', 'read tha
 // "Um read it again", "read it me once more". Hearing it again changes nothing.
 export const asksForReadback = (text: string): boolean => {
   const { said, restarted } = understand(text);
-  if (SAYS_NOW.test(said)) return !restarted;
+  if (SAYS_NOW.test(said) || wantsToHear(said)) return !restarted;
   const plain = bare(said).replace(/ (?:once more|one more time|again|back)$/, '');
   return !restarted && /^(?:read|say|play) (?:(?:it|that|the draft|the whole thing)(?: (?:back|to|for))?(?: me)?|me (?:it|that|the draft))$/.test(plain);
 };
@@ -105,7 +106,7 @@ const CHECK_SENT = new Set(['check sent', 'check my sent', 'check sent folder', 
 // "Did it go?", "has my reply been sent", "did that work". About whether it has
 // left, however it's put. The phone knows; the AI can only guess, and a wrong
 // "not yet" is how somebody sends a thing twice.
-const DID_IT_GO = /^(?:(?:wait|sorry|so|and|but|ok|okay|um|uh|oh|hang on|hold on|just checking|tell me) )*(?:(?:did|has|have|was|is) (?:it|that|this|you|(?:the|my|that) (?:e-?mail|reply|message|one)) (?:just |actually |definitely |already |now )*(?:go|gone|went|send|sent|been sent|work|worked|get sent|got sent|going|go off|go out|gone off|gone out|go through|gone through)(?: (?:it|that|my (?:e-?mail|reply)|off|through|out))?|(?:did|has|have) (?:she|he|they|\S+) (?:get|got|gotten|receive|received) (?:it|that|this|my reply))(?: (?:yet|ok|okay|then|now|or not|to (?:him|her|them)))*$/;
+export const DID_IT_GO = /^(?:(?:wait|sorry|so|and|but|ok|okay|um|uh|oh|hang on|hold on|just checking|tell me) )*(?:(?:did|has|have|was|is) (?:it|that|this|you|(?:the|my|that) (?:e-?mail|reply|message|one)) (?:just |actually |definitely |already |now )*(?:go|gone|went|send|sent|been sent|work|worked|get sent|got sent|going|go off|go out|gone off|gone out|go through|gone through)(?: (?:it|that|my (?:e-?mail|reply)|off|through|out))?|(?:did|has|have) (?:she|he|they|\S+) (?:get|got|gotten|receive|received) (?:it|that|this|my reply))(?: (?:yet|ok|okay|then|now|or not|to (?:him|her|them)))*$/;
 // "Done, I have sent it": the AI can't send, so it's never repeated.
 const SAYS_SENT = /\b(?:i(?:'ve| have)?|we(?:'ve| have)?|it(?:'s| is| has| was)?|that(?:'s| is| has| was)?|(?:e-?mail|reply|message|draft)(?: is| has| was)?)(?: (?:now|just|been|already|all))* (?:sent|gone|delivered)\b/i;
 const ABOUT_SENDING = /\b(?:sent|send|sending|gone|went|not yet|received|delivered|got it)\b/i;
@@ -1764,7 +1765,7 @@ export class Composer {
     if (FIRST_VERSION.test(said)) return { turn: this.goBack(true) };
     // "Wait, who am I replying to again?" Answered here, at once, and the
     // draft they've already heard stays ready to send.
-    if (WHO_TO.test(said)) return { turn: this.keepReview(review, currentTurnSeq, { say: `${this.recipientWords()}.` }) };
+    if (WHO_TO.test(said) || asksWhoTo(said)) return { turn: this.keepReview(review, currentTurnSeq, { say: `${this.recipientWords()}.` }) };
     if (CHANGE_RECIPIENT.has(said)) {
       if (this.draft.reply) {
         return {
@@ -1783,7 +1784,7 @@ export class Composer {
       return { turn: { say: "Something changed while I was looking, so I didn't send it." } };
     }
     if (switched) return { turn: switched };
-    if (UNDO_CHANGE.test(said)) return { turn: this.goBack(false) };
+    if (UNDO_CHANGE.test(said) || takesItBack(said)) return { turn: this.goBack(false) };
     if (CHANGE.has(said)) {
       this.step = 'change';
       return { turn: { say: 'What should I change?' } };
@@ -1799,6 +1800,11 @@ export class Composer {
     if (BLOCKED_SEND_PHRASE.test(said) && (said.split(' ').length <= 6 || !this.ai.canReview?.())) {
       if (/\b(?:don't|dont|do not|never|not)\b/.test(said)) return { turn: { say: "Okay, I won't." } };
       return { turn: { say: this.duplicateRisk ? this.blockedSendMessage(lastOutcome) : "I can only send it as it is, right now, so it hasn't gone." } };
+    }
+    const wondered = saysIt(said);
+    if (wondered) {
+      const has = `${this.draft.body}`.split(/(?<=[.!?])\s+|\n+/).find((s) => wondered.split(' ').every((w) => countOf(s, w) > 0));
+      return { turn: this.keepReview(review, currentTurnSeq, { say: has ? `Yes. “${toSpeakable(has)}”` : `No, ${wondered} isn't in your ${this.draft.reply ? 'reply' : 'email'}.` }) };
     }
     const swapped = this.swapWords(said, text);
     if (swapped) return { turn: swapped };
@@ -2245,7 +2251,7 @@ export class Composer {
 
   // "I said fifteen, not fifty." Nothing else in the message can move.
   private swapWords(said: string, text: string): Turn | null {
-    const swap = swapIn(said);
+    const swap = swapIn(said) ?? dayToChange(said, `${this.draft.body} ${this.draft.reply ? '' : this.draft.subject}`);
     if (!swap) return null;
     const body = applySwap(this.draft.body, swap);
     const subject = this.draft.reply ? null : applySwap(this.draft.subject, swap);

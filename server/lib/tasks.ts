@@ -25,6 +25,12 @@ const TIERS: Record<Tier, { model: string; effort: Effort }> = {
 const WRITE_EFFORT = effortFrom(process.env.AI_WRITE_EFFORT, 'medium');
 const WRITING_TASKS = new Set(['draft', 'review', 'revise']);
 
+// How long Anthropic keeps the instructions ready after each use. They are the
+// same for everyone, so all callers share them. Five minutes is cheapest while
+// Tyto is quiet; from about a dozen sittings a day, AI_CACHE_TTL=1h costs less,
+// because the first request of a sitting no longer pays to put them back.
+const CACHE = { type: 'ephemeral', ...(process.env.AI_CACHE_TTL === '1h' ? { ttl: '1h' } : {}) } as const;
+
 const client = new Anthropic({ timeout: 20_000, maxRetries: 1 });
 
 // ─── Request shapes ──────────────────────────────────────────────────────────
@@ -602,7 +608,7 @@ async function ask<T extends z.ZodType>(system: string, user: string, schema: T,
     {
       model,
       max_tokens: 4000,
-      system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+      system: [{ type: 'text', text: system, cache_control: CACHE }],
       messages: [{ role: 'user', content: user }],
       output_config: { effort, format },
     },

@@ -114,9 +114,9 @@ describe('a send that certainly failed', () => {
 describe('words are never thrown away by "try again"', () => {
   it('does the change that could not be reached the first time', async () => {
     let up = false;
-    const t = setup({ 'make it friday': () => (up ? { kind: 'revise', draft: { subject: '', body: 'Friday works.' } } : null) });
+    const t = setup({ 'make it friday and sound keen': () => (up ? { kind: 'revise', draft: { subject: '', body: 'Friday works.' } } : null) });
     await t.reply();
-    expect(await t.say('make it friday')).toMatch(/hasn't changed/);
+    expect(await t.say('make it friday and sound keen')).toMatch(/hasn't changed/);
     up = true;
     expect(await t.say('try again')).toMatch(/Friday works/);
   });

@@ -7,12 +7,13 @@ import { stripAngleBrackets } from '../gmail/mime';
 import { type Address, shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, type FileAct, type Whose, isPauseRequest, matchCommand, normalize } from './commands';
-import { namedRequest } from './namedRequest';
+import { type NamedRequest, namedRequest } from './namedRequest';
 import { clocksIn, dayNow, detailsIn, hintsFor, madeUpGap } from './details';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
 import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VOICES_ARE } from '../voice/voices';
-import { asksForReadback, asSpoken, Composer, sentTo, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
+import { asksForReadback, asSpoken, Composer, DID_IT_GO, sentTo, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
+import { askedOf, asksWhatsNew, replyIn } from './plain';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
 import { differentSenders, isFrom, oneLetterOut, pick, pickByText, pickExactly, plainName, pickDescribed, soundsLikeSender } from './references';
 import { isAutomated } from '../gmail/contacts';
@@ -1184,6 +1185,8 @@ export class Assistant {
     if (!local && !heard.restarted) {
       const told = await this.tellByName(text, said) ?? (choice || wanted || (expected && !JUST_OFFERED.has(expected)) ? null : await this.aboutSomeone(text, heard.said));
       if (told) return told;
+      const settled = choice || wanted || expected === 'whose' || expected === 'topic' ? null : this.settled(text, heard.said);
+      if (settled) return settled;
     }
     // "Reply to…", "read me the one from…": the rest is on its way.
     if (!local && UNFINISHED_REQUEST.test(plain) && plain.split(' ').length <= 6) {
@@ -1658,6 +1661,13 @@ export class Assistant {
   private async aboutSomeone(text: string, said: string): Promise<Turn | null> {
     const asked = namedRequest(bare(said, true)) ?? namedRequest(bare(said));
     if (!asked) return null;
+    // "Read Toms": a recognizer leaves out the apostrophe. Their name as it was
+    // said is tried first, so James stays James.
+    const whole = await this.aboutNamed(text, asked);
+    return whole || asked.act === 'reply' || !/[a-z]{3}s$/.test(asked.name) ? whole : this.aboutNamed(text, { ...asked, name: asked.name.slice(0, -1) });
+  }
+
+  private async aboutNamed(text: string, asked: NamedRequest): Promise<Turn | null> {
     const { act, name } = asked;
     // Their name, not a word in an address: "read gmail" isn't somebody.
     const theirs = (m: MailSummary) => !!m.from && isFrom({ ...m, from: { ...m.from, email: '' } }, name);
@@ -1685,6 +1695,23 @@ export class Assistant {
       return this.openMessage(known[one], this.list.findIndex((r) => r.id === known[one].id));
     }
     return this.run({ kind: 'find', sender: name }, null);
+  }
+
+  // The rest of what needs no AI: answering the open email, asking when, where
+  // or how much of it when it plainly says, what's new, and whether it went.
+  private settled(text: string, said: string): Promise<Turn> | null {
+    if (asksWhatsNew(said)) return this.run({ kind: 'check_inbox' }, null);
+    if (DID_IT_GO.test(said) && this.justSent) return this.run({ kind: 'check_sent' }, null);
+    const open = this.open;
+    if (!open) return null;
+    const body = replyIn(said);
+    if (body) return this.run({ kind: 'reply', body: asSpoken(text, body) }, null);
+    // Somebody else they've heard about, by name, is another email's question.
+    const asked = askedOf(said, open, this.now);
+    if (!asked || this.known().some((m) => m.id !== open.id && said.split(' ').some((w) => w.length > 2 && !EVERYDAY.has(w) && isFrom(m, w)))) return null;
+    if (asked.kind === 'when') return this.run({ kind: 'ask', aspect: 'when', ...(asked.about ? { about: asked.about } : {}) }, null);
+    const also = asked.kind === 'amount' ? ['price', 'cost', 'total', 'amount', '£', '$'] : ['address', 'at'];
+    return Promise.resolve(this.lookUp(note(open), asked.about || (asked.kind === 'amount' ? 'price' : 'address'), also));
   }
 
   // ─── Never trapped in a draft ──────────────────────────────────────────────
@@ -1838,6 +1865,14 @@ export class Assistant {
     }
     const detail = stage === 'review' ? this.theirDetail(said) : null;
     if (detail) return detail;
+    const theirs = stage === 'review' && this.composer.isReply && this.replyingTo && !this.composer.owns(said) ? askedOf(said, this.replyingTo, this.now) : null;
+    // A thing named that is in their email and not in the reply: "what time do
+    // you close again?" Anything the reply mentions too could mean either.
+    if (theirs?.about && !theirs.about.split(' ').some((w) => mentions(this.composer.view()?.body ?? '', w))) {
+      if (theirs.kind === 'when') return this.aboutOriginal({ kind: 'ask', aspect: 'when', about: theirs.about });
+      this.composer.invalidateReview();
+      return { say: `${this.lookUp(note(this.replyingTo!), theirs.about).say} ${this.whereDraftWas()}`.trim() };
+    }
     const heard = stage === 'dictating' ? said : bare(understand(text).said);
     const asks = stage === 'review' && this.replyingTo && !this.composer.owns(said) && !this.composer.isEdit(said) && (THEIRS.test(said) || !this.deps.ai.canReview?.()) ? this.questionOf(heard) : null;
     if (asks && (asks.kind === 'which' || asks.kind === 'look')) {
