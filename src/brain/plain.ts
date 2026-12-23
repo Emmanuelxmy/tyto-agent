@@ -80,6 +80,14 @@ export function askedOf(said: string, m: MailMessage, now: number): Asked | null
   return lines.length <= 2 && sentencesOf(m.body).length > 0 ? { kind, about: '' } : null;
 }
 
+// "First, what did she charge?" said when it's their turn to dictate. Without
+// that first word it could be something to write, so it is left as dictation.
+const BEFORE_THAT = /^(?:(?:first|wait|hang on|hold on|before (?:that|i do|i start)|one (?:second|sec|minute|moment)|quickly) )+((?:what|when|where|how much|how many|which|did|does|has|was|is)\b.*\b(?:she|he|they)\b.*)$/;
+export function asksFirst(said: string): string | null {
+  const q = said.match(BEFORE_THAT)?.[1];
+  return q && q.split(' ').length <= 10 ? q : null;
+}
+
 // ─── What's new ──────────────────────────────────────────────────────────────
 
 const HELLO = '(?:(?:good )?(?:morning|afternoon|evening)|hello|hi|hiya|hey|oi|yo|right|ok|okay|so|now|then|quick|um|uh|tyto|well) ';

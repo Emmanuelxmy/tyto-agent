@@ -13,7 +13,7 @@ import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
 import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VOICES_ARE } from '../voice/voices';
 import { asksForReadback, asSpoken, Composer, DID_IT_GO, sentTo, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
-import { askedOf, asksWhatsNew, replyIn } from './plain';
+import { askedOf, asksFirst, asksWhatsNew, replyIn } from './plain';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
 import { differentSenders, isFrom, oneLetterOut, pick, pickByText, pickExactly, plainName, pickDescribed, soundsLikeSender } from './references';
 import { isAutomated } from '../gmail/contacts';
@@ -1856,6 +1856,18 @@ export class Assistant {
       return this.composer.redirectToPerson(who);
     }
 
+    // "First, what did she charge for stitching?" It's their turn to dictate,
+    // but that is asked of Tyto, about the person they're writing to.
+    const first = stage === 'dictating' && !this.composer.heldTail ? asksFirst(said) : null;
+    if (first) {
+      const them = this.composer.isReply ? this.replyingTo : await this.latestFrom(this.composer.draftTo);
+      if (!them) return { say: `I don't have an email from ${this.composer.draftName} to check. Go ahead.`, listen: 'dictation' };
+      const about = first.split(' ').filter((w) => w.length > 2 && !WHEN_WORDS.has(w) && !/^(?:she|he|they|how|did|was|has|for|the|you|which|where|charge|cost)$/.test(w)).join(' ');
+      const exact = askedOf(first, them, this.now);
+      const answer = exact?.kind === 'when' ? this.answerAbout(note(them), 'when', exact.about) : this.lookUp(note(them), exact?.about || about || 'price').say;
+      return { say: `${answer} ${this.whereDraftWas()}`.trim(), listen: 'dictation' };
+    }
+
     // "No, hang on, don't reply to Keith yet": not something to write to Keith.
     const off = stage === 'dictating' && !this.composer.heldTail
       ? said.match(/^(?:(?:no|oh|wait|hang on|hold on|actually|sorry|stop) )+(?:don't|dont|do not) (?:reply|write|answer|respond|e-?mail)(?: back)?(?: to)?(?: (?!yet\b|now\b|after\b)(\S+))?(?: (?:yet|just yet|now|after all))?(?: (?:i (?:want|need) to|i wanna|i'd rather|let me|let's) (.+))?$/) : null;
@@ -1977,6 +1989,16 @@ export class Assistant {
     if (!lines.length || lines.length > 2) return null;
     this.composer.invalidateReview();
     return { say: `${spokenName(m!.from)} wrote, ${spokenTime(m!.date, this.now)}: “${clip(lines.join(' ')).text}” ${this.whereDraftWas()}`.trim() };
+  }
+
+  private async latestFrom(email: string): Promise<MailMessage | null> {
+    try {
+      const [ref] = email ? await this.deps.mail.search(`from:${email}`, 1) : [];
+      const [m] = ref ? await this.deps.mail.summaries([ref]) : [];
+      return m ? await this.fetch(m) : null;
+    } catch {
+      return null;
+    }
   }
 
   private async emailFor(who: string): Promise<MailSummary | null> {

@@ -25,7 +25,7 @@ const LEADS = [
   `(?:that|it)(?:'?s| is) (?:all |just |very |really )?${GOOD}(?: now)?`, `(?:that |it |this )?(?:looks|sounds|reads) (?:all |very |really )?(?:good|great|fine|perfect|lovely|right|okay|ok|grand)`,
   "that'?ll do", "that'?s (?:(?:her|him|them|it|me|us|everything|all) done|everything|all|done|us|me)", "i(?:'?m| am) (?:happy|good|done)(?: with (?:it|that|this))?", 'i like (?:it|that)',
   'just', 'please do', 'please', 'do', 'finally', 'obviously', 'then', 'go ahead and', 'go ahead', 'go head and', 'go head', 'deadly', 'sound', 'go on and', 'go on', 'on ye go', 'on you go', 'you can go ahead and', 'you can', 'you may', 'so', 'thanks', 'thank you',
-  'off it goes', 'off you go', 'this one', 'that one', 'you', 'you go on and', 'you go ahead and', 'now you can', 'try again', 'yalla', 'canny', 'po', 'ya', ...FRIENDLY,
+  'off it goes', 'off you go', 'this one', 'that one', 'you', 'you go on and', 'you go ahead and', 'now you can', 'try again', 'yalla', 'canny', 'po', 'ya', "b'?y", ...FRIENDLY,
 ];
 const TAILS = ['please', 'now', 'then', 'already', 'thanks', 'thank you', 'cheers', 'for me', 'off', 'right now', 'right away', 'straight away', 'when you(?:\'re| are) ready', 'go on', 'yes', 'yeah', 'once more', 'innit', 'awa', 'lah', 'po', 'gwaan', ...FRIENDLY];
 const anyOf = (words: string[]) => [...words].sort((a, b) => b.length - a.length).join('|');

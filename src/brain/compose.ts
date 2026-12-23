@@ -106,6 +106,8 @@ const CHECK_SENT = new Set(['check sent', 'check my sent', 'check sent folder', 
 // "Did it go?", "has my reply been sent", "did that work". About whether it has
 // left, however it's put. The phone knows; the AI can only guess, and a wrong
 // "not yet" is how somebody sends a thing twice.
+// "Why won't it go?"
+const WHY_NOT = /^(?:(?:and|so|but|well|oh|ok|okay|then) )*(?:why|how come) (?:(?:won't|wont|didn't|hasn't|isn't|doesn't|can't|has|is|did) )?(?:it|that|this)(?: (?:not|won't|didn't|hasn't|isn't|just|still))* (?:go|gone|going|went|send|sent|sending|been sent)(?: (?:yet|then|off|now|through))*$/;
 export const DID_IT_GO = /^(?:(?:wait|sorry|so|and|but|ok|okay|um|uh|oh|hang on|hold on|just checking|tell me) )*(?:(?:did|has|have|was|is) (?:it|that|this|you|(?:the|my|that) (?:e-?mail|reply|message|one)) (?:just |actually |definitely |already |now )*(?:go|gone|went|send|sent|been sent|work|worked|get sent|got sent|going|go off|go out|gone off|gone out|go through|gone through)(?: (?:it|that|my (?:e-?mail|reply)|off|through|out))?|(?:did|has|have) (?:she|he|they|\S+) (?:get|got|gotten|receive|received) (?:it|that|this|my reply))(?: (?:yet|ok|okay|then|now|or not|to (?:him|her|them)))*$/;
 // "Done, I have sent it": the AI can't send, so it's never repeated.
 const SAYS_SENT = /\b(?:i(?:'ve| have)?|we(?:'ve| have)?|it(?:'s| is| has| was)?|that(?:'s| is| has| was)?|(?:e-?mail|reply|message|draft)(?: is| has| was)?)(?: (?:now|just|been|already|all))* (?:sent|gone|delivered)\b/i;
@@ -369,6 +371,7 @@ export class Composer {
   // Warnings about the wording that they have already heard in full.
   private warned = new Set<string>();
   private lastSendAttempt: SendIdentifiers | null = null;
+  private wouldNotGo = false; // the last try at sending this failed, and nothing left
   private attemptOf = ''; // the wording that attempt carried
 
   // A name Tyto is asking them to spell, and whether it has asked this draft.
@@ -511,6 +514,10 @@ export class Composer {
   // "Go back" means the previous wording while there is one.
   get canGoBack(): boolean {
     return (this.step === 'confirm' || this.step === 'change' || (this.step === 'message' && !this.held)) && this.versions.length > 0;
+  }
+
+  get draftTo(): string {
+    return this.step ? this.draft.to : '';
   }
 
   // Who the open draft is to, for saying so. Empty if nobody yet.
@@ -819,6 +826,7 @@ export class Composer {
     this.duplicateRisk = false;
     this.lastSendAttempt = null;
     this.retry = null;
+    this.wouldNotGo = false;
     this.warned.clear();
     this.affirmed = false;
     this.draftVersion += 1;
@@ -844,6 +852,7 @@ export class Composer {
     } else {
       this.lastSendAttempt = null;
       this.retry = 'send';
+      this.wouldNotGo = true;
     }
     this.invalidateReview();
   }
@@ -1800,6 +1809,9 @@ export class Composer {
     if (BLOCKED_SEND_PHRASE.test(said) && (said.split(' ').length <= 6 || !this.ai.canReview?.())) {
       if (/\b(?:don't|dont|do not|never|not)\b/.test(said)) return { turn: { say: "Okay, I won't." } };
       return { turn: { say: this.duplicateRisk ? this.blockedSendMessage(lastOutcome) : "I can only send it as it is, right now, so it hasn't gone." } };
+    }
+    if (WHY_NOT.test(said) && !this.duplicateRisk) {
+      return { turn: this.keepReview(review, currentTurnSeq, { say: this.wouldNotGo ? "I couldn't get it out last time. Say send and I'll try again." : "It hasn't gone because it's waiting for you. Just say send." }) };
     }
     const wondered = saysIt(said);
     if (wondered) {

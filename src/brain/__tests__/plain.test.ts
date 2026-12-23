@@ -134,3 +134,38 @@ describe('about their own draft', () => {
     expect(w.mail.sent).toHaveLength(1);
   });
 });
+
+describe('a question before dictating', () => {
+  const SELVI: FakeEmail[] = [{ id: 's', from: 'Selvi Raj <selvi@example.com>', subject: 'Blouse', minutesAgo: 60, body: 'The blouse is ready. My charge for stitching is 450 rupees. Come after four.' }];
+  const people = { selvi: [{ name: 'Selvi Raj', email: 'selvi@example.com', score: 9 }] };
+  const start = async (emails: FakeEmail[]) => {
+    const w = makeDeps({ emails, people, ai: { draftEmail: async (o: any) => ({ subject: 'S', body: o.dictation }) } } as any);
+    const a = new Assistant(w.deps);
+    const say = async (t: string) => { const r = await a.handle(t); r.onSpoken?.('done'); return r; };
+    await say('email selvi');
+    return { ...w, say };
+  };
+  it('is answered from their email, and dictation carries on', async () => {
+    const w = await start(SELVI);
+    const t = await w.say('first what did she charge for stitching');
+    expect(t.say).toMatch(/450 rupees.*Go ahead/s);
+    expect(t.listen).toBe('dictation');
+    expect((await w.say('please make the sleeve longer')).say).toMatch(/To Selvi Raj.*please make the sleeve longer/is);
+  });
+  it('says so when there is no email to look in', async () => {
+    expect((await (await start([])).say('wait what did she charge')).say).toMatch(/don't have an email from Selvi Raj.*Go ahead/);
+  });
+  it('without that first word it is something to write', async () => {
+    expect((await (await start(SELVI)).say('what did she charge for stitching')).say).toMatch(/what did she charge/i);
+  });
+});
+
+describe("why won't it go", () => {
+  it.each(["why won't it go", "how come it hasn't sent", 'why has it not gone yet'])('"%s" gets the reason, and "send" still works', async (q) => {
+    const w = world();
+    await w.say('read the one from greta', 'reply saying yes I will');
+    expect(await w.say(q)).toMatch(/waiting for you/);
+    await w.say('send');
+    expect(w.mail.sent).toHaveLength(1);
+  });
+});
