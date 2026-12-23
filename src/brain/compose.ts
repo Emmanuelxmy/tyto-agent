@@ -433,6 +433,8 @@ export class Composer {
 
   // The earlier one turned up in Sent, and this one is different.
   settleRisk(): void {
+    const { attempt = this.lastSendAttempt } = this.risked ?? {};
+    if (attempt && this.attemptOf) this.went = { attempt, as: this.attemptOf };
     this.duplicateRisk = false;
     this.lastSendAttempt = null;
     this.risked = null;
@@ -637,8 +639,6 @@ export class Composer {
     return words.length > 14 ? `… ${words.slice(-14).join(' ')}` : words.join(' ');
   }
 
-  // Everyone on the original email, or with none, the sender alone. Read out
-  // again with every name before it can be sent.
   // A number they name that is in the draft: "the number eight".
   private figureIn(said: string): string | null {
     const figure = said.match(/^(?:(?:yes|yeah|no|it's|its|as in|i said|i meant) )*(?:the )?(?:number|figure) (\w+)$/)?.[1];
@@ -649,6 +649,8 @@ export class Composer {
     return this.draft.cc?.length ?? 0;
   }
 
+  // Everyone on the original email, or with none, the sender alone. Read out
+  // again with every name before it can be sent.
   copyIn(cc: Address[]): Turn {
     this.draft = { ...this.draft, cc: cc.length ? cc : undefined };
     this.draftVersion += 1;
@@ -857,7 +859,10 @@ export class Composer {
   }
 
   async start(opts: { to?: string; message?: string; replyTo?: MailMessage; spoken?: string; about?: MailMessage | null; cc?: Address[] }): Promise<Turn> {
-    this.cancel();
+    // Never over the top of something they've written.
+    if (this.step && this.draft.to && (this.draft.body || this.held)) this.park();
+    else this.cancel();
+    this.went = null;
     this.thrown = null;
     this.signal = undefined;
     // "I want to write to Peter", then a reply to him: nothing was written there.
@@ -1530,7 +1535,29 @@ export class Composer {
     this.step = 'confirm';
   }
 
+  // An email found in Sent after this draft had moved on from it.
+  private went: { attempt: SendIdentifiers; as: string } | null = null;
+
+  // The same words to the same person as a draft set aside that may already
+  // have gone: this is that one, warning and all.
+  private takeOverRisk(): void {
+    if (this.duplicateRisk || !this.draft.to || !this.draft.body) return;
+    // Back to the very wording that turned up in Sent.
+    if (this.went?.as === wordingOf(this.draft)) {
+      this.duplicateRisk = true;
+      this.lastSendAttempt = this.went.attempt;
+      return;
+    }
+    const at = this.parked.findIndex((w) => w.duplicateRisk && w.draft.to.toLowerCase() === this.draft.to.toLowerCase() && normalize(w.draft.body) === normalize(this.draft.body));
+    if (at < 0) return;
+    const [work] = this.parked.splice(at, 1);
+    this.duplicateRisk = true;
+    this.lastSendAttempt = work.lastSendAttempt;
+    this.attemptOf = work.attemptOf;
+  }
+
   private makeReadbackTurn(prefix = ''): Turn {
+    this.takeOverRisk();
     this.completedReadback = null;
     this.turnSeq += 1;
     const token = ++this.readbackTokenSeq;

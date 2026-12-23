@@ -142,3 +142,22 @@ it('a price range is not a time', () => {
   expect(times).not.toContain('4.00');
   expect(times).toContain('4.30');
 });
+
+it('writing the same thing again to somebody who may already have it says so', async () => {
+  const w = world();
+  await w.lost();
+  await w.say('read the one from priya');
+  expect(await w.say('email owen saying the kettle is fine')).toMatch(/may already have sent/);
+  await w.say('send');
+  expect(w.mail.sent).toHaveLength(1);
+});
+
+it('going back to the wording that was found in Sent brings the warning back', async () => {
+  const w = world();
+  await w.lost();
+  await w.say('add that the walrus is blue');
+  expect(await w.say('did it go')).toMatch(/earlier email is in your Sent folder/);
+  expect(await w.say('the first version')).toMatch(/may already have sent/);
+  await w.say('send');
+  expect(w.mail.sent).toHaveLength(1);
+});
