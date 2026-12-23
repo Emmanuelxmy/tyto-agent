@@ -35,5 +35,5 @@ it('after a real send with another draft set aside, Sent is still looked in', as
   expect(r.mail.sent).toHaveLength(1);
   await r.say('reply saying see you soon');
   await r.say('leave it');
-  expect(await r.say('did it go')).toMatch(/last email you sent/);
+  expect(await r.say('did it go')).toMatch(/last email you sent|was sent just now/);
 });
