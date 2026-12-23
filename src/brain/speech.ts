@@ -128,6 +128,15 @@ const DESCRIBES = /^(?:a|an|something|somewhere|be|more|less|sound|say|include|m
 // "tell her it's not urgent", "i'm not coming": a sentence with a "not" in it.
 const NOT_A_CORRECTION = /^(?:say|tell|ask|add|mention|please)\b|\b(?:i|i'm|i'll|i've|i'd|it's|that's|we|we're|you|you're|he|he's|she|she's|they|they're|is|am|are|was|were|do|does|did|will|would|can|could|should|may|might|must|have|has|had|be|or)$/;
 
+// "Change Friday to Monday please": the manners aren't part of the email. Only
+// taken off a day, a time or a number; after other words it may be meant
+// ("many thanks"), so null and someone who understands sentences decides.
+const POLITE_TAIL = /(?: (?:please|for me|thanks|thank you))+$/;
+function unmannered(words: string): string | null {
+  const bare = words.replace(POLITE_TAIL, '');
+  return bare === words || isLiteral(bare) ? bare : null;
+}
+
 const BEFORE_SWAP = /^(?:(?:no+|nope|oh|yes|yeah|ok|okay|wait|sorry|but|actually|hang on|please|can you|could you|just) )+/;
 // Why, tacked on after the word that was wrong: "not fifty, she only wants fifteen".
 const REASON = / (?:because|cause|cos|coz|since|i|i'm|i've|i'll|we|we're|he|he's|she|she's|they|they're|it's|that's) .*$/;
@@ -155,9 +164,11 @@ export function swapIn(said: string): Swap | null {
   if (SECOND_REQUEST.test(s)) return null;
   const told = toldSo(s);
   if (told) return told;
-  let m = s.match(/^(change|make|switch|swap) (the |that )?(.{1,40}?) (?:to|into|for|with) (.{1,60})$/);
+  let m = s.match(/^(change|make|switch|swap|replace) (the |that )?(.{1,40}?) (?:to|into|for|with) (.{1,60})$/);
   if (m) {
-    const [, verb, article, from, to] = m;
+    const [, verb, article, from] = m;
+    const to = unmannered(m[4]);
+    if (to === null) return null;
     // "change the meeting to Friday" moves the meeting; "make sure to…" isn't a swap.
     const literal = isLiteral(from);
     if (/^(?:it|that|this|subject|tone|the subject)$/.test(from) || ((article || verb === 'make') && !literal) || DESCRIBES.test(to)) return null;
@@ -170,7 +181,8 @@ export function swapIn(said: string): Swap | null {
   m = s.match(/^(i (?:said|meant|mean) |it'?s |it should be |that should be |should say |say |make (?:it|that) )?(.{1,40}?),? (?:not|instead of|rather than) (.{1,40})$/);
   if (!m) return null;
   const [, cue, to, tail] = m;
-  const from = tail.replace(REASON, '');
+  const from = unmannered(tail.replace(REASON, ''));
+  if (from === null) return null;
   if (to.split(' ').length > 4 || from.split(' ').length > 4 || NOT_A_CORRECTION.test(to) || / (?:and|or) /.test(to)) return null;
   // Without "I said" or "no", only like-for-like counts: "Monday not Friday".
   return cue || cued || (isLiteral(to) && isLiteral(from)) ? { from, to } : null;
