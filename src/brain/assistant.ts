@@ -1649,7 +1649,9 @@ export class Assistant {
     if (ask.kind === 'sent' && !this.composer.active && (this.heldBody || (this.asksAboutReceipt && !m.send))) return null;
     if (ask.kind === 'sent' || (ask.kind === 'worked' && unsure && (!m.last || m.last.kind === 'send_unsure'))) {
       if (this.composer.active) return unsure ? this.checkSent(this.composer.unconfirmed?.draft, this.composer.unconfirmed?.identifiers) : null;
-      if (unsure || !m.send) return this.checkSent();
+      // With a draft set aside and nothing sent since opening, "did it go?" means
+      // that one. An older email in Sent would be heard as yes.
+      if (unsure || (!m.send && !(m.parked && !this.justSent))) return this.checkSent();
     }
     return ask.kind === 'saying' && (m.doing === 'review' || m.doing === 'ready') ? this.composer.resumePrompt() : null;
   }
