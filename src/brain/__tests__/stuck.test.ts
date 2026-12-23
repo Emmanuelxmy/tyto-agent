@@ -109,6 +109,15 @@ describe('a draft put aside or thrown away', () => {
     expect(mail.actions).toHaveLength(0);
     expect(await say('undo')).toMatch(/thursday works/i);
   });
+  it('"bin it" straight after "I\'ve kept it" is the draft too', async () => {
+    const { mail, say } = rig();
+    await say('reply to sarah');
+    await say('thursday works');
+    expect(await say('leave it for now')).toMatch(/kept/);
+    expect(await say('bin it')).toMatch(/draft to Sarah Jones is gone/);
+    expect(mail.actions.filter((x) => x.startsWith('trash'))).toHaveLength(0);
+    expect(await say('undo')).toMatch(/thursday works/i);
+  });
   it('a question about drafts brings nothing back', async () => {
     const { a, say } = rig(INBOX, { 'have i left anything half done in there': { command: { kind: 'resume_draft' } } });
     await say('email sarah');

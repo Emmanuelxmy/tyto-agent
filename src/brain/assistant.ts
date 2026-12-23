@@ -4169,7 +4169,7 @@ export class Assistant {
   // (gmail.modify) can move mail to the trash and back but cannot erase it.
   private async archiveOrTrash(kind: 'archive' | 'trash', confirmed = false): Promise<Turn> {
     // They've just been told their draft is kept, so "bin it" is the draft.
-    if (kind === 'trash' && !confirmed && /\bdraft\b/i.test(this.lastSaid) && /^(?:(?:just|ok|okay|no|oh|right|please|then) )*(?:bin|trash|delete|scrap|ditch|lose|chuck|get rid of) (?:it|that)(?: (?:then|please|now))?$/.test(this.heardNow)) {
+    if (kind === 'trash' && !confirmed && /\bdraft\b|\bkept it\b/i.test(this.lastSaid) && /^(?:(?:just|ok|okay|no|oh|right|please|then) )*(?:bin|trash|delete|scrap|ditch|lose|chuck|get rid of) (?:it|that)(?: (?:then|please|now))?$/.test(this.heardNow)) {
       const gone = this.composer.throwParked();
       if (gone) return gone;
     }
