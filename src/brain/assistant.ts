@@ -18,7 +18,7 @@ import { APPLE_VOICE_NAMES, describeVoice, findVoice, type VoiceOption, WHERE_VO
 import { asksForReadback, asSpoken, Composer, DID_IT_GO, sentTo, ContactsDeps, memoryStyle, ReadyDraft, SavedDraft, SendIdentifiers, type StyleMemory } from './compose';
 import { askedOf, asksFirst, asksWhatsNew, replyIn } from './plain';
 import type { PendingSendRecord, PendingSendStore } from './pendingSend';
-import { differentSenders, isFrom, oneLetterOut, pick, pickByText, pickExactly, plainName, pickDescribed, soundsLikeSender } from './references';
+import { differentSenders, isFrom, oneLetterOut, pick, pickByText, pickExactly, plainName, pickDescribed, refersBack, soundsLikeSender } from './references';
 import { isAutomated } from '../gmail/contacts';
 import { bare, eitherOr, isComplaint, isWrong, JUST_ACKNOWLEDGING, lookFor, meantInstead, mentions, pastComplaint, TOO_LONG, understand, WANTS_LESS_TALK } from './speech';
 import { memorySpellings, type SpellingMemory } from './spelling';
@@ -450,6 +450,7 @@ export class Assistant {
   private visited: MessageRef[] = []; // emails discussed before the open one
   private gistOf: string | null = null; // told the main point, not yet the rest
   private choice: Choice | null = null;
+  private pausedChoice: Choice | null = null; // asked, and cut off by a pause or a call
   private voiceTour: VoiceTour | null = null;
   private replyingTo: MailMessage | null = null;
   private recent: string[] = [];     // their own last few requests, never email text
@@ -705,7 +706,7 @@ export class Assistant {
     void this.deps.ai.warm?.().catch(() => {});
     const away = resumed && this.leftAt ? this.now - this.leftAt : 0;
     if (away) this.note('came_back');
-    if (this.sendInFlight) return this.remember({ say: "I'm still sending your email. Please wait a moment." });
+    if (this.sendInFlight) return this.remember({ say: "I'm still sending your email. Please wait a moment.", then: 'advance' });
     if (this.unheardReceipt) return this.receipt(this.unheardReceipt);
     const resume = this.composer.resumePrompt();
     if (resume) return this.remember(resume);
@@ -720,6 +721,12 @@ export class Assistant {
       this.leadIn = this.openUnheard ? '' : `Back to the email from ${spokenName(this.open.from)}. `;
       return this.remember(this.readOpen(this.openResumePart, this.openResumeWord));
     }
+    const which = this.pausedChoice;
+    this.pausedChoice = null;
+    if (resumed && which) {
+      this.choice = which;
+      return this.remember(this.unhurried({ say: `I'd asked: ${whichQuestion(which.options)}` }));
+    }
     // They never got to answer. Asked again in full, and only a new yes counts.
     const again = this.unanswered;
     this.unanswered = null;
@@ -733,6 +740,8 @@ export class Assistant {
     if (resumed) {
       const place = this.place();
       if (place) return this.remember(this.unhurried({ say: `${place} ${this.nextStep()}` }));
+      const back = welcomeBack(this.moment(), away);
+      if (back) return this.remember({ say: back });
     }
     if (this.isNew) return this.remember({ say: FIRST_THING });
     if (this.conversations === 1) return this.remember({ say: `${this.greeting()}.` });
@@ -747,6 +756,7 @@ export class Assistant {
     this.composer.invalidateReview();
     this.nonStop = false;
     this.heldStream = false;
+    this.pausedChoice = this.choice;
     this.choice = null;
     this.unanswered = (this.expect === 'trash' || this.expect === 'archive') && this.asked && this.asked.id === this.open?.id ? { ...this.asked } : null;
     // "Yes" after a break must never be the answer to "erase everything?".
@@ -785,6 +795,7 @@ export class Assistant {
     this.lastOpen = null;
     this.expect = null;
     this.choice = null;
+    this.pausedChoice = null;
     this.wanted = null;
     this.heldBody = '';
     this.replyingTo = null;
@@ -1001,7 +1012,9 @@ export class Assistant {
   // The next email in non-stop reading, or the end of it. Null, with nothing
   // changed, if they tapped while it was loading.
   async advance(wanted: () => boolean = () => true): Promise<Turn | null> {
-    if (!this.nonStop) return null;
+    // Back while a send was still going: what became of it, as soon as it's known.
+    if (this.sendInFlight) await this.sendDone;
+    if (!this.nonStop) return this.unheardReceipt && wanted() ? this.receipt(this.unheardReceipt) : null;
     let dropped = false;
     const turn = await this.current(() => this.guard(async () => {
       if (this.open && this.partIndex < this.parts.length - 1) return this.readOpen(this.partIndex + 1);
@@ -1576,6 +1589,11 @@ export class Assistant {
     return { say: `${say}${vital}`, ...(m.doing === 'dictating' ? { listen: 'dictation' as const } : m.doing === 'nothing' ? {} : { listen: 'decision' as const }) };
   }
 
+  // A line the loop said for itself, so "what did you say?" repeats that one.
+  onOwnLine(say: string): void {
+    this.lastSaid = say;
+  }
+
   // The last line was spoken to its end, or it wasn't.
   onSpoken(outcome: 'done' | string): void {
     this.spokenToEnd = outcome === 'done';
@@ -1805,11 +1823,19 @@ export class Assistant {
   private async tellByName(text: string, said: string): Promise<Turn | null> {
     const m = said.match(/^(?:(?:ok|okay|please|can you|could you|just) )*(?:tell|let) (\S+) (?:know )?(?:that )?(.+)$/);
     if (!m || /^(?:him|her|them|me|you|it|everyone)$/.test(m[1])) return null;
+    // "Tell Sarah Jones I'm coming": the surname is part of who, not of what.
+    const [surname, ...after] = m[2].split(' ');
+    const isTheirs = (full: string) => normalize(full).split(' ').slice(1).includes(surname) && normalize(full).split(' ')[0] === m[1];
+    const contacts = await this.deps.contacts.find(m[1]).catch(() => []);
+    if (after.length && (this.known().some((x) => isTheirs(spokenName(x.from))) || contacts.some((c) => isTheirs(c.name)))) {
+      const body = after.join(' ').replace(/^(?:know )?(?:that )?/, '');
+      return this.reply(`${m[1]} ${surname}`, asSpoken(text, body));
+    }
     const known = this.known().filter((x) => isFrom(x, m[1]));
     // Not heard about yet, but someone they write to: "tell Alex I'm not
     // coming" works before the inbox has been read. reply() finds Alex's
     // latest email, or starts a new one if there is none.
-    if (!known.length && !(await this.deps.contacts.find(m[1]).catch(() => [])).length) return null;
+    if (!known.length && !contacts.length) return null;
     return this.reply(m[1], asSpoken(text, m[2]));
   }
 
@@ -1896,6 +1922,8 @@ export class Assistant {
     this.setAsideFor = this.composer.isReply ? this.replyingTo : null;
     this.composer.park();
     this.parkedAt = this.turnCount;
+    // Tapped over before that was said: said with the next answer instead.
+    if (name) this.signal?.addEventListener('abort', () => { this.lateNews = `I've kept your draft to ${name}.`; }, { once: true });
     return turn().then((t) => this.composer.dropTwin() ? after("That's who it's going to.", t) : after(name ? `I'll keep your draft to ${name}.` : "I'll keep that email for later.", t));
   }
 
@@ -3788,7 +3816,16 @@ export class Assistant {
       : `Yes. You wrote to ${name} ${when}. ${here}` };
   }
 
-  private async send(draft: ReadyDraft, identifiers: SendIdentifiers): Promise<Turn> {
+  private sendDone: Promise<unknown> = Promise.resolve();
+
+  private send(draft: ReadyDraft, identifiers: SendIdentifiers): Promise<Turn> {
+    if (this.sendInFlight) return this.sendNow(draft, identifiers);
+    const work = this.sendNow(draft, identifiers);
+    this.sendDone = work.catch(() => {});
+    return work;
+  }
+
+  private async sendNow(draft: ReadyDraft, identifiers: SendIdentifiers): Promise<Turn> {
     if (this.sendInFlight) {
       return { say: "I'm still sending your email. Please wait a moment." };
     }
@@ -3934,7 +3971,7 @@ export class Assistant {
     const hasNext = this.openIndex >= 0 && this.openIndex < this.list.length - 1;
     if (hasNext) this.expect = 'read_first';
     this.acted = { turn: this.turnCount };
-    return { say: done };
+    return this.receipt(done);
   }
 
   // ─── By number, and several at once ────────────────────────────────────────

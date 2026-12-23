@@ -106,6 +106,10 @@ function tail(words: string, most = 25): string {
   return all.length > most ? `… ${all.slice(-most).join(' ')}` : all.join(' ');
 }
 
+// If their last remark wasn't followed, that is what happened, whatever was
+// done before it.
+const latest = (m: Moment): Happening | null => m.history.find((h) => h.kind === 'not_understood' && h.turn === m.turn - 1) ?? m.last;
+
 const drafting = (m: Moment) => m.doing === 'dictating' || m.doing === 'review' || m.doing === 'ready' || m.doing === 'recipient';
 
 // What is true of where they are.
@@ -175,7 +179,7 @@ function told(h: Happening, m: Moment): string {
 }
 
 function worked(m: Moment): string {
-  const h = m.last;
+  const h = latest(m);
   if (!h) return m.doing === 'nothing' ? "Nothing's changed yet." : state(m);
   switch (h.kind) {
     case 'draft_changed': return `Yes, it's changed.${unsent(m)}`;
@@ -228,7 +232,10 @@ function out(m: Moment): string {
 // The answer: what is true, then at most the one word that moves them on.
 export function orient(kind: OrientKind, m: Moment): string {
   switch (kind) {
-    case 'happened': return m.last ? told(m.last, m) : state(m);
+    case 'happened': {
+      const h = latest(m);
+      return h ? told(h, m) : state(m);
+    }
     // Someone new, or who has just been misunderstood, also hears what to do.
     case 'where': {
       const parked = m.parked && !drafting(m) ? ` Your draft to ${m.parked} is set aside.` : '';
