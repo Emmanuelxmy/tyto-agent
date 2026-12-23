@@ -52,7 +52,6 @@ export interface SavedDraft {
   replyNote: string;
   duplicateRisk: boolean;
   attempt: SendIdentifiers | null;
-  changedSince?: string; // reworded after this unconfirmed attempt
   // What the phone put in from an email, so it is blanked out for the AI again.
   filled?: Filled[];
   // Drafts set aside behind this one, oldest first.
@@ -408,7 +407,7 @@ export class Composer {
 
   // The open draft, when a send of it was never confirmed.
   get unconfirmed(): { draft: ReadyDraft; identifiers: SendIdentifiers | null } | null {
-    if (!this.step || !this.duplicateRisk) return null;
+    if (!this.step || (!this.duplicateRisk && !this.risked)) return null;
     return { draft: { ...this.draft, reply: this.draft.reply ? { ...this.draft.reply } : null }, identifiers: this.sentAsIs };
   }
 
@@ -426,7 +425,7 @@ export class Composer {
 
   // Whatever was attempted last, reworded since or not.
   get earlierAttempt(): SendIdentifiers | null {
-    return this.duplicateRisk ? this.lastSendAttempt : null;
+    return this.duplicateRisk ? this.lastSendAttempt : this.risked?.attempt ?? null;
   }
 
   // The earlier one turned up in Sent, and this one is different.
@@ -728,7 +727,7 @@ export class Composer {
     // Written, but not yet to anybody: "which Sam?"
     if (!w.draft.to) {
       const waiting = w.pendingMessage.trim();
-      return waiting || w.draft.body ? { step: 'to', waiting, draft: { ...w.draft, reply: null }, original: w.originalDictation, held: '', replyNote: '', duplicateRisk: false, attempt: null } : null;
+      return waiting || w.draft.body ? { step: 'to', waiting, draft: { ...w.draft, reply: null }, original: w.originalDictation, held: '', replyNote: '', duplicateRisk: false, attempt: null, ...(w.filled.length ? { filled: w.filled } : {}) } : null;
     }
     // Starting again, with no new words yet: the last ones are kept.
     const before = w.step === 'message' && !w.held && !w.draft.body ? w.versions[w.versions.length - 1] : undefined;
@@ -743,7 +742,6 @@ export class Composer {
       replyNote: w.replyNote,
       duplicateRisk: w.duplicateRisk,
       attempt: w.lastSendAttempt && w.attemptOf === wordingOf(w.draft) ? w.lastSendAttempt : null,
-      ...(w.duplicateRisk && w.lastSendAttempt && w.attemptOf !== wordingOf(w.draft) ? { changedSince: w.lastSendAttempt.sendAttemptId } : {}),
       ...(w.filled.length ? { filled: w.filled } : {}),
     };
   }
@@ -1175,6 +1173,7 @@ export class Composer {
         return this.findRecipient(ai.command.to, expectedTurnSeq);
       }
     }
+    if (matchCommand(text)?.kind === 'resume_draft') return { say: 'You were starting an email. Who should it go to?' };
     if (approves(said)) return { say: "I still don't know who it's for. What's their name, or their address?" };
     // "Who does it say it's going to?" is asking, not somebody's name.
     if (said.split(' ').length > 2 && /^(?:(?:and|so|wait|um|but) )*(?:who|who's|what|what's|when|where|how|why|which|is|are|does|did|have|has)\b/.test(said)) {
@@ -1661,9 +1660,10 @@ export class Composer {
 
     // After an unconfirmed send, asking to send again means looking first.
     const sendsAgain = this.duplicateRisk && (ONCE_MORE.test(said) || /^(?:(?:ok|okay|yes|please|just|now) )*(?:re-?send|send)(?: (?:it|that|this))?(?: (?:again|now|please))*$/.test(said));
-    if (!this.duplicateRisk && DID_IT_GO.test(said)) return { turn: this.keepReview(review, currentTurnSeq, { say: "No, it hasn't been sent." }) };
+    // Sent to Owen, perhaps, and since pointed at Priya: "did it go?" means that one.
+    if (!this.duplicateRisk && !this.risked && DID_IT_GO.test(said)) return { turn: this.keepReview(review, currentTurnSeq, { say: "No, it hasn't been sent." }) };
     if (retry === 'send' && ONCE_MORE.test(said)) return { turn: this.makeReadbackTurn() };
-    if (CHECK_SENT.has(said) || (this.duplicateRisk && DID_IT_GO.test(said)) || sendsAgain) {
+    if (CHECK_SENT.has(said) || DID_IT_GO.test(said) || sendsAgain) {
       return {
         checkSent: {
           draft: { ...this.draft, reply: this.draft.reply ? { ...this.draft.reply } : null },
@@ -1930,6 +1930,14 @@ export class Composer {
   // They agree with it but haven't said "send", which uses up that hearing of
   // the draft. So it is read again now: "yes", "just say send", "send" and only
   // then the whole email again is how people give up.
+  // "No, don't reply yet": with nothing written it's dropped, else it's kept.
+  callOff(): Turn {
+    this.takeUpLast();
+    if (this.draft.body || this.held) return this.keepForLater();
+    this.cancel();
+    return { say: 'Okay, no reply.' };
+  }
+
   private keepForLater(): Turn {
     const unsent = this.unsent;
     this.park();

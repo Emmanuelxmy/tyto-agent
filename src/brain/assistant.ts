@@ -577,12 +577,11 @@ export class Assistant {
     if (!saved || this.composer.active) return;
     const pending = this.unresolvedPendingSend;
     if (pending) {
-      // A draft edited after the attempt is not what may be in Sent.
-      const attempted = (saved.duplicateRisk || pending.state === 'in_flight') && !(saved.changedSince && saved.changedSince === pending.sendAttemptId);
+      // Only the wording that was stored with this very attempt, just before it
+      // went, is what may be in Sent. Anything reworded or readdressed since
+      // carries no attempt, however many times Tyto has been closed.
       saved.duplicateRisk = true;
-      if (attempted && pending.clientMessageId && pending.sendAttemptId) {
-        saved.attempt = { clientMessageId: pending.clientMessageId, sendAttemptId: pending.sendAttemptId };
-      }
+      if (saved.attempt?.sendAttemptId !== pending.sendAttemptId) saved.attempt = null;
     }
     this.composer.load(saved);
     this.savedDraft = JSON.stringify(this.composer.save());
@@ -1370,7 +1369,7 @@ export class Assistant {
       this.choice = null;
       this.wanted = null;
       this.heldBody = '';
-      return act(described);
+      return this.describedLoosely ? after('This might be it.', await act(described)) : act(described);
     }
     if (!SIDE_QUESTIONS.has(ai.command.kind)) {
       this.expect = null;
@@ -1415,10 +1414,12 @@ export class Assistant {
 
   // "The work one about opening up", when asked which. One of those on offer, by
   // what it says; null unless exactly one fits.
+  private describedLoosely = false; // chosen by words they didn't use themselves
   private async describedAmong(options: MailSummary[], cmd: Command): Promise<MailSummary | null> {
     if (options.length < 2 || (cmd.kind !== 'find' && cmd.kind !== 'gist')) return null;
     const full = await Promise.all(options.map(async (m) => ({ m, body: (await this.fetch(m).catch(() => null))?.body ?? '' })));
-    const i = pickDescribed(full, cmd.sender ? plainName(cmd.sender) : '', (cmd.kind === 'find' && cmd.about) || '', cmd.also ?? []);
+    const { i, sure } = pickDescribed(full, cmd.sender ? plainName(cmd.sender) : '', (cmd.kind === 'find' && cmd.about) || '', cmd.also ?? []);
+    this.describedLoosely = i >= 0 && !sure;
     return i >= 0 ? options[i] : null;
   }
 
@@ -1815,8 +1816,8 @@ export class Assistant {
     const off = stage === 'dictating' && !this.composer.heldTail
       ? said.match(/^(?:(?:no|oh|wait|hang on|hold on|actually|sorry|stop) )+(?:don't|dont|do not) (?:reply|write|answer|respond|e-?mail)(?: back)?(?: to)?(?: (?!yet\b|now\b|after\b)(\S+))?(?: (?:yet|just yet|now|after all))?(?: (?:i (?:want|need) to|i wanna|i'd rather|let me|let's) (.+))?$/) : null;
     if (off && (!off[1] || PRONOUN.test(off[1]) || (this.replyingTo && isFrom(this.replyingTo, off[1])) || normalize(this.composer.draftName).split(' ').includes(off[1]))) {
-      this.composer.cancel();
-      return off[2] ? this.route(off[2]) : { say: 'Okay, no reply.' };
+      const turn = this.composer.callOff();
+      return off[2] ? this.route(off[2]) : turn;
     }
     const detail = stage === 'review' ? this.theirDetail(said) : null;
     if (detail) return detail;
@@ -3545,6 +3546,9 @@ export class Assistant {
 
   private async deliver(draft: ReadyDraft, identifiers: SendIdentifiers): Promise<Turn> {
     this.wroteTo = draft.to;
+    // Stored with its attempt first, so that if iOS closes Tyto now, this exact
+    // wording is known to be the one that may have gone.
+    await this.keepDraft();
     await this.recordPendingSend('in_flight', !!draft.reply, identifiers);
     this.emitSend('pending', draft, identifiers);
     try {

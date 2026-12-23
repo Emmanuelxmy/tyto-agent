@@ -36,18 +36,19 @@ export function isFrom(m: MailSummary, name: string): boolean {
 }
 
 // How a word sounds, near enough: Kaz and Caz, Susana and Zuzanna, Shan and
-// Siân. Short ones must share their last vowel too, so "case" isn't Caz.
+// Siân. The vowels have to agree too: June isn't Jane, nor Dan Dean.
 function soundOf(word: string): string {
-  const w = word.replace(/[^a-z]/g, '').replace(/ph/g, 'f').replace(/sh/g, 's').replace(/c(?=[eiy])/g, 's').replace(/ck|[cq]/g, 'k').replace(/z/g, 's')
-    .replace(/r(?=[^aeiouy]|$)/g, '').replace(/(.)h/g, '$1').replace(/(.)\1+/g, '$1');
-  const bones = w.charAt(0) + w.slice(1).replace(/[aeiouy]/g, '');
-  return bones.length > 2 ? bones : `${bones}:${w.match(/[aeiouy](?=[^aeiouy]*$)/)?.[0] ?? ''}`;
+  const w = word.replace(/[^a-z]/g, '').replace(/ch$/, 'x').replace(/ph/g, 'f').replace(/sh/g, 's').replace(/c(?=[eiy])/g, 's').replace(/ck|[cq]/g, 'k').replace(/z/g, 's')
+    .replace(/r(?=[^aeiouy]|$)/g, '').replace(/(.)h/g, '$1').replace(/nne$/, 'n').replace(/(.)\1+/g, '$1').replace(/y/g, 'i').replace(/([^aeiou])i(?=[aeou])/g, '$1');
+  return w;
 }
+// Everyday words that would pass for somebody's name.
+const NOT_NAMES = new Set(['call', 'card', 'case', 'park', 'part', 'cat', 'car', 'one', 'two', 'work', 'form', 'farm', 'bank', 'care']);
 const alike = (a: string, b: string): boolean => {
-  if (a.length < 3 || b.length < 3) return false;
+  if (a.length < 3 || b.length < 3 || NOT_NAMES.has(b)) return false;
   let same = 0;
   while (same < a.length && a[same] === b[same]) same++;
-  return a === b || same >= 6 || (soundOf(a) === soundOf(b) && soundOf(a).length > 1 && Math.abs(a.length - b.length) <= 2);
+  return a === b || same >= 9 || soundOf(a) === soundOf(b);
 };
 
 // Nobody is called what they said, but this one's name sounds like it, or their
@@ -64,19 +65,19 @@ export function soundsLikeSender(m: MailSummary, said: string): boolean {
 
 // Which of the emails being chosen between fits a description: "the work one
 // about opening up". Their words first; then words such an email might use.
-export function pickDescribed(options: { m: MailSummary; body: string }[], sender: string, about: string, also: string[]): number {
+export function pickDescribed(options: { m: MailSummary; body: string }[], sender: string, about: string, also: string[]): { i: number; sure: boolean } {
   const could = options.map(({ m }) => !sender || isFrom(m, sender) || soundsLikeSender(m, sender));
   const root = (w: string) => w.replace(/(?:ing|ed|es|s)$/, '');
   const count = (list: string[], text: string) => {
     const theirs = words(text).map(root);
     return new Set(list.map(root).filter((w) => w.length > 2 && !/^(?:the|one|that|this|about|from|with|and)$/.test(w) && theirs.includes(w))).size;
   };
-  for (const list of [words(about), also.flatMap(words)]) {
+  for (const [list, sure] of [[words(about), true], [also.flatMap(words), false]] as [string[], boolean][]) {
     const scores = options.map(({ m, body }, i) => (could[i] ? count(list, `${spokenName(m.from)} ${m.subject} ${body}`) : 0));
     const best = Math.max(0, ...scores);
-    if (best) return scores.filter((n) => n === best).length === 1 ? scores.indexOf(best) : -1;
+    if (best) return { i: scores.filter((n) => n === best).length === 1 ? scores.indexOf(best) : -1, sure };
   }
-  return -1;
+  return { i: -1, sure: false };
 }
 
 // Two people, or one company writing from two addresses?
