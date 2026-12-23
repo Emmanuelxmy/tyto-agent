@@ -127,7 +127,7 @@ const VERIFY_ADDRESS = new Set([
 ]);
 const SPELL_SUBJECT = new Set(['spell subject', 'spell the subject', 'spell subject line', 'spell the subject line']);
 const USE_ORIGINAL = new Set(['original', 'use original', 'use my original words', 'keep my original words', 'revert', 'undo edit']);
-const CHANGE = new Set(['change', 'change it', 'edit', 'edit it', 'make a change', 'fix it', 'fix', 'revise', 'revise it', 'change something', 'i want to change it', 'tweak it', 'no']);
+const CHANGE = new Set(['change', 'change it', 'edit', 'edit it', 'make a change', 'fix it', 'fix', 'revise', 'revise it', 'change something', 'i want to change it', 'tweak it', 'no', 'no thanks', 'no thank you']);
 const CHANGE_RECIPIENT = new Set(['change recipient', 'change the recipient', 'different recipient', 'change who it goes to', 'change the person']);
 const START_OVER = new Set(['start over', 'redo', 'redo it', 'rewrite it', 'say it again from scratch', 'let me say it again', 'let me try again', 'start again']);
 // Ends a message that was cut short, using just what was already said.
