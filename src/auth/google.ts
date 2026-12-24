@@ -3,7 +3,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { GOOGLE_IOS_CLIENT_ID, OAUTH_SCHEME } from '../config';
 import { createStore, useStore } from '../lib/store';
 import { fetchWithTimeout } from '../lib/timeout';
-import { KEYS, deleteKey, readKey, writeKey } from '../lib/secure';
+import { KEYS, deleteKey, readKey, readKeyState, writeKey } from '../lib/secure';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -44,21 +44,22 @@ interface Tokens {
   idToken: string | null;
 }
 
-async function loadTokens(): Promise<Tokens | null> {
+async function loadTokens(): Promise<Tokens | 'locked' | null> {
   const [accessToken, refreshToken, expiry, scopes, idToken] = await Promise.all([
-    readKey(KEYS.accessToken),
-    readKey(KEYS.refreshToken),
-    readKey(KEYS.tokenExpiry),
-    readKey(KEYS.grantedScopes),
-    readKey(KEYS.idToken),
+    readKeyState(KEYS.accessToken),
+    readKeyState(KEYS.refreshToken),
+    readKeyState(KEYS.tokenExpiry),
+    readKeyState(KEYS.grantedScopes),
+    readKeyState(KEYS.idToken),
   ]);
-  if (!accessToken || !expiry) return null;
+  if (!accessToken.ok || !refreshToken.ok || !expiry.ok || !scopes.ok || !idToken.ok) return 'locked';
+  if (!accessToken.value || !expiry.value) return null;
   return {
-    accessToken,
-    refreshToken,
-    expiresAt: parseInt(expiry, 10) || 0,
-    scopes: scopes ? scopes.split(' ') : [],
-    idToken,
+    accessToken: accessToken.value,
+    refreshToken: refreshToken.value,
+    expiresAt: parseInt(expiry.value, 10) || 0,
+    scopes: scopes.value ? scopes.value.split(' ') : [],
+    idToken: idToken.value,
   };
 }
 
@@ -90,6 +91,7 @@ function setSignedIn(scopes: string[]) {
 
 export async function initAuth(): Promise<void> {
   const tokens = await loadTokens();
+  if (tokens === 'locked') return;
   // Grants from older builds have no ID token (and only read access). Ask
   // those users to sign in once more rather than run half-working.
   if (tokens && tokens.idToken) setSignedIn(tokens.scopes);
@@ -205,6 +207,7 @@ let inFlight: Promise<Tokens> | null = null;
 // Google down) throws instead, so it's never mistaken for a lost sign-in.
 export async function getAccessToken(opts: { forceRefresh?: boolean } = {}): Promise<string | null> {
   const tokens = await loadTokens();
+  if (tokens === 'locked') return null;
   if (!tokens) {
     if (authStore.get().status === 'signed_in') authStore.set({ status: 'signed_out', canModify: false });
     return null;
@@ -262,7 +265,7 @@ export async function getAccountId(): Promise<string | null> {
 // each access-token refresh, so an expired one is renewed the same way.
 export async function getIdentityToken(): Promise<string | null> {
   const tokens = await loadTokens();
-  if (!tokens?.idToken) return null;
+  if (!tokens || tokens === 'locked' || !tokens.idToken) return null;
   if (jwtExpiry(tokens.idToken) - Date.now() > 2 * 60 * 1000) return tokens.idToken;
   try {
     await getAccessToken({ forceRefresh: true });
@@ -270,7 +273,7 @@ export async function getIdentityToken(): Promise<string | null> {
     return null;
   }
   const refreshed = await loadTokens();
-  return refreshed?.idToken && jwtExpiry(refreshed.idToken) > Date.now() ? refreshed.idToken : null;
+  return refreshed && refreshed !== 'locked' && refreshed.idToken && jwtExpiry(refreshed.idToken) > Date.now() ? refreshed.idToken : null;
 }
 
 // Gmail turned the access token away. Treat it as expired so the next request
@@ -290,7 +293,7 @@ export async function expireSession(): Promise<void> {
 // Revoke at Google too, so "sign out" really disconnects Tyto from the account.
 export async function signOut(): Promise<void> {
   const tokens = await loadTokens();
-  const token = tokens?.refreshToken ?? tokens?.accessToken;
+  const token = tokens && tokens !== 'locked' ? (tokens.refreshToken ?? tokens.accessToken) : undefined;
   if (token) {
     fetch(DISCOVERY.revocationEndpoint!, {
       method: 'POST',

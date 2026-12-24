@@ -1,12 +1,14 @@
 import { createStore, useStore } from './store';
-import { KEYS, deleteKey, readKey, writeKey } from './secure';
+import { KEYS, deleteKey, readKeyState, writeKey } from './secure';
 
 // undefined while loading.
 export const onboardedStore = createStore<boolean | undefined>(undefined);
 export const useOnboarded = () => useStore(onboardedStore);
 
 export async function loadOnboarded(): Promise<void> {
-  onboardedStore.set((await readKey(KEYS.onboarded)) === 'true');
+  const res = await readKeyState(KEYS.onboarded);
+  if (!res.ok) return;
+  onboardedStore.set(res.value === 'true');
 }
 
 export async function markOnboarded(): Promise<void> {

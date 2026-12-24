@@ -1458,7 +1458,12 @@ export class Composer {
       return { draft: fallback, notice: 'That was too long for AI polishing, so I kept all of your exact words. ' };
     }
     const drafted = this.unmaskDraft(await this.ai.draftEmail({ dictation: this.mask(clean), isReply: !!this.draft.reply, ...(this.greetAs ? { greet: true } : {}), style: this.styleNotes(), ...this.hints() }));
-    if (!drafted || (madeUpGap(`${drafted.subject} ${drafted.body}`) && !madeUpGap(clean))) return { draft: fallback, notice: '' };
+    if (
+      !drafted
+      || !drafted.body.trim()
+      || (clean.length >= 20 && drafted.body.trim().length < 10 && drafted.body.trim().length < clean.length * 0.35)
+      || (madeUpGap(`${drafted.subject} ${drafted.body}`) && !madeUpGap(clean))
+    ) return { draft: fallback, notice: '' };
     if (looksTruncated(clean, drafted.body)) {
       return { draft: fallback, notice: 'AI cut part of your message, so I kept all of your exact words instead. ' };
     }
@@ -1977,7 +1982,10 @@ export class Composer {
       case 'read_back':
         return { turn: this.makeReadbackTurn() };
       case 'start_over':
-        return { turn: this.startOver() };
+        if (START_OVER.has(said) || /\b(?:start over|start again|from scratch|rewrite|redo|say it again)\b/.test(said)) {
+          return { turn: this.startOver() };
+        }
+        return { turn: { say: "I've kept your draft. What would you like to change?" } };
       case 'revise':
         return { turn: await this.revise(decision.instruction, currentTurnSeq) };
       default:
@@ -2229,8 +2237,13 @@ export class Composer {
         return { turn: { say: "I've kept your draft. What isn't right about it?" } };
       case 'read_back':
         return { turn: this.makeReadbackTurn() };
-      case 'start_over':
-        return { turn: this.startOver() };
+      case 'start_over': {
+        const plain = normalize(text);
+        if (START_OVER.has(plain) || /\b(?:start over|start again|from scratch|rewrite|redo|say it again)\b/.test(plain)) {
+          return { turn: this.startOver() };
+        }
+        return { turn: { say: "I've kept your draft. What would you like to change?" } };
+      }
       case 'undo':
         return { turn: this.goBack(false) };
       case 'redo':

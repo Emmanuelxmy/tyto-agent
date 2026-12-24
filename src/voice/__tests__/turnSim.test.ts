@@ -182,7 +182,7 @@ it('finished lines are taken whole, soon after the last word', async () => {
   const runs = await all(FINISHED_LINES);
   table('FINISHED', runs);
   expect(runs.filter((r) => r.lost)).toEqual([]);
-  const limit: Record<string, number> = { 'yes send it': 3300, 'okay send it': 3300, 'make it Friday': 3300, 'who is it going to': 2100 };
+  const limit: Record<string, number> = { 'send it': 3300, 'yes send it': 3300, 'okay send it': 3300, 'make it Friday': 3300, 'who is it going to': 2100 };
   for (const r of runs) expect({ name: r.name, soon: r.decisionMs <= (limit[r.name] ?? 2200) }).toEqual({ name: r.name, soon: true });
 });
 

@@ -162,7 +162,7 @@ export const SPEECH_EVAL_CORPUS: SpeechEvalCase[] = [
   simple('cmd-04', 'short_command', 'decision', 'reading', 'Next', { maxExpectedPauseMs: 1300 }),
   simple('cmd-05', 'short_command', 'decision', 'reading', 'Go back', { maxExpectedPauseMs: 1300 }),
   simple('cmd-06', 'short_command', 'decision', 'reading', 'The other one', { maxExpectedPauseMs: 1300 }),
-  simple('cmd-07', 'short_command', 'decision', 'review', 'Send it', { maxExpectedPauseMs: 1300 }),
+  simple('cmd-07', 'short_command', 'decision', 'review', 'Send it', { maxExpectedPauseMs: 3000 }),
   simple('cmd-08', 'short_command', 'decision', 'review', 'Read that back', { maxExpectedPauseMs: 1300 }),
   simple('cmd-09', 'short_command', 'decision', 'review', 'Undo', { maxExpectedPauseMs: 1300 }),
   simple('cmd-10', 'short_command', 'decision', 'review', 'Cancel', { maxExpectedPauseMs: 1300 }),

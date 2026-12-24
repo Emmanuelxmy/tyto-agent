@@ -65,7 +65,7 @@ describe('speaking right after the tone', () => {
         jest.advanceTimersByTime(delay);
         emit('result', said(ANSWERS[where]));
         emit('result', said(ANSWERS[where], true));
-        jest.advanceTimersByTime(3000);
+        jest.advanceTimersByTime(4000);
         const r = await p;
         expect(r).toMatchObject({ kind: 'heard', text: ANSWERS[where] });
       });

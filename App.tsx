@@ -44,6 +44,16 @@ function Root() {
   }, []);
 
   useEffect(() => {
+    if (!ready || (auth.status !== 'loading' && onboarded !== undefined)) return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        Promise.allSettled([initAuth(), loadOnboarded(), loadVoiceSettings()]);
+      }
+    });
+    return () => sub.remove();
+  }, [ready, auth.status, onboarded]);
+
+  useEffect(() => {
     if (ready && needsSetup) setInSetup(true);
   }, [ready, needsSetup]);
 

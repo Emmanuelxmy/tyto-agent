@@ -458,6 +458,7 @@ export class Assistant {
   private conversations = 0;
   private sendInFlight = false;
   private unresolvedPendingSend: PendingSendRecord | null = null;
+  private checkSentRepeats = 0;
   private pendingSendAnnounced = false;
 
   // What the conversation is about, so "him", "that one" and "go back" work.
@@ -682,11 +683,13 @@ export class Assistant {
       ...(identifiers?.sendAttemptId ? { sendAttemptId: identifiers.sendAttemptId } : {}),
     };
     this.unresolvedPendingSend = record;
+    this.checkSentRepeats = 0;
     await this.deps.pendingSend.set(record).catch(() => {});
   }
 
   private async clearPendingSend(): Promise<void> {
     this.unresolvedPendingSend = null;
+    this.checkSentRepeats = 0;
     if (!this.deps.pendingSend) return;
     const accountId = await this.currentAccountId();
     await this.deps.pendingSend.clear(accountId ?? undefined).catch(() => {});
@@ -4070,6 +4073,17 @@ export class Assistant {
             return { say: `Yes, it did go. I found that exact email to ${draft.toName} in your Sent folder.` };
           }
           // Not found: preserve uncertainty and never claim it didn't send.
+          const n = this.checkSentRepeats++;
+          if (n % 3 === 1) {
+            return {
+              say: 'Still nothing in your Sent folder for that one, so sending again could send a duplicate. Say "send anyway" after hearing it back.',
+            };
+          }
+          if (n % 3 === 2) {
+            return {
+              say: 'Gmail still isn\'t showing that email in Sent, so sending again could send a duplicate. Say "send anyway" once you have heard it back.',
+            };
+          }
           return {
             say: 'I didn\'t find that exact message in Sent, so I still can\'t be sure it didn\'t send. Sending again could send a duplicate. Say "read it back" then "send anyway", "edit", or "cancel".',
           };
@@ -4087,6 +4101,17 @@ export class Assistant {
           if (matched) {
             await this.clearPendingSend();
             return { say: 'Confirmed: I found that exact email in your Sent folder. Warning cleared.' };
+          }
+          const n = this.checkSentRepeats++;
+          if (n % 3 === 1) {
+            return {
+              say: 'Still nothing in your Sent folder for that one, so it may already have gone out. Say "check sent" later, or "dismiss" to clear this warning.',
+            };
+          }
+          if (n % 3 === 2) {
+            return {
+              say: 'Gmail still isn\'t showing that message in Sent, so I can\'t tell if it went. Say "check sent" again, or "dismiss" to clear this warning.',
+            };
           }
           return {
             say: 'I didn\'t find that exact message in Sent, so I still can\'t be sure it went out. Say "check sent" again, or "dismiss" to clear this warning.',

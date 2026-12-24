@@ -27,6 +27,14 @@ export const KEYS = {
 // removes every key Tyto has ever stored on the device.
 const LEGACY_KEYS = ['tyto_last_send_debug', 'tyto_last_error_v1', 'tyto_first_use'];
 
+export async function readKeyState(key: string): Promise<{ ok: true; value: string | null } | { ok: false }> {
+  try {
+    return { ok: true, value: await SecureStore.getItemAsync(key) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export async function readKey(key: string): Promise<string | null> {
   try {
     return await SecureStore.getItemAsync(key);
