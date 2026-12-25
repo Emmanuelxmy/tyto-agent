@@ -2,32 +2,99 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Tyto: your inbox, in your own words</title>
   <meta name="description" content="Tyto is an iPhone app for reading, finding and answering Gmail by voice. Made for blind and low-vision people.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="/favicon.png">
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body class="home">
   <main>
-    <img class="logo" src="/logo.png" alt="" width="128" height="128">
-    <h1>Tyto</h1>
-    <p class="lede">Your inbox, in your own words.</p>
-    <p>Tyto is an iPhone app for handling Gmail by talking. Tap anywhere on the screen and say what you want. It was made for blind and low-vision people who would rather speak than navigate, and it works with or without VoiceOver.</p>
-    <ul>
-      <li>Find an email just by asking: "the one from Sarah about dinner".</li>
-      <li>Hear it read aloud.</li>
-      <li>Reply by saying what you want to say.</li>
-      <li>Change a sentence simply by saying so: "make it a bit more casual".</li>
-      <li>Hear your reply before it goes. Nothing is sent until you say "send".</li>
-    </ul>
-    <h2>Price</h2>
-    <p>Tyto is currently free to use.</p>
-    <h2>How Tyto handles your Gmail and voice</h2>
-    <p>Tyto signs in with Google and talks to Gmail directly from your iPhone. Incoming message bodies, original reply subjects, and mailbox address lists are kept out of Tyto's server and AI requests — only your spoken words, generic task context, and outgoing draft text go through Tyto's service to Anthropic's Claude. Apple speech recognition turns your voice into text and may use short display-name hints to recognize names accurately. The <a href="/privacy">privacy policy</a> explains exactly what Tyto accesses, where data goes, and how to delete it.</p>
-    <h2>Questions</h2>
-    <p>Email <a href="mailto:TytoApp@proton.me">TytoApp@proton.me</a>.</p>
-    <p><a href="/privacy">Privacy policy</a></p>
+    <div class="stage" id="stage">
+      <canvas id="dust" aria-hidden="true"></canvas>
+      <div class="top" id="top">
+        <h1>Tyto</h1>
+        <p class="lede">Your inbox, in your own words.</p>
+      </div>
+      <!-- The words of the demo as it plays. Hidden from screen readers, which
+           would talk over it; the full transcript is further down. -->
+      <div class="status" id="status" aria-hidden="true">
+        <p class="who" id="who">Bobby shows Tyto</p>
+        <p class="said" id="said">2 minutes 33 seconds</p>
+      </div>
+      <button class="bar" id="play" type="button" hidden>
+        <svg id="play-icon" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M6 3.5v17L21 12z"/></svg>
+        <svg id="pause-icon" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" hidden><path d="M5 3.5h5v17H5zM14 3.5h5v17h-5z"/></svg>
+        <span id="play-label">Hear Bobby use Tyto</span>
+      </button>
+    </div>
+
+    <div class="page">
+      <section>
+        <p class="intro">Tyto is an iPhone app for handling Gmail by talking. Tap anywhere on the screen and say what you want. It was made for blind and low-vision people who would rather speak than navigate, and it works with or without VoiceOver.</p>
+        <ul class="rows">
+          <li>Find an email just by asking: "the one from Sarah about dinner".</li>
+          <li>Hear it read aloud.</li>
+          <li>Reply by saying what you want to say.</li>
+          <li>Change a sentence simply by saying so: "make it a bit more casual".</li>
+          <li>Hear your reply before it goes. Nothing is sent until you say "send".</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2 id="demo">Bobby's demo</h2>
+        <p>Bobby tests Tyto. He recorded this on his own iPhone: he checks his email, deletes one, then writes and sends one to Emmanuel, who makes Tyto. It's shortened from eight and a half minutes, with one wait trimmed.</p>
+        <audio id="audio" controls preload="metadata" src="/bobby-demo.m4a" aria-labelledby="demo"></audio>
+        <details>
+          <summary>Read the transcript</summary>
+          <div class="transcript">
+            <p><strong>Bobby:</strong> Hi, my name is Bobby, and I'd like to do a little demonstration of the voice-first email client called Tyto.</p>
+            <p><strong>Tyto:</strong> After the tone, say, "Check my email."</p>
+            <p><strong>Bobby:</strong> Check my email.</p>
+            <p><strong>Tyto:</strong> Nothing new in your main inbox, but you have one unread email in Updates.</p>
+            <p><strong>Bobby:</strong> Check Updates email.</p>
+            <p><strong>Tyto:</strong> You have one unread email in Updates. One: TorahAnytime Following, "New Lecture by Rabbi Daniel Glatstein: Amazing Divrei Torah," two minutes ago.</p>
+            <p><strong>Bobby:</strong> Delete email.</p>
+            <p><strong>Tyto:</strong> Move TorahAnytime Following's email, "New Lecture by Rabbi Daniel Glatstein: Amazing Divrei Torah," to the trash?</p>
+            <p><strong>Bobby:</strong> Yes.</p>
+            <p><strong>Tyto:</strong> Moved to the trash. Say "undo" to bring it back.</p>
+            <p><strong>Bobby:</strong> Do I have any other emails?</p>
+            <p><strong>Tyto:</strong> You're all caught up. No unread email.</p>
+            <p><strong>Bobby:</strong> Thank you. Goodbye.</p>
+            <p><strong>Tyto:</strong> Bye for now.</p>
+            <p><strong>Bobby:</strong> Send email to Emmanuel.</p>
+            <p><strong>Tyto:</strong> To Emmanuel Maclaren-Yansouni. Go ahead.</p>
+            <p><strong>Bobby:</strong> I am doing a little demonstration of T-Y-T-O, so I will send that to you once I'm done with it. Thank you very much again for everything. I hope you have a good day, and if I don't talk to you before then, I hope you enjoy your holidays.</p>
+            <p><strong>Tyto:</strong> To Emmanuel Maclaren-Yansouni. Subject: Tyto demonstration and happy holidays. "Hi Emmanuel, I am doing a little demonstration of Tyto, so I will send that to you once I'm done with it. Thank you very much again for everything. I hope you have a good day, and if I don't talk to you before then, I hope you enjoy your holidays." Send it, or change it?</p>
+            <p><strong>Bobby:</strong> Send it.</p>
+            <p><strong>Tyto:</strong> Sent to Emmanuel Maclaren-Yansouni.</p>
+            <p><strong>Bobby:</strong> Goodbye.</p>
+            <p><strong>Tyto:</strong> Bye for now.</p>
+          </div>
+        </details>
+      </section>
+
+      <section>
+        <h2>Price</h2>
+        <p>Tyto is currently free to use.</p>
+      </section>
+
+      <section>
+        <h2>How Tyto handles your Gmail and voice</h2>
+        <p>Tyto signs in with Google and talks to Gmail directly from your iPhone. Incoming message bodies, original reply subjects, and mailbox address lists are kept out of Tyto's server and AI requests — only your spoken words, generic task context, and outgoing draft text go through Tyto's service to Anthropic's Claude. Apple speech recognition turns your voice into text and may use short display-name hints to recognize names accurately. The <a href="/privacy">privacy policy</a> explains exactly what Tyto accesses, where data goes, and how to delete it.</p>
+      </section>
+
+      <section>
+        <h2>Questions</h2>
+        <p>Email <a href="mailto:TytoApp@proton.me">TytoApp@proton.me</a>.</p>
+        <p><a href="/privacy">Privacy policy</a></p>
+      </section>
+    </div>
   </main>
+  <script src="/dust.js" defer></script>
+  <script src="/site.js" defer></script>
 </body>
 </html>
