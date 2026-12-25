@@ -16,26 +16,29 @@
     <div class="stage" id="stage">
       <canvas id="dust" aria-hidden="true"></canvas>
       <div class="top" id="top">
-        <h1>Tyto</h1>
-        <p class="lede">Your inbox, in your own words.</p>
+        <h1><span class="plate">Tyto</span></h1>
+        <p class="lede"><span class="plate">Your inbox, in your own words.</span></p>
       </div>
       <!-- The words of the demo as it plays. Hidden from screen readers, which
            would talk over it; the full transcript is further down. -->
       <div class="status" id="status" aria-hidden="true">
-        <p class="who" id="who">Bobby shows Tyto</p>
-        <p class="said" id="said">2 minutes 33 seconds</p>
+        <p class="who"><span class="plate" id="who">Bobby shows Tyto</span></p>
+        <p class="said"><span class="plate" id="said">2 minutes 34 seconds</span></p>
       </div>
       <button class="bar" id="play" type="button" hidden>
         <svg id="play-icon" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M6 3.5v17L21 12z"/></svg>
         <svg id="pause-icon" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" hidden><path d="M5 3.5h5v17H5zM14 3.5h5v17h-5z"/></svg>
-        <span id="play-label">Hear Bobby use Tyto</span>
+        <span><span id="play-label">Hear Bobby use Tyto</span><span class="heard" id="play-length">, 2 minutes 34 seconds</span></span>
       </button>
+      <p class="heard" id="problem" role="status"></p>
     </div>
 
     <div class="page">
       <section>
         <p class="intro">Tyto is an iPhone app for handling Gmail by talking. Tap anywhere on the screen and say what you want. It was made for blind and low-vision people who would rather speak than navigate, and it works with or without VoiceOver.</p>
-        <ul class="rows">
+        <h2>What you can do</h2>
+        <!-- The role keeps this a list in Safari, which drops it when the bullets go. -->
+        <ul class="rows" role="list">
           <li>Find an email just by asking: "the one from Sarah about dinner".</li>
           <li>Hear it read aloud.</li>
           <li>Reply by saying what you want to say.</li>
