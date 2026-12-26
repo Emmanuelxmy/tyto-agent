@@ -72,7 +72,7 @@ describe('MainScreen without graphics', () => {
     let r!: ReactTestRenderer;
     act(() => { r = TestRenderer.create(React.createElement(MainScreen)); });
     const main = r.root.find((n) => n.props.accessibilityLabel === 'Tyto. Tap to talk' && !!n.props.onAccessibilityAction);
-    expect(main.props.accessibilityActions).toEqual(expect.arrayContaining([{ name: 'Home, keeps your draft', label: 'Home, keeps your draft' }]));
+    expect(main.props.accessibilityActions).toEqual(expect.arrayContaining([{ name: 'Home', label: 'Home' }]));
     await act(async () => { main.props.onAccessibilityAction({ nativeEvent: { actionName: 'Home, keeps your draft' } }); });
     expect(session.calls).toContain('goHome');
   });
@@ -108,7 +108,7 @@ describe('MainScreen without graphics', () => {
     expect(labelled(r.root)).toEqual(['Tyto. Tap to talk', 'Settings', 'Home']);
     const homeBtn = r.root.find((n) => n.props.accessibilityLabel === 'Home' && !!n.props.onPress);
     expect(homeBtn.props.accessibilityRole).toBe('button');
-    expect(homeBtn.props.accessibilityHint).toBe('Saves your draft and returns to the home screen.');
+    expect(homeBtn.props.accessibilityHint).toBe('Returns to the home screen.');
     expect(homeBtn.props.pressRetentionOffset).toEqual({ top: 0, bottom: 0, left: 0, right: 0 });
 
     // Activating Home calls goHome and never triggers the main screen tap gesture.
@@ -311,7 +311,7 @@ describe('VoiceOver on the new architecture', () => {
     const r = render();
     const actions = main(r).props.accessibilityActions as { name: string; label?: string }[];
     expect(actions.map((a) => a.name)).toEqual([
-      'Pause or resume', 'Done speaking', 'Help', 'Choose voice', 'Home, keeps your draft',
+      'Pause or resume', 'Done speaking', 'Help', 'Choose voice', 'Home',
     ]);
     for (const a of actions) expect(a.label).toBe(a.name);
     act(() => r.unmount());
@@ -338,6 +338,40 @@ describe('VoiceOver on the new architecture', () => {
   });
 });
 
+describe('Home says only what it will do', () => {
+  const draft = { kind: 'draft', draft: { stage: 'review', toName: 'Maya', address: 'm@example.com', body: 'Hi', isReply: false, duplicateRisk: false, subject: '', keeps: true }, unresolvedSend: false };
+  const home = (r: ReactTestRenderer) => r.root.find((n) => n.props.accessibilityLabel === 'Home' && !!n.props.onPress);
+  const names = (r: ReactTestRenderer) => main(r).props.accessibilityActions.map((a: any) => a.name);
+
+  it('mentions a draft only while there is one, on the button and in the rotor', () => {
+    const r = render();
+    expect(home(r).props.accessibilityHint).toBe('Returns to the home screen.');
+    expect(names(r)).toContain('Home');
+    setTask(draft, { phase: 'speaking' });
+    expect(home(r).props.accessibilityHint).toBe('Saves your draft and returns to the home screen.');
+    expect(names(r)).toContain('Home, keeps your draft');
+    // Listening does not change what VoiceOver would read.
+    setTask(draft, { phase: 'listening', micReady: true });
+    expect(home(r).props.accessibilityHint).toBe('Saves your draft and returns to the home screen.');
+    act(() => r.unmount());
+  });
+
+  it('the Home bar under the other screens knows about the draft too', async () => {
+    const r = render();
+    setTask(draft);
+    await act(async () => { main(r).props.onAccessibilityAction({ nativeEvent: { actionName: 'Choose voice' } }); });
+    expect(home(r).props.accessibilityHint).toBe('Saves your draft and returns to the home screen.');
+    act(() => r.unmount());
+  });
+
+  it.each(['Home', 'Home, keeps your draft'])('still answers the action "%s" if it was already on its way', async (name) => {
+    const r = render();
+    await act(async () => { main(r).props.onAccessibilityAction({ nativeEvent: { actionName: name } }); });
+    expect(session.calls).toEqual(['goHome']);
+    act(() => r.unmount());
+  });
+});
+
 describe('nothing starts behind the user', () => {
   const vo = jest.requireMock('../../voice/voiceover');
   const { AppState } = require('react-native');
@@ -358,6 +392,25 @@ describe('nothing starts behind the user', () => {
     await act(async () => { main(r).props.onAccessibilityAction({ nativeEvent: { actionName: name } }); });
     await act(async () => { release(); });
     expect(session.calls).not.toContain('start');
+    act(() => r.unmount());
+  });
+
+  it('after a recovery choice, it waits for the label and the hint VoiceOver reads, not just the label', async () => {
+    const asked: any[] = [];
+    vo.letVoiceOverFinish = async (opts: any) => { asked.push(opts); };
+    const { AccessibilityInfo } = require('react-native');
+    const readScreenReader = AccessibilityInfo.isScreenReaderEnabled;
+    AccessibilityInfo.isScreenReaderEnabled = async () => true;
+    let r!: ReactTestRenderer;
+    await act(async () => { r = TestRenderer.create(React.createElement(MainScreen)); });
+    setTask({ kind: 'none', unresolvedSend: true });
+    act(() => r.root.find((n) => n.props.accessibilityLabel === 'Options' && !!n.props.onPress).props.onPress());
+    act(() => r.root.find((n) => n.props.accessibilityLabel === 'Check sent' && !!n.props.onPress).props.onPress());
+    await act(async () => { await new Promise((res) => setTimeout(res, 40)); });
+    expect(asked).toHaveLength(1);
+    expect(asked[0].spokenLabel).toContain('Swipe up or down for Help');
+    expect(asked[0].maxMs).toBe(6000);
+    AccessibilityInfo.isScreenReaderEnabled = readScreenReader;
     act(() => r.unmount());
   });
 

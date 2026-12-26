@@ -6,11 +6,13 @@ import { StatusBar } from 'expo-status-bar';
 import { useStore } from '../lib/store';
 import { closeSettings, openSettings, settingsStore } from '../settingsScreen';
 import { conversation, sendSignal } from '../session';
+import { SCREEN } from '../voice/screenWords';
 import { spokenLineStore, wordBeatStore } from '../voice/speaker';
 import { announceForVoiceOver, focusForVoiceOver, letVoiceOverFinish, STARTS_AUDIO } from '../voice/voiceover';
 import Dust, { DustSend, Tap } from './Dust';
 import FitOrScroll from './FitOrScroll';
-import HomeBar from './HomeBar';
+import HomeBar, { HomeHint } from './HomeBar';
+import { homeWords } from './homeWords';
 import { homeBarMetrics, insetsFor, planHorizon, receiptRing } from './layout';
 import { magicTap } from './magicTap';
 import Recovery from './Recovery';
@@ -22,13 +24,13 @@ import { useAppActive, useReduceMotion, useScreenReader } from './useAccessibili
 
 // Never changes: a label that followed the state could make VoiceOver talk
 // over Tyto, or into the open mic. The chime says when to speak.
-const MAIN_LABEL = 'Tyto. Tap to talk';
+const MAIN_LABEL = SCREEN.mainLabel;
 // Under VoiceOver a single tap only reads the label; someone still learning
 // VoiceOver would tap once and wait. Fixed per session, like the label above.
-const MAIN_LABEL_VOICEOVER = 'Tyto. Double-tap to talk';
+const MAIN_LABEL_VOICEOVER = SCREEN.mainLabelVoiceOver;
 // Short, because Tyto waits for VoiceOver to read it before starting.
 // The label already says "talk", so the hint doesn't repeat it.
-const MAIN_HINT = 'Double-tap also interrupts or finishes. Two-finger double-tap pauses or resumes. Swipe up or down for Help.';
+const MAIN_HINT = SCREEN.mainHint;
 const HINT_WAIT_MS = 6000;
 // How long the black field takes to grow after Gmail accepts.
 const INK_MS = 420;
@@ -41,10 +43,11 @@ const ACTION = {
   done: 'Done speaking',
   help: 'Help',
   voice: 'Choose voice',
-  // The way out without speaking: same as the Home bar, keeps any draft.
-  home: 'Home, keeps your draft',
 };
-const MAIN_ACTIONS = Object.values(ACTION).map((words) => ({ name: words, label: words }));
+// Then the way out without speaking: the same as the Home bar, under whichever
+// name is true at the time.
+const named = (words: string) => ({ name: words, label: words });
+const MAIN_ACTIONS = Object.values(ACTION).map(named);
 // Two activations closer than this are one gesture.
 const SAME_GESTURE_MS = 350;
 const NO_STRETCH = { top: 0, bottom: 0, left: 0, right: 0 };
@@ -250,7 +253,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     requestAnimationFrame(() => {
       focusForVoiceOver(buttonRef);
       // VoiceOver reads the control it lands on; Tyto answers after it.
-      if (command) afterVoiceOver({ spokenLabel: MAIN_LABEL_VOICEOVER }, () => conversation.perform(command));
+      if (command) afterVoiceOver({ spokenLabel: `${MAIN_LABEL_VOICEOVER}. ${MAIN_HINT}`, maxMs: HINT_WAIT_MS }, () => conversation.perform(command));
     });
   }, [voiceOver]);
 
@@ -319,19 +322,22 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
   const onInk = receipt;
   const private_ = !appActive;
 
-  if (settings.open) return <Settings insets={insets} onHome={goHome} />;
+  const home = homeWords(conv.task);
+  const withHomeHint = (screen: React.ReactElement) => <HomeHint.Provider value={home.hint}>{screen}</HomeHint.Provider>;
 
-  if (voicePicker) return <VoicePicker insets={insets} onDone={closeVoices} onHome={goHome} />;
+  if (settings.open) return withHomeHint(<Settings insets={insets} onHome={goHome} />);
+
+  if (voicePicker) return withHomeHint(<VoicePicker insets={insets} onDone={closeVoices} onHome={goHome} />);
 
   if (recovery) {
-    return (
+    return withHomeHint(
       <Recovery
         draftKept={conv.task.kind === 'draft'}
         recipient={send?.recipient || conv.task.draft?.toName || ''}
         insets={insets}
         onChoose={closeOptions}
         onHome={goHome}
-      />
+      />,
     );
   }
 
@@ -342,7 +348,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     if (conversation.active) pauseOrResume();
   };
 
-  return (
+  return withHomeHint(
     // The two-finger gestures work wherever VoiceOver's focus is, Home included.
     <View style={styles.root} onAccessibilityEscape={escape} {...magicTap(pauseOrResume)}>
       <StatusBar style={onInk ? 'light' : 'dark'} />
@@ -374,13 +380,14 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
           onLongPress={() => (conversation.active ? pauseOrResume() : activate())}
           delayLongPress={HOLD_MS}
           {...magicTap(pauseOrResume)}
-          accessibilityActions={MAIN_ACTIONS}
+          accessibilityActions={[...MAIN_ACTIONS, named(home.action)]}
           onAccessibilityAction={(e) => {
             const action = e.nativeEvent.actionName;
             if (action === ACTION.pause) pauseOrResume();
             else if (action === ACTION.done) finishListening();
             else if (action === ACTION.help) askHelp();
-            else if (action === ACTION.home) goHome();
+            // Either name: it may have changed while the rotor was open.
+            else if (action === SCREEN.homeLabel || action === SCREEN.homeActionDraft) goHome();
             else if (action === ACTION.voice) openVoices();
             else activate();
           }}
@@ -442,8 +449,8 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
             pressRetentionOffset={NO_STRETCH}
             style={({ pressed }) => [styles.settings, { top: insets.top + 4 }, pressed && styles.optionsPressed]}
             accessibilityRole="button"
-            accessibilityLabel="Settings"
-            accessibilityHint="Voice, speed, account and help. Tyto pauses while it is open."
+            accessibilityLabel={SCREEN.settingsLabel}
+            accessibilityHint={SCREEN.settingsHint}
           >
             {({ pressed }) => <Text style={[type.action, pressed ? styles.onInk : styles.ink, styles.center]}>Settings</Text>}
           </Pressable>
@@ -455,15 +462,15 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
             pressRetentionOffset={NO_STRETCH}
             style={({ pressed }) => [styles.options, { bottom: mainHeight - actionTop + 12 }, pressed && styles.optionsPressed]}
             accessibilityRole="button"
-            accessibilityLabel="Options"
-            accessibilityHint="Shows Check sent and Read draft. Listening pauses while they are open."
+            accessibilityLabel={SCREEN.optionsLabel}
+            accessibilityHint={SCREEN.optionsHint}
           >
             {({ pressed }) => <Text style={[type.action, pressed ? styles.onInk : styles.ink, styles.center]}>Options</Text>}
           </Pressable>
         )}
       </View>
       <HomeBar onPress={goHome} onDark={onInk} />
-    </View>
+    </View>,
   );
 }
 

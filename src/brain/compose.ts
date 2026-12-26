@@ -499,6 +499,7 @@ export class Composer {
       body: this.draft.body,
       isReply: !!this.draft.reply,
       duplicateRisk: this.duplicateRisk,
+      keeps: this.hasUnsavedContent(),
     };
   }
 

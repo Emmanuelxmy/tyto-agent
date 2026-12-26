@@ -17,6 +17,8 @@ export interface DraftView {
   isReply: boolean;
   // An earlier attempt may already have gone out.
   duplicateRisk: boolean;
+  // Home would keep it: something is written, not only who it's for.
+  keeps?: boolean;
 }
 
 export interface TaskView {
