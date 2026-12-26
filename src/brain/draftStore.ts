@@ -52,6 +52,7 @@ function parseOne(saved: any): SavedDraft | null {
         : null,
       ...(isStr(saved.attemptOf) ? { attemptOf: saved.attemptOf } : {}),
       ...(filled.length ? { filled } : {}),
+      ...(isStr(saved.givenSubject) && saved.givenSubject ? { givenSubject: saved.givenSubject } : {}),
     };
   } catch {
     return null;

@@ -13,7 +13,7 @@ import { easierWay, figureMeant, heardAs, repairAsked } from './repair';
 import { eased, temperOf } from './temper';
 import type { Doing, Happening, Moment, OrientAsk, Remark, Repair } from './moment';
 import { type NamedRequest, namedRequest } from './namedRequest';
-import { NOTHING_WRITTEN, orient, orientAsked } from './orient';
+import { NOTHING_WRITTEN, orient, orientAsked, setAsideNotSent } from './orient';
 import { clocksIn, dayNow, detailsIn, hintsFor, madeUpGap } from './details';
 import type { DraftStore } from './draftStore';
 import { core, isBareBack, isLeaveDraft, isPlainYes, isRepeatedStop } from './escape';
@@ -387,6 +387,8 @@ const HAPPENED: Partial<Record<Command['kind'], string>> = {
 export class Assistant {
   readonly composer: Composer;
   private lastSaid = '';
+  // The last thing said was that their draft is kept, so "bin it" means it.
+  private saidKept = false;
   private expect: Expectation = null;
 
   // The list from the last "check my email" or search.
@@ -813,6 +815,7 @@ export class Assistant {
 
   private resetToNeutralHome(): void {
     this.abandon();
+    this.saidKept = false;
     this.open = null;
     this.openIndex = -1;
     this.parts = [];
@@ -1124,6 +1127,7 @@ export class Assistant {
 
   private remember(turn: Turn): Turn {
     if (turn.say && turn.then !== 'pause') this.lastSaid = turn.say;
+    if (turn.say) this.saidKept = !!turn.keptDraft && turn.then !== 'pause';
     if (!this.expect || !NEEDS_FRESH_YES.has(this.expect)) this.vital = { expect: null, say: '' };
     else if (this.vital.expect !== this.expect && turn.say) this.vital = { expect: this.expect, say: turn.say };
     return this.unhurried(turn);
@@ -1679,7 +1683,7 @@ export class Assistant {
     if (!/\b(?:half (?:done|finished|written)|unfinished|still (?:hanging|unsent|to send))\b|\b(?:any|my) (?:\w+ )?drafts (?:left|waiting|open|still)\b/.test(said)
       || !/^(?:(?:um|uh|so|and|ok|okay|wait|right|now|oh) )*(?:have|did|do|is|are|was|were|any|anything|what|what's)\b/.test(said)) return null;
     const { parkedName, thrownName } = this.composer;
-    if (parkedName) return { say: `Your draft to ${parkedName}. It's kept, not sent.` };
+    if (parkedName) return { say: `Your draft to ${parkedName}. It's kept, not sent.`, keptDraft: true };
     return { say: thrownName ? `No. You threw away the one to ${thrownName}. Undo if you want it back.` : 'No, nothing half written.' };
   }
 
@@ -1715,7 +1719,7 @@ export class Assistant {
     this.composer.questionAnswered();
     // A question that would do something lasting has to be the last thing heard.
     const vital = m.doing === 'confirming' && this.vital.say && !say.includes(this.vital.say) ? ` ${this.vital.say}` : '';
-    return { say: `${say}${vital}`, ...(m.doing === 'dictating' ? { listen: 'dictation' as const } : m.doing === 'nothing' ? {} : { listen: 'decision' as const }) };
+    return { say: `${say}${vital}`, ...(!vital && m.parked && say === setAsideNotSent(m.parked) ? { keptDraft: true } : {}), ...(m.doing === 'dictating' ? { listen: 'dictation' as const } : m.doing === 'nothing' ? {} : { listen: 'decision' as const }) };
   }
 
   // Tyto got one thing wrong. Only that thing is put right; the draft, the
@@ -1792,6 +1796,7 @@ export class Assistant {
   // A line the loop said for itself, so "what did you say?" repeats that one.
   onOwnLine(say: string): void {
     this.lastSaid = say;
+    this.saidKept = false;
   }
 
   // The last line was spoken to its end, or it wasn't.
@@ -2162,7 +2167,7 @@ export class Assistant {
       return { say: lead === 'Okay.' ? "Okay, I've stepped out of that email." : lead };
     }
     this.composer.park();
-    return { say: `${lead} I've kept your draft to ${name || 'them'}. Say "my draft" to go back to it.` };
+    return { say: `${lead} I've kept your draft to ${name || 'them'}. Say "my draft" to go back to it.`, keptDraft: true };
   }
 
   private draftStillHere(): string {
@@ -2750,7 +2755,7 @@ export class Assistant {
       case 'thanks': return { say: this.vary('Anytime.', '') };
       case 'goodbye': {
         const draft = this.composer.parkedName;
-        return { say: draft ? `Bye for now. I've kept your draft to ${draft}.` : 'Bye for now.', then: 'end' };
+        return { say: draft ? `Bye for now. I've kept your draft to ${draft}.` : 'Bye for now.', then: 'end', keptDraft: !!draft };
       }
       case 'greeting':
         this.expect = 'check_inbox';
@@ -2785,8 +2790,14 @@ export class Assistant {
           after: () => this.deps.account.deleteEverything(),
         };
       case 'offer_help': return this.help();
-      default:
-        return { say: '' };
+      default: {
+        // A "yes" to several at once, after Tyto had moved on to something
+        // else: nothing is done, and it's said rather than left silent.
+        const batch = this.batch;
+        this.batch = null;
+        if (!batch) return { say: '' };
+        return { say: batch.act === 'trash' || batch.act === 'archive' ? 'Nothing was moved. Ask me again if you still want to.' : 'Nothing has changed. Ask me again if you still want that.' };
+      }
     }
   }
 
@@ -3039,6 +3050,7 @@ export class Assistant {
       this.leave();
     }
     this.open = message;
+    this.saidKept = false;
     this.lastOpen = message;
     this.openIndex = index;
     const speakable = toSpeakable(message.body);
@@ -4147,7 +4159,7 @@ export class Assistant {
       // Nothing has gone since that draft was put aside or thrown away.
       const waiting = this.composer.hasDuplicateRisk || this.composer.parkedRisk ? null : this.composer.parkedName ?? this.composer.thrownName;
       if (!to && waiting && !this.justSent && /\b(?:it|that|this|them|nothing|any(?:thing)?)\b/.test(this.heardNow) && !/\blast\b|\bwhat\b/.test(this.heardNow)) {
-        return { say: `No, it wasn't sent. ${this.composer.parkedName ? `Your draft to ${waiting} is kept.` : `The draft to ${waiting} was thrown away.`}` };
+        return { say: `No, it wasn't sent. ${this.composer.parkedName ? `Your draft to ${waiting} is kept.` : `The draft to ${waiting} was thrown away.`}`, keptDraft: !!this.composer.parkedName };
       }
       const who = to && capital(plainName(to));
       const [ref] = await this.deps.mail.search(who ? `in:sent to:(${plainName(to!)})` : 'in:sent', 1);
@@ -4295,7 +4307,7 @@ export class Assistant {
   // (gmail.modify) can move mail to the trash and back but cannot erase it.
   private async archiveOrTrash(kind: 'archive' | 'trash', confirmed = false): Promise<Turn> {
     // They've just been told their draft is kept, so "bin it" is the draft.
-    if (kind === 'trash' && !confirmed && /\bdraft\b|\bkept it\b/i.test(this.lastSaid) && /^(?:(?:just|ok|okay|no|oh|right|please|then) )*(?:bin|trash|delete|scrap|ditch|lose|chuck|get rid of) (?:it|that)(?: (?:then|please|now))?$/.test(this.heardNow)) {
+    if (kind === 'trash' && !confirmed && this.saidKept && /^(?:(?:just|ok|okay|no|oh|right|please|then) )*(?:bin|trash|delete|scrap|ditch|lose|chuck|get rid of) (?:it|that)(?: (?:then|please|now))?$/.test(this.heardNow)) {
       const gone = this.composer.throwParked();
       if (gone) return gone;
     }

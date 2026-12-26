@@ -206,6 +206,8 @@ function worked(m: Moment): string {
   }
 }
 
+export const setAsideNotSent = (who: string): string => `No. Your draft to ${who} is set aside, not sent.`;
+
 function sent(m: Moment): string {
   const { send } = m;
   // Tried, and it certainly didn't leave: not the same as never having tried.
@@ -219,7 +221,7 @@ function sent(m: Moment): string {
   if (send?.kind === 'sent') return `Yes. ${told(send, m)}${m.parked && m.parked !== send.who ? ` The one to ${m.parked} hasn't been sent.` : ''}`;
   if (send?.kind === 'send_failed') return `No. ${told(send, m)}`;
   if (send?.kind === 'send_unsure') return told(send, m);
-  return m.parked ? `No. Your draft to ${m.parked} is set aside, not sent.` : "I haven't sent anything since we started.";
+  return m.parked ? setAsideNotSent(m.parked) : "I haven't sent anything since we started.";
 }
 
 function listening(m: Moment): string {

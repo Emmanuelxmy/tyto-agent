@@ -44,6 +44,9 @@ export interface Turn {
   // Reports actual TTS playback completion for turns that gate sensitive actions.
   // `words` is how many words of `say` were spoken, when known.
   onSpoken?: (outcome: SpeakOutcome, words?: number) => void;
+  // Tyto's own line saying a draft has just been kept. Never set on anything
+  // that could hold words from an email: it decides what "bin it" means.
+  keptDraft?: boolean;
   // Speak nothing (at most one subtle end cue when transitioning to paused).
   quiet?: boolean;
   // Outside dictation, 'none' goes quiet immediately after speaking; 'brief'
