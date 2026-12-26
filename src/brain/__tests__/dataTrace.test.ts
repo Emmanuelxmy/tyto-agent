@@ -161,7 +161,7 @@ describe('synthetic data-flow trace (audit against policy.md)', () => {
     expect(ctxDump).not.toContain(SENTINELS.attachment);
   });
 
-  it('traces error logging paths: GmailError stays in spoken-safe path while unexpected errors log to local console.warn', async () => {
+  it('traces error logging paths: GmailError stays in spoken-safe path, and an unexpected error logs its kind without its text', async () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
     const { deps } = makeDeps({ emails: SYNTHETIC_MAIL });
     // GmailError with an upstream detail is caught cleanly without logging console.warn
@@ -173,7 +173,7 @@ describe('synthetic data-flow trace (audit against policy.md)', () => {
     expect(turn1.say).not.toContain(SENTINELS.gmailErrorToken);
     expect(warnSpy).not.toHaveBeenCalled();
 
-    // Non-GmailError thrown from a dependency IS passed to local console.warn('[assistant]', e)
+    // Any other error is logged by kind only: its message can hold private text.
     deps.mail.unread = async () => {
       throw new Error(`unexpected ${SENTINELS.gmailErrorToken}`);
     };
@@ -181,7 +181,7 @@ describe('synthetic data-flow trace (audit against policy.md)', () => {
     const turn2 = await a2.handle('check my email');
     expect(turn2.say).not.toContain(SENTINELS.gmailErrorToken);
     expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(String(warnSpy.mock.calls[0][1])).toContain(SENTINELS.gmailErrorToken);
+    expect(warnSpy.mock.calls[0]).toEqual(['[assistant]', 'Error']);
   });
 
   it('confirms wipeAll removes every key in KEYS and legacy keys, and flags knownNames ignoring 60-day contact TTL', async () => {
