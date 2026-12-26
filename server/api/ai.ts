@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { errorFields } from '../lib/errorFields';
 import { verifyGoogleIdToken } from '../lib/google';
 import { allowRequest } from '../lib/limits';
 import { SERVER_BUDGET_MS } from '../lib/route';
@@ -33,10 +34,10 @@ export async function POST(request: Request): Promise<Response> {
     if (e instanceof RefusedError) return json(200, { ok: false, error: 'refused' });
     if (e instanceof Anthropic.RateLimitError) return json(503, { ok: false, error: 'busy' });
     if (e instanceof Anthropic.APIError) {
-      console.error(JSON.stringify({ at: 'anthropic', task: parsed.data.task, status: e.status, message: e.message }));
+      console.error(JSON.stringify({ at: 'anthropic', task: parsed.data.task, ...errorFields(e) }));
       return json(502, { ok: false, error: 'upstream' });
     }
-    console.error(JSON.stringify({ at: 'task_error', task: parsed.data.task, message: e instanceof Error ? e.message : String(e) }));
+    console.error(JSON.stringify({ at: 'task_error', task: parsed.data.task, ...errorFields(e) }));
     return json(500, { ok: false, error: 'internal' });
   }
 }

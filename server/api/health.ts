@@ -1,3 +1,4 @@
+import { errorFields } from '../lib/errorFields';
 import { allowedClientIds } from '../lib/google';
 import { checkModels, FAST_MODEL, runTask, SMART_MODEL } from '../lib/tasks';
 
@@ -32,7 +33,7 @@ export async function GET(request: Request): Promise<Response> {
       } catch (e) {
         // Status only: a provider's message can name the account.
         body.deep = { ok: false, error: (e as { status?: number } | null)?.status ?? 'failed' };
-        console.error(JSON.stringify({ at: 'health', message: e instanceof Error ? e.message : String(e) }));
+        console.error(JSON.stringify({ at: 'health', task: 'interpret', ...errorFields(e) }));
       }
     }
   }
