@@ -90,7 +90,7 @@ src/
   ui/dust/              the graphite-dust circle: wave physics and WebGL drawing
 server/
   api/ai.ts             POST /api/ai — four fixed tasks, Google-token gated, rate-limited
-  api/health.ts         GET /api/health — config check
+  api/health.ts         GET /api/health — config check, kept for a minute
   public/               / and /privacy
 ```
 
@@ -141,7 +141,8 @@ production domain, so it has to be moved to each new deployment by hand (the
 app and the privacy-policy links use it).
 
 Check the server any time: https://tyto-landing.vercel.app/api/health should
-return `"ok": true`.
+return `"ok": true`. To also run one real request:
+`curl -H "Authorization: Bearer $HEALTH_CHECK_TOKEN" "https://tyto-landing.vercel.app/api/health?deep=1"`.
 
 `runtimeVersion` in `app.json` is `1.2.0`. Bump it whenever native code changes,
 so OTA updates only reach compatible builds. Builds 29–30 are on `1.1.0` (with
@@ -156,6 +157,7 @@ so OTA updates only reach compatible builds. Builds 29–30 are on `1.1.0` (with
 | Vercel env (production) | `ANTHROPIC_API_KEY` | Server-side only |
 | Vercel env (production) | `GOOGLE_CLIENT_IDS` | Same iOS client ID (comma-separate if more than one). The server only accepts tokens issued to these clients |
 | Vercel env (optional) | `DAILY_REQUEST_LIMIT` | Per-person AI requests per day, default 400 |
+| Vercel env (optional) | `HEALTH_CHECK_TOKEN` | A long random secret. `/api/health?deep=1` runs a real request only with `Authorization: Bearer <token>` |
 
 Set a monthly spend limit on the Anthropic console; it is the real cap on cost.
 

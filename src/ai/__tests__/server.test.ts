@@ -172,7 +172,9 @@ describe('the health check', () => {
       // The two model lookups succeed; the deep request then fails.
       return calls <= 2 ? json(200, { type: 'model', id: 'm' }) : json(400, { type: 'error', error: { type: 'invalid_request_error', message: 'organization ORGSENTINEL' } });
     };
-    const res = await GET(new Request('https://tyto.test/api/health?deep=1'));
+    process.env.HEALTH_CHECK_TOKEN = 'health-token';
+    const res = await GET(new Request('https://tyto.test/api/health?deep=1', { headers: { authorization: 'Bearer health-token' } }));
+    delete process.env.HEALTH_CHECK_TOKEN;
     const body = await res.json();
     expect(body.deep.ok).toBe(false);
     expect(JSON.stringify(body)).not.toMatch(/ORGSENTINEL/);
