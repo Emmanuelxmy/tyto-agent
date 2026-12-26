@@ -428,11 +428,8 @@ export default function Onboarding(props: { reconnect: boolean; onDone: (opts?: 
       <HomeBar
         onPress={handleHome}
         disabled={busyNow}
-        accessibilityHint={
-          step === 'done'
-            ? 'Saves your draft and returns to the home screen.'
-            : 'Returns to the start of setup.'
-        }
+        // Once set up, Home is the ordinary one and says so itself.
+        accessibilityHint={step === 'done' ? undefined : 'Returns to the start of setup.'}
       />
     </View>
   );

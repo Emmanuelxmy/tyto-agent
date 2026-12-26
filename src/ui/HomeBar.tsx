@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { createContext, useContext } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { SCREEN } from '../voice/screenWords';
 import { homeBarMetrics } from './layout';
 import { colors, space, type } from './theme';
 
 const NO_STRETCH = { top: 0, bottom: 0, left: 0, right: 0 };
-const DEFAULT_HINT = 'Saves your draft and returns to the home screen.';
+// MainScreen fills this in from the draft it has, for every screen it shows.
+export const HomeHint = createContext<string>(SCREEN.homeHint.plain);
 
 export interface HomeBarProps {
   onPress: () => void;
@@ -29,7 +31,8 @@ function HouseIcon({ cutoutColor }: { cutoutColor: string }) {
 // Persistent full-width black Home bar (~15% of usable screen height + safe area).
 // Rendered as a sibling outside the main screen's Pressable so activating Home
 // can never trigger the main screen's tap gesture.
-export default function HomeBar({ onPress, disabled = false, onDark = false, accessibilityHint = DEFAULT_HINT }: HomeBarProps) {
+export default function HomeBar({ onPress, disabled = false, onDark = false, accessibilityHint }: HomeBarProps) {
+  const fromScreen = useContext(HomeHint);
   const { width, height } = useWindowDimensions();
   const metrics = homeBarMetrics(width, height);
 
@@ -50,8 +53,8 @@ export default function HomeBar({ onPress, disabled = false, onDark = false, acc
       ]}
       accessible
       accessibilityRole="button"
-      accessibilityLabel="Home"
-      accessibilityHint={accessibilityHint}
+      accessibilityLabel={SCREEN.homeLabel}
+      accessibilityHint={accessibilityHint ?? fromScreen}
       accessibilityState={{ disabled }}
     >
       {({ pressed }) => (

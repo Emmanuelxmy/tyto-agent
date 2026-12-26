@@ -201,7 +201,7 @@ it('provides Home navigation during incomplete setup without bypassing permissio
   await tap();
   await tap();
   expect(words()).toContain("You're ready.");
-  expect(homeButton().props.accessibilityHint).toBe('Saves your draft and returns to the home screen.');
+  expect(homeButton().props.accessibilityHint).toBe('Returns to the home screen.');
   await tapHome();
   expect(done).toHaveBeenCalledWith({ autoStart: false });
 });
