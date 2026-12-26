@@ -39,6 +39,11 @@ function estimateVoiceOverMs(spokenLabel?: string, maxMs = MAX_ADAPTIVE_MS): num
   return Math.max(MIN_ADAPTIVE_MS, Math.min(maxMs, 500 + words * 260));
 }
 
+// iOS says which announcement ended. Another one ending tells us nothing.
+function isAbout(event: any, text?: string): boolean {
+  return typeof event?.announcement !== 'string' || event.announcement === text;
+}
+
 export interface VoiceOverWaitOptions {
   // The focused accessibility label/hint VoiceOver is expected to speak.
   spokenLabel?: string;
@@ -79,8 +84,8 @@ export async function letVoiceOverFinish(opts: VoiceOverWaitOptions = {}): Promi
 
     if (opts.waitForAnnouncement && typeof AccessibilityInfo.addEventListener === 'function') {
       try {
-        sub = AccessibilityInfo.addEventListener('announcementFinished', () => {
-          if (settled) return;
+        sub = AccessibilityInfo.addEventListener('announcementFinished', (e: any) => {
+          if (settled || !isAbout(e, opts.spokenLabel)) return;
           gapTimer = setTimeout(finish, POST_ANNOUNCEMENT_GAP_MS);
         });
       } catch {}
@@ -103,6 +108,22 @@ export async function waitForVoiceOverSilence(maxMs = MAX_ADAPTIVE_MS): Promise<
 export async function announceForVoiceOver(text: string, dedupeKey?: string): Promise<void> {
   const clean = text.trim();
   if (!clean) return;
+  // Claimed before anything is awaited, so that a wait asked for meanwhile
+  // includes it, along with whatever was already being said.
+  let done!: () => void;
+  const mine = new Promise<void>((resolve) => { done = resolve; });
+  const all: Promise<void> = Promise.all([activeAnnouncement, mine]).then(() => {
+    if (activeAnnouncement === all) activeAnnouncement = null;
+  });
+  activeAnnouncement = all;
+  try {
+    await announce(clean, dedupeKey);
+  } finally {
+    done();
+  }
+}
+
+async function announce(clean: string, dedupeKey?: string): Promise<void> {
   if (!(await isVoiceOverEnabled())) return;
 
   const now = Date.now();
@@ -113,7 +134,7 @@ export async function announceForVoiceOver(text: string, dedupeKey?: string): Pr
   lastAnnounced = { text: clean, key, at: now };
 
   const ceilingMs = Math.max(1500, Math.min(6000, 600 + clean.split(/\s+/).length * 280));
-  const pending = new Promise<void>((resolve) => {
+  await new Promise<void>((resolve) => {
     let settled = false;
     let sub: { remove?: () => void } | null = null;
     const finish = () => {
@@ -126,7 +147,9 @@ export async function announceForVoiceOver(text: string, dedupeKey?: string): Pr
     const timer = setTimeout(finish, ceilingMs);
     if (typeof AccessibilityInfo.addEventListener === 'function') {
       try {
-        sub = AccessibilityInfo.addEventListener('announcementFinished', finish);
+        sub = AccessibilityInfo.addEventListener('announcementFinished', (e: any) => {
+          if (isAbout(e, clean)) finish();
+        });
       } catch {}
     }
     try {
@@ -135,13 +158,6 @@ export async function announceForVoiceOver(text: string, dedupeKey?: string): Pr
       finish();
     }
   });
-
-  activeAnnouncement = pending;
-  try {
-    await pending;
-  } finally {
-    if (activeAnnouncement === pending) activeAnnouncement = null;
-  }
 }
 
 export function _resetVoiceOverForTest(): void {
