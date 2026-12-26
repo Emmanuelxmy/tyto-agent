@@ -37,6 +37,13 @@ function setup(emails: FakeEmail[] = INBOX) {
 
 const DRAFT_MAIL: FakeEmail = { id: 'lease', from: 'Sarah Jones <sarah@example.com>', subject: 'Lease', body: "Here is the draft of the lease. I've kept it for you. Please look before Friday.", minutesAgo: 1 };
 
+const oneShot = async () => {
+  const rig = setup();
+  await rig.say('send an email to Emmanuel subject Old topic');
+  await rig.say('see you at noon');
+  return rig;
+};
+
 describe('"delete it" after a parked draft', () => {
   const parked = async (leave = 'leave the draft') => {
     const rig = setup([DRAFT_MAIL, ...INBOX]);
@@ -73,5 +80,55 @@ describe('"delete it" after a parked draft', () => {
     await say('what can i change');
     await say('delete it');
     expect(composer().parkedName).toBe('Emmanuel Roy');
+  });
+});
+
+describe('remarks about the subject', () => {
+  for (const words of ['make the subject shorter', 'make the subject line more formal', 'fix the subject, it has a typo', 'change the subject to be shorter']) {
+    it(`"${words}" is an edit for the AI`, async () => {
+      const { say, subject, revised, mail } = await oneShot();
+      expect(await say(words)).toMatch(/Reworked/);
+      expect(subject()).toBe('Reworked');
+      expect(revised).toHaveLength(1);
+      expect(mail.sent).toHaveLength(0);
+    });
+  }
+
+  for (const words of [
+    "change the subject line, it's too long", 'the subject is wrong, send it', 'the subject is too long', 'the subject should be different',
+    'make the subject Dinner', 'change the subject to Friday and send it',
+  ]) {
+    it(`"${words}" asks for the new subject`, async () => {
+      const { say, subject, composer, mail } = await oneShot();
+      expect(await say(words)).toBe('Current subject is Old topic. Say the new subject.');
+      expect(subject()).toBe('Old topic');
+      expect(composer().stage).not.toBe('review');
+      expect(mail.sent).toHaveLength(0);
+    });
+  }
+
+  for (const words of ['the subject is fine', 'the subject line is good as it is', 'the subject is fine, send it']) {
+    it(`"${words}" changes nothing and sends nothing`, async () => {
+      const { say, subject, mail } = await oneShot();
+      expect(await say(words)).toMatch(/subject.*Old topic/i);
+      expect(subject()).toBe('Old topic');
+      expect(mail.sent).toHaveLength(0);
+    });
+  }
+
+  it.each([
+    ['update the subject to say Friday', 'Friday'],
+    ['change the subject to be Friday plans', 'Friday plans'],
+    ['change the subject line to Good Friday', 'Good Friday'],
+    ['set the subject to More news', 'More news'],
+    ['the subject should be Dinner plans', 'Dinner plans'],
+    ['the subject is Dinner plans', 'Dinner plans'],
+    ['the subject is Good Friday dinner', 'Good Friday dinner'],
+    ['new subject: Dinner plans', 'Dinner plans'],
+  ])('"%s" is dictated', async (words, wanted) => {
+    const { say, subject, mail } = await oneShot();
+    await say(words);
+    expect(subject()).toBe(wanted);
+    expect(mail.sent).toHaveLength(0);
   });
 });

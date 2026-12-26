@@ -150,7 +150,18 @@ const WHO_TO = /^(?:(?:wait|sorry|um|hang on|remind me)\s+)*who(?:'s| is| am i| 
 const WHAT_SUBJECT = /^(?:(?:wait|sorry|um|hang on|remind me)\s+)*(?:what(?:'s| is) (?:the |my )?subject(?: line)?|read (?:me )?(?:the |my )?subject(?: line)?)$/;
 // Direct subject/body edit commands while reviewing a draft.
 const BARE_CHANGE_SUBJECT = /^(?:(?:change|edit|fix|update|replace|set|new) )?(?:the |my )?subject(?: line)?$/;
-const INLINE_SUBJECT = /^(?:(?:change|edit|fix|update|set|make) (?:the |my )?subject(?: line)?(?: to| as)?|(?:the |my )?subject(?: line)?(?: should be| is)|new subject(?: line)?(?: is| to)?)\s+(.+)$/;
+// Only a plainly dictated subject is set as said: "change the subject to X",
+// "the subject should be X". Anything else about it is a remark or a request.
+const SUBJECT_TO = /^(?:(?:(?:change|edit|fix|update|set|make) (?:the |my )?subject(?: line)? (?:to|as)|new subject(?: line)?(?: is| to)?)(?: (?:say|be|read))?)\s+(.+)$/;
+const SUBJECT_IS = /^(?:the |my )?subject(?: line)?(?: should be| is)\s+(.+)$/;
+const SUBJECT_OTHER = /^(?:change|edit|fix|update|set|make) (?:the |my )?subject(?: line)?\s+(.+)$/;
+const REWORK = /^(?:something\b.*|(?:(?:a (?:bit|little|lot)|much|even|slightly) )?(?:shorter|longer|simpler|clearer|friendlier|warmer|softer|firmer|punchier|snappier|politer|nicer|better|(?:more|less) (?:formal|casual|friendly|polite|direct|specific|clear|professional|personal|serious|urgent|descriptive|interesting))(?: please)?)$/;
+const SPELLING_FIX = /\b(?:typo|spelling|spelled|misspelt|misspelled|capital|capitals|capitali[sz]e)\b/;
+const SUBJECT_FINE = /^(?:(?:really|just|all|perfectly|pretty|quite) )*(?:fine|good|ok|okay|great|perfect|right|correct|nice)(?: (?:as (?:it )?is|as it stands|now|for now|though|thanks|thank you|enough|like that))*(?: (?:(?:and|so|then|just) )*(?:please )?send (?:it|that)(?: (?:please|now))?)?$/;
+const SUBJECT_REMARK = /^(?:(?:really|just|still|a bit|a little|kind of|sort of|way|far|pretty|quite|totally|all) )*(?:(?:too|not)\b|(?:wrong|incorrect|long|short|bad|weird|odd|off|boring|missing|empty|blank|confusing|misleading|vague|different|misspelled|misspelt)(?: (?:though|now|please|and|so|send it|send that))*$)|^(?:it|it's|its|that's|what|why|how|about|the same)\b/;
+const SAYS_SEND = /\bsend (?:it|that)\b/;
+// Said at "say the new subject" when they'd rather not after all.
+const KEEP_SUBJECT = /^(?:(?:actually|wait|um|uh|oh|ok|okay|please|just|yes|yeah|no|nope) )*(?:no|nope|nah|no thanks|no thank you|never ?mind|cancel(?: (?:it|that))?|forget (?:it|that)|don't change (?:it|that|anything|the subject)|(?:leave|keep) (?:it|that|the subject|the old one)(?: (?:as (?:it )?(?:is|was)|how it (?:is|was)|the way it (?:is|was)|alone))?|(?:it's|it is|that's) (?:fine|good|ok|okay)(?: as it is)?)(?: (?:please|then|thanks))*$/;
 const BARE_CHANGE_BODY = /^(?:(?:change|edit|fix|update|replace|rewrite) )?(?:the |my )?(?:message|body|whole message|text|email body)$/;
 const GIVE_UP = /\b(?:cancel|delete|discard|forget|scrap|bin|trash|throw|toss|dump|ditch|kill (?:it|that|this)|get rid|never ?mind|(?:don't|do not) (?:want|send|bother)|changed my mind)\b/;
 
@@ -1902,8 +1913,8 @@ export class Composer {
     // draft they've already heard stays ready to send.
     if (WHO_TO.test(said) || asksWhoTo(said)) return { turn: this.keepReview(review, currentTurnSeq, { say: `${this.recipientWords()}.` }) };
     if (WHAT_SUBJECT.test(said)) return { turn: this.keepReview(review, currentTurnSeq, { say: `The subject is ${this.draft.subject}.` }) };
-    const subjectEdit = this.handleDirectSubjectOrBody(text, said);
-    if (subjectEdit) return { turn: subjectEdit };
+    const subjectEdit = this.handleDirectSubjectOrBody(text, said, currentTurnSeq);
+    if (subjectEdit) return { turn: await subjectEdit };
     if (CHANGE_RECIPIENT.has(said)) {
       if (this.draft.reply) {
         return {
@@ -2432,7 +2443,7 @@ export class Composer {
       this.step = 'subject';
       return { say: `Current subject is ${this.draft.subject}. Say the new subject.` };
     }
-    const subjectEdit = this.handleDirectSubjectOrBody(text, said);
+    const subjectEdit = this.handleDirectSubjectOrBody(text, said, currentTurnSeq);
     if (subjectEdit) return subjectEdit;
     if (/^(?:the )?(?:message|body|whole message|text|email)$/.test(said)) {
       this.step = 'body';
@@ -2445,12 +2456,22 @@ export class Composer {
     return this.revise(text, currentTurnSeq);
   }
 
-  private handleDirectSubjectOrBody(text: string, said: string): Turn | null {
+  private handleDirectSubjectOrBody(text: string, said: string, turnSeq = this.turnSeq): Turn | Promise<Turn> | null {
     const clean = said.replace(ASKING, '');
-    const inline = clean.match(INLINE_SUBJECT);
-    if (inline) {
+    const to = clean.match(SUBJECT_TO)?.[1];
+    const is = to ? undefined : clean.match(SUBJECT_IS)?.[1];
+    const other = to || is ? undefined : clean.match(SUBJECT_OTHER)?.[1];
+    const value = to ?? is ?? other;
+    if (value) {
       if (this.draft.reply) return { say: 'This is a reply, so it keeps the original subject.' };
-      const rawNext = asSpoken(text, inline[1]).replace(/[.]+$/, '').trim();
+      if (is && SUBJECT_FINE.test(is)) {
+        this.step = 'confirm';
+        return { say: `Okay, the subject stays: ${this.draft.subject}. Not sent yet.` };
+      }
+      if (REWORK.test(value) || (other && SPELLING_FIX.test(other))) return this.revise(text, turnSeq);
+      // Not plainly a new subject, so ask rather than guess.
+      if (other || (is && SUBJECT_REMARK.test(is)) || SAYS_SEND.test(value)) return this.askSubject();
+      const rawNext = asSpoken(text, value).replace(/[.]+$/, '').trim();
       if (!rawNext) return null;
       this.keepVersion();
       this.said.push(text);
@@ -2461,9 +2482,7 @@ export class Composer {
     }
     if (BARE_CHANGE_SUBJECT.test(clean)) {
       if (this.draft.reply) return { say: 'This is a reply, so it keeps the original subject.' };
-      this.step = 'subject';
-      this.invalidateReview();
-      return { say: `Current subject is ${this.draft.subject}. Say the new subject.` };
+      return this.askSubject();
     }
     if (BARE_CHANGE_BODY.test(clean)) {
       this.step = 'body';
@@ -2471,6 +2490,12 @@ export class Composer {
       return { say: 'Say the new message.', listen: 'dictation' };
     }
     return null;
+  }
+
+  private askSubject(): Turn {
+    this.step = 'subject';
+    this.invalidateReview();
+    return { say: `Current subject is ${this.draft.subject}. Say the new subject.` };
   }
 
   private useExactly(words: string, text: string): Turn {
