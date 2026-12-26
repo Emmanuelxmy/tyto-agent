@@ -36,6 +36,8 @@ export type Command =
   | { kind: 'close_settings' }
   | { kind: 'what_can_i_change' }
   | { kind: 'processing_sound'; on: boolean }
+  | { kind: 'haptics'; on: boolean }
+  | { kind: 'haptics_status' }
   | { kind: 'how_sign_out' }
   | { kind: 'previous_voice' }
   | { kind: 'louder' }
@@ -371,6 +373,10 @@ const rules: Rule[] = [
   [/^what (?:can i|settings can i|things can i|preferences can i) (?:change|adjust|customize|customise|set)$|^what (?:settings|preferences|options) (?:are there|do you have|can i change)$/, () => ({ kind: 'what_can_i_change' })],
   [/^(?:turn on|enable|switch on|use|play) (?:the |a )?(?:processing|thinking|working|waiting) (?:sound|chime|tone|cue)$|^(?:processing|thinking|working|waiting) (?:sound|chime|tone|cue) on$/, () => ({ kind: 'processing_sound', on: true })],
   [/^(?:turn off|disable|switch off|stop|mute|no) (?:the |a )?(?:processing|thinking|working|waiting) (?:sound|chime|tone|cue)$|^(?:processing|thinking|working|waiting) (?:sound|chime|tone|cue) off$/, () => ({ kind: 'processing_sound', on: false })],
+  // Whole sentences only, so "turn off the vibration on your phone" isn't one.
+  [/^(?:turn on|switch on|enable) (?:the |my )?(?:haptics?|vibrations?)$|^(?:(?:turn|switch) )?(?:the |my )?(?:haptics?|vibrations?) (?:back )?on$/, () => ({ kind: 'haptics', on: true })],
+  [/^(?:turn off|switch off|disable) (?:the |my )?(?:haptics?|vibrations?)$|^(?:(?:turn|switch) )?(?:the |my )?(?:haptics?|vibrations?) off$/, () => ({ kind: 'haptics', on: false })],
+  [/^(?:are|is) (?:the |my )?(?:haptics?|vibrations?) (?:turned |switched )?(?:on|off)$/, () => ({ kind: 'haptics_status' })],
   [/^(?:(?:open|show|show me|go to|take me to|bring up|get to) )?(?:the |your |my |tyto'?s? )?(?:settings|preferences)(?: (?:screen|page|menu|button))?$|^where(?:'s| is| are) (?:the |your |my |tyto'?s )?(?:settings|preferences)(?: (?:screen|page|menu|button))?$/, () => ({ kind: 'settings' })],
   [/^(?:close|leave|exit|get out of|quit|done with|i'?m done with|finished with) (?:the |your |my )?(?:settings|preferences)$/, () => ({ kind: 'close_settings' })],
   [/^(?:how|where) (?:do|can|would) i (?:sign|log) out$/, () => ({ kind: 'how_sign_out' })],
