@@ -67,6 +67,8 @@ export interface AssistantDeps {
   reading?: { inFull(): boolean; setInFull(full: boolean): Promise<void> };
   // Optional processing sound while waiting (off by default).
   cues?: { processingSound(): boolean; setProcessingSound(on: boolean): Promise<void> };
+  // Haptics (on by default).
+  haptics?: { enabled(): boolean; setEnabled(on: boolean): Promise<void> };
   // How much of the introduction they've had: 0 none, 1 their first request
   // worked, 2 they've been told how to cut in. Kept between launches.
   intro?: { stage(): number; reached(stage: 1 | 2): void };
@@ -193,7 +195,7 @@ const CORRECTING = /^(?:(?:no|nope|oh|sorry|wait|actually|um|uh|i said|i meant|i
 const ASK_AGAIN = /^(?:wait |sorry |hang on |hold on )?(?:what did .+ (?:say|ask|want)(?: for)? again|what was the question(?: again)?|remind me what .+ (?:said|asked|wanted))$/;
 const INSTEAD = /^(?:(?:no|wait|actually|sorry|oh) )*(?:(?:reply|respond|answer)(?: to)?|(send|e-?mail|address)(?: (?:it|this|that))?(?: to)?) (.+?) instead$/;
 
-const KEEPS_PACE = new Set<Command['kind']>(['louder', 'quieter', 'settings', 'close_settings', 'what_can_i_change', 'processing_sound', 'how_sign_out', 'use_voice', 'previous_voice', 'continue', 'read_all', 'resume', 'pause', 'volume', 'version', 'repeat', 'faster', 'slower', 'change_voice', 'ask', 'meaning', 'reply', 'reply_all', 'archive', 'trash', 'mark_unread', 'star', 'unstar', 'undo', 'yes', 'no', 'thanks', 'unknown', 'help']);
+const KEEPS_PACE = new Set<Command['kind']>(['louder', 'quieter', 'settings', 'close_settings', 'what_can_i_change', 'processing_sound', 'haptics', 'haptics_status', 'how_sign_out', 'use_voice', 'previous_voice', 'continue', 'read_all', 'resume', 'pause', 'volume', 'version', 'repeat', 'faster', 'slower', 'change_voice', 'ask', 'meaning', 'reply', 'reply_all', 'archive', 'trash', 'mark_unread', 'star', 'unstar', 'undo', 'yes', 'no', 'thanks', 'unknown', 'help']);
 
 // Never carried across a pause: "yes" has to answer a question just asked.
 // Asked while "whose email?" is still open, these can't be answered yet.
@@ -252,9 +254,9 @@ const DAY = /^(?:on )?(?:last |this )?(mon|tues|wednes|thurs|fri|satur|sun)day$|
 // Done in passing, so a second request can follow in the same breath.
 const QUICK = new Set<Command['kind']>(['archive', 'trash', 'undo', 'mark_read', 'mark_unread', 'star', 'unstar', 'at', 'faster', 'slower', 'prefer']);
 // Answering these leaves whatever Tyto was asking still open.
-const SIDE_QUESTIONS = new Set<Command['kind']>(['repeat', 'faster', 'slower', 'louder', 'quieter', 'settings', 'close_settings', 'what_can_i_change', 'processing_sound', 'how_sign_out', 'use_voice', 'previous_voice', 'change_voice', 'volume', 'version', 'help', 'privacy', 'which', 'look', 'orient']);
+const SIDE_QUESTIONS = new Set<Command['kind']>(['repeat', 'faster', 'slower', 'louder', 'quieter', 'settings', 'close_settings', 'what_can_i_change', 'processing_sound', 'haptics', 'haptics_status', 'how_sign_out', 'use_voice', 'previous_voice', 'change_voice', 'volume', 'version', 'help', 'privacy', 'which', 'look', 'orient']);
 // About Tyto rather than any email. Answered from anywhere, draft left open.
-const ABOUT_TYTO = new Set<Command['kind']>(['faster', 'slower', 'louder', 'quieter', 'volume', 'change_voice', 'use_voice', 'previous_voice', 'list_voices', 'which_voice', 'settings', 'close_settings', 'what_can_i_change', 'processing_sound', 'how_sign_out', 'version']);
+const ABOUT_TYTO = new Set<Command['kind']>(['faster', 'slower', 'louder', 'quieter', 'volume', 'change_voice', 'use_voice', 'previous_voice', 'list_voices', 'which_voice', 'settings', 'close_settings', 'what_can_i_change', 'processing_sound', 'haptics', 'haptics_status', 'how_sign_out', 'version']);
 // Too common to say which sentence "when" is about.
 const WHEN_WORDS = new Set('what when time does that this they them again want wants with have said says about date from their would could going will your before'.split(' '));
 const LEAVES_DRAFT = new Set<Command['kind']>(['check_inbox', 'list_inbox', 'find', 'gist', 'open_latest', 'next', 'other', 'check_tabs', 'compose']);
@@ -2619,10 +2621,15 @@ export class Assistant {
         this.deps.settings?.close();
         return this.composer.active ? this.composer.resumePrompt() ?? { say: 'Okay.' } : { say: 'Okay.' };
       case 'what_can_i_change':
-        return { say: 'You can change my voice, speaking speed, whether I read emails in full or the main point first, and whether to play a processing sound while I work. Just ask, or open Settings.' };
+        return { say: 'You can change my voice, speaking speed, whether I read emails in full or the main point first, whether to play a processing sound while I work, and whether haptics are on. Just ask, or open Settings.' };
       case 'processing_sound':
         await this.deps.cues?.setProcessingSound(cmd.on).catch(() => {});
         return { say: cmd.on ? "Okay, I'll play a processing sound while I work." : 'Okay, processing sound is off.' };
+      case 'haptics':
+        await this.deps.haptics?.setEnabled(cmd.on).catch(() => {});
+        return { say: cmd.on ? 'Okay, haptics are on.' : 'Okay, haptics are off.' };
+      case 'haptics_status':
+        return { say: this.deps.haptics?.enabled() === false ? 'Haptics are off. Say turn haptics on to feel them.' : 'Haptics are on. Say turn haptics off to stop them.' };
       case 'how_sign_out': return { say: 'Just say "sign me out". It\'s in Settings too.' };
       case 'previous_voice': return this.previousVoice();
       // iOS gives an app no say in how loud its speech is.

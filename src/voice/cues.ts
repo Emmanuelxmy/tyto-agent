@@ -3,6 +3,7 @@ import { createAudioPlayer, AudioPlayer } from 'expo-audio';
 import { createStore } from '../lib/store';
 import { settleWithin } from '../lib/timeout';
 import { enterPlaybackSession } from './audioSession';
+import { type CoreHapticEvent, getNativeHaptics } from './nativeHaptics';
 
 // Non-verbal signals. Optional sound and haptics let users distinguish
 // listening, processing, speaking, and paused without verbal chatter.
@@ -18,6 +19,7 @@ export const cueSettingsStore = createStore<CueSettings>({ sound: true, haptics:
 
 export function setCueSettings(patch: Partial<CueSettings>): void {
   cueSettingsStore.set((s) => ({ ...s, ...patch }));
+  if (patch.haptics === false) cancelHaptics();
 }
 
 const SOURCES = {
@@ -86,36 +88,102 @@ function chimeInPlace(name: keyof typeof SOURCES, volume = 0.9): void {
   })(), 1000).catch(() => {});
 }
 
-function hapticImpact(style: Haptics.ImpactFeedbackStyle): void {
+// ─── Haptics ─────────────────────────────────────────────────────────────────
+
+const tap = (time: number, intensity: number, sharpness: number): CoreHapticEvent => ({ kind: 'transient', time, intensity, sharpness });
+
+// Core Haptics, when the build has it. Everyday cues are one tap each. The
+// three ways a send ends differ by count: sent is three quick rising taps, not
+// sure is two equal ones, not sent is four heavier, slower ones.
+const PATTERNS = {
+  ready: [tap(0, 0.72, 0.78)],
+  stopped: [tap(0, 0.42, 0.35)],
+  ended: [tap(0, 0.65, 0.65)],
+  home: [tap(0, 0.7, 0.85)],
+  tap: [tap(0, 0.4, 0.6)],
+  sendBegin: [tap(0, 0.55, 0.5)],
+  sendPulse: [tap(0, 0.35, 0.28)],
+  success: [tap(0, 0.5, 0.4), tap(0.085, 0.9, 0.85), tap(0.17, 0.78, 0.92)],
+  unknown: [tap(0, 0.85, 0.85), tap(0.13, 0.85, 0.85)],
+  rejected: [tap(0, 0.95, 0.5), tap(0.15, 0.95, 0.5), tap(0.3, 0.95, 0.5), tap(0.45, 0.95, 0.5)],
+};
+
+// Counts cues and cancels, so a module that fails late can't tap over what
+// came after it.
+let latest = 0;
+
+// One cue: the pattern, or else the ordinary iOS haptic. Nothing waits on it.
+function feel(pattern: CoreHapticEvent[], fallback: () => Promise<unknown>): void {
   if (!cueSettingsStore.get().haptics) return;
-  Haptics.impactAsync(style).catch(() => {});
+  const mine = ++latest;
+  const ordinary = () => { fallback().catch(() => {}); };
+  const late = () => { if (mine === latest) ordinary(); };
+  const native = getNativeHaptics();
+  if (native) {
+    // Before every cue: the mic may be open (listening, or hearing them over
+    // Tyto), and starting the recognizer can clear the flag.
+    try { native.enableHapticsDuringRecording(); } catch {}
+    try {
+      if (native.isSupported()) {
+        native.playPattern(pattern).then((played) => { if (!played) late(); }, late);
+        return;
+      }
+    } catch {}
+  }
+  ordinary();
 }
 
-function hapticNotification(type: Haptics.NotificationFeedbackType): void {
-  if (!cueSettingsStore.get().haptics) return;
-  Haptics.notificationAsync(type).catch(() => {});
+const impact = (style: Haptics.ImpactFeedbackStyle) => () => Haptics.impactAsync(style);
+const notify = (type: Haptics.NotificationFeedbackType) => () => Haptics.notificationAsync(type);
+
+// Stops whatever is still playing or queued.
+function cancelHaptics(): void {
+  latest += 1;
+  stopSample();
+  try {
+    getNativeHaptics()?.cancel();
+  } catch {}
 }
+
+// The sample in Settings: ready, sent, not sent. Any real cue ends it.
+const SAMPLE_LEAD_MS = 500;
+const SAMPLE_GAP_MS = 1500;
+let sampleRun = 0;
+const sampleTimers: ReturnType<typeof setTimeout>[] = [];
+
+function stopSample(): void {
+  sampleRun += 1;
+  sampleTimers.splice(0).forEach(clearTimeout);
+}
+
+// A real cue, as against a beat of the sample.
+function cue(pattern: CoreHapticEvent[], fallback: () => Promise<unknown>): void {
+  stopSample();
+  feel(pattern, fallback);
+}
+
+const readyTap = () => cue(PATTERNS.ready, impact(Haptics.ImpactFeedbackStyle.Light));
 
 export const cues = {
   async listening(): Promise<void> {
-    hapticImpact(Haptics.ImpactFeedbackStyle.Light);
+    readyTap();
     await chime('listen');
   },
   // The microphone is live: say so now. Speech from this moment on is kept.
   ready(): void {
-    hapticImpact(Haptics.ImpactFeedbackStyle.Light);
+    readyTap();
     chimeInPlace('listen');
   },
-  // Haptic only. iOS mutes haptics while an app is using the microphone, so this
-  // can't tell anyone that it is open: ready() is for that.
+  // Haptic only: they tapped to cut Tyto off, so the tap is answered at once.
+  // It doesn't mean the mic is open: ready() says that.
   interruptListen(): void {
-    hapticImpact(Haptics.ImpactFeedbackStyle.Light);
+    readyTap();
   },
   // Listening just stopped and Tyto is processing: play an immediate,
   // non-blocking audible cue alongside the soft haptic so blind users hear
   // clearly that the mic has closed (without adding latency or dropping the session).
   thinking(): void {
-    hapticImpact(Haptics.ImpactFeedbackStyle.Soft);
+    cue(PATTERNS.stopped, impact(Haptics.ImpactFeedbackStyle.Soft));
     chimeInPlace('stop', 0.7);
   },
   // Optional gentle pulse while waiting on Gmail or AI (off by default).
@@ -124,37 +192,66 @@ export const cues = {
     chimeInPlace('stop', 0.25);
   },
   async ended(): Promise<void> {
-    hapticImpact(Haptics.ImpactFeedbackStyle.Medium);
+    cancelHaptics();
+    cue(PATTERNS.ended, impact(Haptics.ImpactFeedbackStyle.Medium));
     await chime('end');
   },
   tap(): void {
-    if (!cueSettingsStore.get().haptics) return;
-    Haptics.selectionAsync().catch(() => {});
+    cue(PATTERNS.tap, () => Haptics.selectionAsync());
   },
   // One crisp knock: Home. Tyto says the rest.
   home(): void {
-    hapticImpact(Haptics.ImpactFeedbackStyle.Rigid);
+    cancelHaptics();
+    cue(PATTERNS.home, impact(Haptics.ImpactFeedbackStyle.Rigid));
   },
-  // Nothing is queued any more: every send signal is a single call, so there
-  // is nothing to stop. Kept for the send signal's cancel.
-  sendCancel(): void {},
-  // The three ways a send ends are the three iOS notification patterns, on
-  // their own, so nothing blurs one into another.
+  // The send moved on: drop anything still playing.
+  sendCancel(): void {
+    cancelHaptics();
+  },
+  // The three ways a send ends are three patterns, each on its own, so nothing
+  // blurs one into another.
   // Gmail accepted a send. Called only by sendSignal, once per attempt.
   success(): void {
-    hapticNotification(Haptics.NotificationFeedbackType.Success);
+    cue(PATTERNS.success, notify(Haptics.NotificationFeedbackType.Success));
   },
   // A send was handed to Gmail.
   sendBegin(): void {
-    hapticImpact(Haptics.ImpactFeedbackStyle.Medium);
+    cue(PATTERNS.sendBegin, impact(Haptics.ImpactFeedbackStyle.Medium));
   },
   // Still waiting on Gmail. Never repeated.
   sendPulse(): void {
-    hapticImpact(Haptics.ImpactFeedbackStyle.Soft);
+    cue(PATTERNS.sendPulse, impact(Haptics.ImpactFeedbackStyle.Soft));
   },
   // 'rejected' is Error: it did not go. Otherwise Warning: can't tell whether
   // it went. The words say the same.
   attention(status?: 'rejected' | 'unknown'): void {
-    hapticNotification(status === 'rejected' ? Haptics.NotificationFeedbackType.Error : Haptics.NotificationFeedbackType.Warning);
+    if (status === 'rejected') cue(PATTERNS.rejected, notify(Haptics.NotificationFeedbackType.Error));
+    else cue(PATTERNS.unknown, notify(Haptics.NotificationFeedbackType.Warning));
   },
+
+  // False only when the module says this iPhone has no haptics to play.
+  canFeel(): boolean {
+    try {
+      return getNativeHaptics()?.isSupported() ?? true;
+    } catch {
+      return true;
+    }
+  },
+  // Plays once `after` settles, so it doesn't talk over the words about it.
+  // Starting again replaces a run that is under way. No chimes.
+  sample(after: Promise<unknown> = Promise.resolve()): void {
+    cancelHaptics();
+    const run = sampleRun;
+    const beats = [
+      () => feel(PATTERNS.ready, impact(Haptics.ImpactFeedbackStyle.Light)),
+      () => feel(PATTERNS.success, notify(Haptics.NotificationFeedbackType.Success)),
+      () => feel(PATTERNS.rejected, notify(Haptics.NotificationFeedbackType.Error)),
+    ];
+    const play = () => {
+      if (run !== sampleRun) return;
+      beats.forEach((beat, i) => sampleTimers.push(setTimeout(beat, SAMPLE_LEAD_MS + i * SAMPLE_GAP_MS)));
+    };
+    after.then(play, play);
+  },
+  stopSample,
 };

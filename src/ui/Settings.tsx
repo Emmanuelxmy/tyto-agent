@@ -5,7 +5,7 @@ import { useAuth } from '../auth/google';
 import { PRIVACY_URL } from '../billing/subscription';
 import { useStore } from '../lib/store';
 import { spokenVersion } from '../lib/version';
-import { connectedAddress, conversation, deleteMyData, processingSoundStore, readInFullStore, sendSignal, setProcessingSound, setReadInFull, signOutOfGmail } from '../session';
+import { connectedAddress, conversation, deleteMyData, hapticSample, hapticsStore, processingSoundStore, readInFullStore, sendSignal, setHaptics, setProcessingSound, setReadInFull, signOutOfGmail } from '../session';
 import { closeSettings, settingsStore } from '../settingsScreen';
 import { faster, installedVoices, slower, useVoiceSettings } from '../voice/settings';
 import { announceForVoiceOver, focusForVoiceOver } from '../voice/voiceover';
@@ -28,6 +28,8 @@ const speedWords = (speed: number) => (speed === 1 ? 'Normal' : `${speed} times 
 // and Tyto may still be talking or listening.
 const takeOver = () => { conversation.pause({ quiet: true }); };
 
+const SAMPLE_WORDS = "You'll feel three signals: ready, then sent, then not sent.";
+
 export default function Settings({ insets, onHome }: { insets: Insets; onHome: () => void }) {
   const [page, setPage] = useState<Page>('list');
   const [address, setAddress] = useState('');
@@ -35,6 +37,9 @@ export default function Settings({ insets, onHome }: { insets: Insets; onHome: (
   const { status, canModify } = useAuth();
   const inFull = useStore(readInFullStore);
   const processingSound = useStore(processingSoundStore);
+  const haptics = useStore(hapticsStore);
+  const [sampleNote, setSampleNote] = useState('');
+  const samples = useRef(0);
   const { speed, voiceId } = useVoiceSettings();
   const shown = useAppActive();
   const headingRef = useRef<Text>(null);
@@ -49,6 +54,9 @@ export default function Settings({ insets, onHome }: { insets: Insets; onHome: (
     connectedAddress().then((a) => { if (live) setAddress(a); });
     return () => { live = false; };
   }, []);
+
+  // A sample stops with the page it was asked for on.
+  useEffect(() => () => hapticSample.stop(), [page]);
 
   // Start at the heading; coming back from a page, at the row that opened it.
   useEffect(() => {
@@ -84,6 +92,23 @@ export default function Settings({ insets, onHome }: { insets: Insets; onHome: (
   const chooseProcessingSound = (on: boolean) => {
     takeOver();
     setProcessingSound(on).catch(() => {});
+  };
+
+  const chooseHaptics = (on: boolean) => {
+    takeOver();
+    setSampleNote('');
+    setHaptics(on).catch(() => {});
+  };
+
+  // The words first: a tap on its own doesn't say what it stands for.
+  const tryHaptics = () => {
+    takeOver();
+    const cannot = !haptics ? 'Haptics are off. Turn them on to try them.' : !hapticSample.canFeel() ? "This iPhone can't play haptics." : '';
+    const words = cannot || SAMPLE_WORDS;
+    setSampleNote(words);
+    // A key of its own each time, so a second press is announced too.
+    const said = announceForVoiceOver(words, `haptics-${++samples.current}`).catch(() => {});
+    if (!cannot) hapticSample.play(said);
   };
 
   const leave = async (how: () => Promise<void>) => {
@@ -166,6 +191,13 @@ export default function Settings({ insets, onHome }: { insets: Insets; onHome: (
             <Section title="Processing sound">
               <Choice label="Processing sound off" selected={!processingSound} onPress={() => chooseProcessingSound(false)} />
               <Choice label="Processing sound on" selected={processingSound} onPress={() => chooseProcessingSound(true)} />
+            </Section>
+
+            <Section title="Haptics">
+              <Choice label="Haptics on" selected={haptics} onPress={() => chooseHaptics(true)} />
+              <Choice label="Haptics off" selected={!haptics} onPress={() => chooseHaptics(false)} />
+              <Button label="Try the haptics" hint="Says what is coming, then plays the ready, sent and not sent haptics." onPress={tryHaptics} />
+              {!!sampleNote && <Body>{sampleNote}</Body>}
             </Section>
 
             <Section title="Account">

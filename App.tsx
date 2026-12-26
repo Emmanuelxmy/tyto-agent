@@ -10,7 +10,7 @@ import { ErrorBoundary } from './src/ui/ErrorScreen';
 import MainScreen from './src/ui/MainScreen';
 import Onboarding from './src/ui/Onboarding';
 import Paywall from './src/ui/Paywall';
-import { adoptAccount } from './src/session';
+import { adoptAccount, loadHaptics } from './src/session';
 import { colors } from './src/ui/theme';
 import { loadVoiceSettings } from './src/voice/settings';
 
@@ -26,7 +26,7 @@ function Root() {
   const needsSetup = auth.status === 'signed_out' || onboarded === false;
 
   useEffect(() => {
-    const tasks: Promise<unknown>[] = [initAuth(), loadOnboarded(), loadVoiceSettings()];
+    const tasks: Promise<unknown>[] = [initAuth(), loadOnboarded(), loadVoiceSettings(), loadHaptics()];
     // A fresh install starts on the code inside the App Store build; switch to
     // the newest published fixes before Tyto says a word. Time-limited.
     if (!__DEV__) tasks.push(launchFreshestCode(Updates));
