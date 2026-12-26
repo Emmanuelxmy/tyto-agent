@@ -120,14 +120,14 @@ function feel(pattern: CoreHapticEvent[], fallback: () => Promise<unknown>): voi
   const late = () => { if (mine === latest) ordinary(); };
   const native = getNativeHaptics();
   if (native) {
-    // Before every cue: the mic may be open (listening, or hearing them over
-    // Tyto), and starting the recognizer can clear the flag.
-    try { native.enableHapticsDuringRecording(); } catch {}
     try {
       if (native.isSupported()) {
+        // It allows haptics while the mic records by itself, away from this thread.
         native.playPattern(pattern).then((played) => { if (!played) late(); }, late);
         return;
       }
+      // An older iPhone: no patterns, but the ordinary taps need the same allowance.
+      native.enableHapticsDuringRecording();
     } catch {}
   }
   ordinary();
@@ -229,7 +229,8 @@ export const cues = {
     else cue(PATTERNS.unknown, notify(Haptics.NotificationFeedbackType.Warning));
   },
 
-  // False only when the module says this iPhone has no haptics to play.
+  // False when this iPhone has no Core Haptics. Some of those still give the
+  // ordinary taps and some give nothing, and iOS doesn't say which.
   canFeel(): boolean {
     try {
       return getNativeHaptics()?.isSupported() ?? true;

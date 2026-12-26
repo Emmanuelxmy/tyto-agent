@@ -26,7 +26,7 @@ function setup({ on = true } = {}) {
 }
 
 it.each([
-  ['turn haptics off', false], ['turn off haptics', false], ['turn the vibrations off', false], ['turn off vibrations', false], ['please turn off the vibration', false], ['haptics off', false],
+  ['turn haptics off', false], ['turn off haptics', false], ['turn the vibrations off', false], ['turn off vibrations', false], ['please turn off the vibration', false], ['haptics off', false], ['turn off haptic feedback', false],
   ['turn haptics on', true], ['turn on haptics', true], ['turn vibrations on', true], ['turn the haptics back on', true], ['vibrations on', true],
 ])('"%s" is understood on the phone', (words, on) => {
   expect(matchCommand(words)).toEqual({ kind: 'haptics', on });

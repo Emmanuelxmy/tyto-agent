@@ -146,14 +146,20 @@ const EVERY_CUE: [string, () => unknown][] = [
   ['unknown', () => cues.attention('unknown')],
 ];
 
-test.each(EVERY_CUE)('%s: one Core Haptics pattern, allowed while the mic records, and no second tap', async (_name, cue) => {
+test.each(EVERY_CUE)('%s: one Core Haptics pattern, and no second tap', async (_name, cue) => {
   const native = fakeNative();
   cue();
   await tick();
   expect(native.patterns).toHaveLength(1);
-  expect(native.log.indexOf('allow')).toBeGreaterThanOrEqual(0);
-  expect(native.log.indexOf('allow')).toBeLessThan(native.log.indexOf('play'));
   expect(fallbackFelt()).toEqual([]);
+});
+
+test('an iPhone without Core Haptics gets the ordinary tap, allowed while the mic records', async () => {
+  const native = fakeNative({ isSupported: () => false });
+  cues.ready();
+  await tick();
+  expect(native.log).toEqual(['allow']);
+  expect(impacts).toEqual(['light']);
 });
 
 const pattern = (cue: () => unknown) => {
@@ -198,7 +204,7 @@ test.each([
   ['throws', { playPattern: () => { throw new Error('engine'); } }],
   ['has no hardware', { isSupported: () => false }],
   ['throws when asked about hardware', { isSupported: () => { throw new Error('no'); } }],
-  ['cannot set the recording flag', { playPattern: () => Promise.resolve(false), enableHapticsDuringRecording: () => { throw new Error('no'); } }],
+  ['cannot set the recording flag', { isSupported: () => false, enableHapticsDuringRecording: () => { throw new Error('no'); } }],
 ])('a module that %s still leaves them the ordinary tap', async (_name, over) => {
   fakeNative(over);
   expect(() => cues.home()).not.toThrow();

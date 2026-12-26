@@ -29,6 +29,7 @@ const speedWords = (speed: number) => (speed === 1 ? 'Normal' : `${speed} times 
 const takeOver = () => { conversation.pause({ quiet: true }); };
 
 const SAMPLE_WORDS = "You'll feel three signals: ready, then sent, then not sent.";
+const SAMPLE_WORDS_OLDER = 'You may not feel these on this iPhone. Three signals: ready, then sent, then not sent.';
 
 export default function Settings({ insets, onHome }: { insets: Insets; onHome: () => void }) {
   const [page, setPage] = useState<Page>('list');
@@ -103,12 +104,11 @@ export default function Settings({ insets, onHome }: { insets: Insets; onHome: (
   // The words first: a tap on its own doesn't say what it stands for.
   const tryHaptics = () => {
     takeOver();
-    const cannot = !haptics ? 'Haptics are off. Turn them on to try them.' : !hapticSample.canFeel() ? "This iPhone can't play haptics." : '';
-    const words = cannot || SAMPLE_WORDS;
+    const words = !haptics ? 'Haptics are off. Turn them on to try them.' : hapticSample.canFeel() ? SAMPLE_WORDS : SAMPLE_WORDS_OLDER;
     setSampleNote(words);
     // A key of its own each time, so a second press is announced too.
     const said = announceForVoiceOver(words, `haptics-${++samples.current}`).catch(() => {});
-    if (!cannot) hapticSample.play(said);
+    if (haptics) hapticSample.play(said);
   };
 
   const leave = async (how: () => Promise<void>) => {

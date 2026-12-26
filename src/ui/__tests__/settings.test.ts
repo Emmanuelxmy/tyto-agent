@@ -305,15 +305,20 @@ describe('haptics', () => {
     expect(control(r, 'Try the haptics').props.accessibilityHint).toBeTruthy();
   });
 
-  it.each([
-    ['off', () => session.hapticsStore.set(false), /haptics are off/i],
-    ['not possible', () => { mockSample.canFeel = false; }, /can't play/i],
-  ])('says so in words and plays nothing when haptics are %s', async (_name, setUp, words) => {
-    await act(async () => { setUp(); });
+  it('says so in words and plays nothing when haptics are off', async () => {
+    await act(async () => { session.hapticsStore.set(false); });
     await press(r, 'Try the haptics');
-    expect(vo.announceForVoiceOver.mock.calls.at(-1)[0]).toMatch(words);
-    expect(shown()).toMatch(words);
+    expect(vo.announceForVoiceOver.mock.calls.at(-1)[0]).toMatch(/haptics are off/i);
+    expect(shown()).toMatch(/haptics are off/i);
     expect(mockSample.said).toEqual([]);
+  });
+
+  it('on an older iPhone, says they may feel nothing and still tries', async () => {
+    mockSample.canFeel = false;
+    await press(r, 'Try the haptics');
+    expect(vo.announceForVoiceOver.mock.calls.at(-1)[0]).toMatch(/may not feel.*ready.*sent.*not sent/i);
+    expect(shown()).toMatch(/may not feel/i);
+    expect(mockSample.said).toHaveLength(1);
   });
 
   it('announces each press, even when pressed twice', async () => {
