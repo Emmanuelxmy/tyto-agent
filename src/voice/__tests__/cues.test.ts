@@ -70,14 +70,15 @@ test('thinking() plays the listen-stop cue while keeping the audio session activ
   expect(created[created.length - 1].options?.keepAudioSessionActive).toBe(true);
 });
 
-test('working() is silent by default and plays only when processingSound is enabled', () => {
-  const before = created.length;
+test('working() is silent by default and plays only when processingSound is enabled', async () => {
   cues.working();
-  expect(created.length).toBe(before);
+  await tick();
+  expect(played).toHaveLength(0);
 
   setCueSettings({ processingSound: true });
   cues.working();
-  expect(created.length).toBe(before); // reuses the already-created keep-session stop player
+  await tick();
+  expect(played).toHaveLength(1);
 });
 
 // Few and distinct: each moment is exactly one call, at once and with no tail.
