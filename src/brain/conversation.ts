@@ -3,6 +3,7 @@ import { diagnostics } from '../voice/diagnostics';
 import type { BargeInOptions, EndpointReason, ListenMode, ListenOptions, ListenResult } from '../voice/listener';
 import type { SpeakOptions, SpeakOutcome } from '../voice/speaker';
 import { speechDiagnostics } from '../voice/speechDiagnostics';
+import { errorTag } from '../lib/errorTag';
 import type { ListenContext } from '../voice/vocabulary';
 import { matchCommand } from './commands';
 import type { HomeResult } from './assistant';
@@ -255,7 +256,7 @@ export class Conversation {
     const resumed = this.state.get().paused;
     this.state.set((s) => ({ ...s, paused: false, status: statusFor(s.phase, false) }));
     this.deps.keepAwake.on();
-    this.loop(epoch, resumed).catch((e) => console.warn('[conversation]', e));
+    this.loop(epoch, resumed).catch((e) => console.warn('[conversation]', errorTag(e)));
   }
 
   // Run an explicit non-sending command chosen on screen, through the same route
@@ -389,7 +390,7 @@ export class Conversation {
       try {
         await this.deps.speaker.speak(result.say);
       } catch (e) {
-        console.warn('[conversation] home speak', e);
+        console.warn('[conversation] home speak', errorTag(e));
       } finally {
         if (this.epoch === homeEpoch) this.announcing = false;
       }
@@ -475,7 +476,7 @@ export class Conversation {
     try {
       return await this.deps.brain.handle(text, meta);
     } catch (e) {
-      console.warn('[conversation] brain', e);
+      console.warn('[conversation] brain', errorTag(e));
       return this.own({ say: `Sorry, something went wrong on my end. ${gesture(!!meta.voiceOverRunning)} to try again.`, then: 'pause' });
     }
   }
@@ -620,7 +621,7 @@ export class Conversation {
       try {
         turn = this.deps.brain.opener(resumed);
       } catch (e) {
-        console.warn('[conversation] opener', e);
+        console.warn('[conversation] opener', errorTag(e));
         const again = gesture(await this.isVoiceOverOn());
         if (!this.alive(epoch)) return;
         turn = this.own({ say: `Sorry, something went wrong on my end. ${again} to try again.`, then: 'pause' });
@@ -687,7 +688,7 @@ export class Conversation {
               bargeInStarted ? { useBargeInSession: true } : undefined,
             );
           } catch (e) {
-            console.warn('[conversation] speak', e);
+            console.warn('[conversation] speak', errorTag(e));
             outcome = 'failed';
           }
           if (!this.alive(epoch)) {
@@ -708,7 +709,7 @@ export class Conversation {
           this.state.set((s) => ({ ...s, task: this.readTask() }));
         }
         if (turn.after) {
-          try { await turn.after(); } catch (e) { console.warn('[conversation] after', e); }
+          try { await turn.after(); } catch (e) { console.warn('[conversation] after', errorTag(e)); }
           if (!this.alive(epoch)) return;
         }
         // Talking over a goodbye, or tapping over "I'll pause here", means they
