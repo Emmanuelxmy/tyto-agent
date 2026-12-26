@@ -147,7 +147,8 @@ describe('one-shot subject', () => {
   it.each([
     ['send an email to Emmanuel, subject Dr. Smith appointment. See you there.', 'Dr. Smith appointment', 'See you there.'],
     ['email Emmanuel subject St. Patrick\'s party', 'St. Patrick\'s party', undefined],
-    ['email Emmanuel subject Mr. and Mrs. J. Roy visit. See you.', 'Mr. and Mrs. J. Roy visit', 'See you.'],
+    ['email Emmanuel subject Mr. and Mrs. Roy visit. See you.', 'Mr. and Mrs. Roy visit', 'See you.'],
+    ['email Emmanuel subject Plan B. See you there.', 'Plan B', 'See you there.'],
     ['email Emmanuel subject flat No. 5 vs. flat 6, which one', 'flat No. 5 vs. flat 6', 'which one'],
     ['email Emmanuel subject the 5 p.m. call, running late', 'the 5 p.m. call', 'running late'],
     ['email Emmanuel subject testing. It works', 'testing', 'It works'],
@@ -217,14 +218,48 @@ describe('start over', () => {
   });
 });
 
+const NOT_DONE = "I haven't done that. Ask me again if you still want to.";
+
+describe('a question about one email, or signing out, left behind', () => {
+  it.each([
+    ['trash', ['open the first one'], 'delete it'],
+    ['signing out with a draft', ['email emmanuel saying see you at noon', 'leave the draft'], 'sign me out'],
+    ['erasing everything', [], 'delete my data'],
+  ])('%s: a settings remark, then "yes", is answered and does nothing', async (_name, first, ask) => {
+    const { a, say, mail } = setup();
+    const account = (a as any).deps.account;
+    const signOut = jest.spyOn(account, 'signOut');
+    const erase = jest.spyOn(account, 'deleteEverything');
+    for (const words of first) await say(words);
+    expect(await say(ask)).toMatch(/\?/);
+    await say('turn on processing sound');
+    expect(await say('yes')).toBe(NOT_DONE);
+    expect(mail.actions.filter((x) => x.startsWith('trash'))).toHaveLength(0);
+    expect(signOut).not.toHaveBeenCalled();
+    expect(erase).not.toHaveBeenCalled();
+    // Said once: it isn't about every "yes" from then on.
+    await say('open the first one');
+    expect(await say('yes')).not.toBe(NOT_DONE);
+  });
+
+  it('"no" is answered too', async () => {
+    const { say, mail } = setup();
+    await say('open the first one');
+    await say('delete it');
+    await say('turn on processing sound');
+    expect(await say('no')).toBe('Okay.');
+    expect(mail.actions.filter((x) => x.startsWith('trash'))).toHaveLength(0);
+  });
+});
+
 describe('a batch question left behind', () => {
   for (const remark of ['what can i change', 'turn on processing sound']) {
-    it(`"yes" after "${remark}" says nothing moved`, async () => {
+    it(`"yes" after "${remark}" says it wasn't done`, async () => {
       const { say, mail } = setup();
       await say('list my emails');
       await say('delete all of them');
       await say(remark);
-      expect(await say('yes')).toBe('Nothing was moved. Ask me again if you still want to.');
+      expect(await say('yes')).toBe(NOT_DONE);
       expect(mail.actions.filter((x) => x.startsWith('trash'))).toHaveLength(0);
     });
   }
@@ -235,7 +270,7 @@ describe('a batch question left behind', () => {
     await say('delete all of them');
     await say('what can i change');
     await say('turn on processing sound');
-    expect(await say('yes')).toMatch(/^Nothing was moved/);
+    expect(await say('yes')).toBe(NOT_DONE);
     expect(mail.actions.filter((x) => x.startsWith('trash'))).toHaveLength(0);
   });
 

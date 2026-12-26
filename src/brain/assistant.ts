@@ -440,6 +440,10 @@ export class Assistant {
   private lastDraftSay = '';
   private offeredLeave = false;
   private justMissed = false;
+  // A question like "move it to the trash?" that was dropped because Tyto said
+  // something else since. Kept while they only ask about Tyto itself.
+  private lapsed = false;
+  private hadLapsed = false;
   private hadChoice = false;
   private heardNow = '';
   // Whose email was just introduced by name, so it isn't announced twice.
@@ -1218,12 +1222,17 @@ export class Assistant {
 
     // "Yes" only erases, bins or signs out as the answer to that question, not
     // to whatever Tyto has said since.
-    if (this.expect && this.vital.expect === this.expect && !this.lastSaid.includes(this.vital.say) && this.lastSaid !== PLAIN_YES) this.expect = null;
+    if (this.expect && this.vital.expect === this.expect && !this.lastSaid.includes(this.vital.say) && this.lastSaid !== PLAIN_YES) {
+      this.expect = null;
+      this.lapsed = true;
+    }
     const expected = this.expect;
     const choice = this.choice;
     this.expect = null;
     this.choice = null;
     this.hadChoice = !!choice;
+    this.hadLapsed = this.lapsed;
+    this.lapsed = false;
     // Not understanding, or answering something else, must not lose the question.
     const wanted = this.wanted;
     const heldBody = this.heldBody;
@@ -1235,6 +1244,7 @@ export class Assistant {
       this.choice = choice;
       this.wanted = wanted;
       this.heldBody = heldBody;
+      this.lapsed = this.hadLapsed;
     };
     const heard = understand(text);
     const plain = bare(heard.said);
@@ -2751,7 +2761,7 @@ export class Assistant {
       case 'yes': return this.yes(expected);
       case 'no':
         if (expected === 'delete_data') return { say: 'Okay, nothing was deleted.' };
-        return { say: expected || this.hadChoice ? 'Okay.' : '' };
+        return { say: expected || this.hadChoice || this.hadLapsed ? 'Okay.' : '' };
       case 'thanks': return { say: this.vary('Anytime.', '') };
       case 'goodbye': {
         const draft = this.composer.parkedName;
@@ -2790,14 +2800,9 @@ export class Assistant {
           after: () => this.deps.account.deleteEverything(),
         };
       case 'offer_help': return this.help();
-      default: {
-        // A "yes" to several at once, after Tyto had moved on to something
-        // else: nothing is done, and it's said rather than left silent.
-        const batch = this.batch;
-        this.batch = null;
-        if (!batch) return { say: '' };
-        return { say: batch.act === 'trash' || batch.act === 'archive' ? 'Nothing was moved. Ask me again if you still want to.' : 'Nothing has changed. Ask me again if you still want that.' };
-      }
+      default:
+        // Nothing is done, and it's said rather than left silent.
+        return { say: this.hadLapsed ? "I haven't done that. Ask me again if you still want to." : '' };
     }
   }
 

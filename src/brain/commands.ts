@@ -475,8 +475,7 @@ function composeWithSubject(rawTo: string, normalizedRest: string, original: str
   if (!rawRest) return null;
   // The full stop in "Dr." or "p.m." doesn't end a subject.
   const masked = rawRest
-    .replace(/\b(?:dr|mr|mrs|ms|st|prof|jr|sr|vs|[ap]\.m|no(?=\.\s*\d))\./gi, (m) => m.replace(/\./g, '\u0001'))
-    .replace(/\b([A-HJ-Z])\./g, '$1\u0001');
+    .replace(/\b(?:dr|mr|mrs|ms|st|prof|jr|sr|vs|[ap]\.m|no(?=\.\s*\d))\./gi, (m) => m.replace(/\./g, '\u0001'));
   const unmask = (s: string) => s.replace(/\u0001/g, '.');
 
   // 1. Explicit body marker: "subject testing Tyto 6.2, body / message / saying ..."
