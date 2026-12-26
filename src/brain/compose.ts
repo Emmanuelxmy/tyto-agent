@@ -57,6 +57,7 @@ export interface SavedDraft {
   attemptOf?: string; // the wording it carried, when the draft has changed since
   // What the phone put in from an email, so it is blanked out for the AI again.
   filled?: Filled[];
+  givenSubject?: string;
   // Drafts set aside behind this one, oldest first.
   others?: SavedDraft[];
 }
@@ -285,6 +286,7 @@ interface Work {
   risked: { to: string; attempt: SendIdentifiers | null } | null;
   lastSendAttempt: SendIdentifiers | null;
   attemptOf: string;
+  givenSubject: string;   // said by them, before there were words to go with it
 }
 
 // The end of a sentence exactly as the recognizer wrote it, given the same
@@ -612,11 +614,11 @@ export class Composer {
   private snapshot(): Work {
     const {
       step, draft, candidates, found, pendingMessage, askedFor, greetAs, asked, nudged, versions, undone, said, unfinished,
-      originalDictation, held, replyNote, duplicateRisk, risked, lastSendAttempt, attemptOf, source, filled, wanting,
+      originalDictation, held, replyNote, duplicateRisk, risked, lastSendAttempt, attemptOf, source, filled, wanting, givenSubject,
     } = this;
     return {
       step, draft, candidates, found, pendingMessage, askedFor, greetAs, asked, nudged, versions, undone, said, unfinished,
-      originalDictation, held, replyNote, duplicateRisk, risked, lastSendAttempt, attemptOf, source, filled, wanting,
+      originalDictation, held, replyNote, duplicateRisk, risked, lastSendAttempt, attemptOf, source, filled, wanting, givenSubject,
     };
   }
 
@@ -789,6 +791,7 @@ export class Composer {
       || this.held.trim()
       || this.originalDictation.trim()
       || this.pendingMessage.trim()
+      || this.givenSubject
     );
   }
 
@@ -823,6 +826,7 @@ export class Composer {
       attempt: w.lastSendAttempt,
       ...(w.lastSendAttempt && w.attemptOf !== wordingOf(w.draft) ? { attemptOf: w.attemptOf } : {}),
       ...(w.filled.length ? { filled: w.filled } : {}),
+      ...(w.givenSubject ? { givenSubject: w.givenSubject } : {}),
     };
   }
 
@@ -851,6 +855,7 @@ export class Composer {
     this.source = null;
     this.wanting = null;
     this.filled = saved.filled ?? [];
+    this.givenSubject = saved.givenSubject ?? '';
   }
 
   cancel(): void {

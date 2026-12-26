@@ -1,5 +1,6 @@
 import { Assistant } from '../assistant';
 import { matchCommand } from '../commands';
+import { parseSavedDraft } from '../draftStore';
 import { INBOX, makeContacts, makeDeps, type FakeEmail } from './fakes';
 
 const people = {
@@ -152,5 +153,33 @@ describe('one-shot subject', () => {
     ['email Emmanuel subject testing. It works', 'testing', 'It works'],
   ])('"%s"', (words, subject, body) => {
     expect(matchCommand(words)).toEqual({ kind: 'compose', to: 'emmanuel', subject, ...(body ? { body } : {}) });
+  });
+});
+
+describe('a one-breath subject is kept', () => {
+  it('is saved, survives a restart and is used', async () => {
+    const { say, composer } = setup();
+    await say('send an email to Emmanuel subject quarterly invoice');
+    expect(composer().hasUnsavedContent()).toBe(true);
+    const saved = parseSavedDraft(JSON.stringify({ accountId: 'a', saved: composer().save() }), 'a')!;
+    const next = setup();
+    next.composer().load(saved);
+    await next.say('my draft');
+    await next.say('here it is');
+    expect(next.subject()).toBe('Quarterly invoice');
+  });
+
+  it('survives Home', async () => {
+    const { a, say, subject } = setup();
+    await say('send an email to Emmanuel subject quarterly invoice');
+    expect((await a.goHome()).draftSaved).toBe(true);
+    await say('my draft');
+    await say('here it is');
+    expect(subject()).toBe('Quarterly invoice');
+  });
+
+  it('loads a draft saved before this', () => {
+    const old = { step: 'message', draft: { to: 'a@example.com', toName: 'A', subject: '', body: '', reply: null }, original: '', held: '', replyNote: '' };
+    expect(parseSavedDraft(JSON.stringify({ accountId: 'a', saved: old }), 'a')).toMatchObject({ step: 'message' });
   });
 });
