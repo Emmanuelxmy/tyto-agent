@@ -183,3 +183,24 @@ describe('a one-breath subject is kept', () => {
     expect(parseSavedDraft(JSON.stringify({ accountId: 'a', saved: old }), 'a')).toMatchObject({ step: 'message' });
   });
 });
+
+describe('the "say the new subject" step', () => {
+  for (const words of ['send it', 'no', 'never mind', 'keep it as it is', 'leave it as it is', 'actually leave it as it is', 'cancel']) {
+    it(`"${words}" keeps the old subject and sends nothing`, async () => {
+      const { say, subject, composer, mail } = await oneShot();
+      await say('change the subject');
+      expect(await say(words)).toMatch(/Subject: Old topic\. see you at noon/);
+      expect(subject()).toBe('Old topic');
+      expect(composer().stage).toBe('review');
+      expect(mail.sent).toHaveLength(0);
+    });
+  }
+
+  it.each(['No parking on Friday', 'Cancel my booking', 'Sending the files', 'Keep it simple'])('"%s" is a subject', async (words) => {
+    const { say, subject, mail } = await oneShot();
+    await say('change the subject');
+    await say(words);
+    expect(subject()).toBe(words);
+    expect(mail.sent).toHaveLength(0);
+  });
+});

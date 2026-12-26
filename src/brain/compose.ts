@@ -1114,6 +1114,14 @@ export class Composer {
       this.step = 'confirm';
       return { turn: this.makeReadbackTurn(wanted ? 'Okay. ' : "Okay, I've left the draft as it was. ") };
     }
+    // At "say the new subject", thinking better of it is not the new subject.
+    if (this.step === 'subject') {
+      const sending = isExplicitSend(said) || isLooseSend(said) || RESEND_ANYWAY.has(said) || isExplicitSend(understand(text).said);
+      if (sending || KEEP_SUBJECT.test(said)) {
+        this.step = 'confirm';
+        return { turn: this.makeReadbackTurn(!sending ? 'Okay, the subject stays. ' : this.duplicateRisk ? '' : "I didn't send it yet. ") };
+      }
+    }
     if (CANCEL.has(said)) {
       return { turn: this.throwAway() };
     }
