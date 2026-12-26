@@ -28,6 +28,7 @@ jest.mock('../../voice/speaker', () => {
     speaker: { speak: jest.fn(async () => 'done'), cancel: jest.fn() },
   };
 });
+const mockSample = { canFeel: true, said: [] as (Promise<unknown> | undefined)[], stops: 0 };
 jest.mock('../../voice/listener', () => ({ micLevelStore: jest.requireActual('../../lib/store').createStore(0) }));
 jest.mock('../../session', () => {
   const { createStore } = jest.requireActual('../../lib/store');
@@ -35,11 +36,19 @@ jest.mock('../../session', () => {
   const state = createStore({ phase: 'idle', heard: '', said: '', micReady: false, task: { kind: 'none', unresolvedSend: false } });
   const readInFullStore = createStore(false);
   const processingSoundStore = createStore(false);
+  const hapticsStore = createStore(true);
   const calls: string[] = [];
   return {
     calls,
     readInFullStore,
     setReadInFull: async (full: boolean) => { calls.push(`full:${full}`); readInFullStore.set(full); },
+    hapticsStore,
+    hapticSample: {
+      canFeel: () => mockSample.canFeel,
+      play: (after: Promise<unknown>) => { mockSample.said.push(after); },
+      stop: () => { mockSample.stops += 1; },
+    },
+    setHaptics: async (on: boolean) => { calls.push(`haptics:${on}`); hapticsStore.set(on); },
     processingSoundStore,
     setProcessingSound: async (on: boolean) => { calls.push(`processingSound:${on}`); processingSoundStore.set(on); },
     signOutOfGmail: jest.fn(async () => { calls.push('signOut'); }),
@@ -85,6 +94,9 @@ beforeEach(async () => { await loadVoiceSettings(); });
 beforeEach(async () => {
   session.calls.length = 0;
   session.readInFullStore.set(false);
+  session.hapticsStore.set(true);
+  mockSample.canFeel = true;
+  mockSample.said.length = 0;
   session.conversation.state.set({ phase: 'idle', heard: '', said: '', micReady: false, task: { kind: 'none', unresolvedSend: false } });
   closeSettings();
   jest.clearAllMocks();
@@ -148,6 +160,7 @@ describe('opening and closing', () => {
     expect(labels(r.root)).toEqual([
       'Voice: Ava', 'Slower', 'Faster', 'Main point first', 'Read in full',
       'Processing sound off', 'Processing sound on',
+      'Haptics on', 'Haptics off', 'Try the haptics',
       'Sign out', 'Read the privacy policy', 'Delete my data', 'Done', 'Home',
     ]);
     expect(texts(r.root)).toEqual(expect.arrayContaining(['someone@example.com', 'Tyto version 9.9.9, build 7.']));
@@ -267,5 +280,58 @@ describe('voice samples', () => {
     await act(async () => { waits.forEach((w) => w()); });
     expect(speaker.speak).not.toHaveBeenCalled();
     expect(labels(r.root)).toContain('Voice: Daniel');
+  });
+});
+
+describe('haptics', () => {
+  beforeEach(async () => { await press(r, 'Settings'); session.calls.length = 0; mockSample.stops = 0; });
+  const shown = () => texts(r.root).join(' | ');
+
+  it('is chosen on screen and marked in words', async () => {
+    expect(shown()).toContain('✓ Haptics on (selected)');
+    await press(r, 'Haptics off');
+    expect(session.calls).toEqual(['pause:quiet', 'haptics:false']);
+    expect(shown()).toContain('✓ Haptics off (selected)');
+  });
+
+  it('says what they are about to feel, and the sample waits for VoiceOver to finish', async () => {
+    const speaking = Promise.resolve();
+    vo.announceForVoiceOver.mockImplementationOnce(() => speaking);
+    await press(r, 'Try the haptics');
+    const words = vo.announceForVoiceOver.mock.calls.at(-1)[0];
+    expect(words).toMatch(/ready.*sent.*not sent/i);
+    expect(shown()).toContain(words);
+    expect(mockSample.said).toEqual([speaking]);
+    expect(control(r, 'Try the haptics').props.accessibilityHint).toBeTruthy();
+  });
+
+  it.each([
+    ['off', () => session.hapticsStore.set(false), /haptics are off/i],
+    ['not possible', () => { mockSample.canFeel = false; }, /can't play/i],
+  ])('says so in words and plays nothing when haptics are %s', async (_name, setUp, words) => {
+    await act(async () => { setUp(); });
+    await press(r, 'Try the haptics');
+    expect(vo.announceForVoiceOver.mock.calls.at(-1)[0]).toMatch(words);
+    expect(shown()).toMatch(words);
+    expect(mockSample.said).toEqual([]);
+  });
+
+  it('announces each press, even when pressed twice', async () => {
+    await press(r, 'Try the haptics');
+    await press(r, 'Try the haptics');
+    const [a, b] = vo.announceForVoiceOver.mock.calls.slice(-2);
+    expect(a[1]).not.toBe(b[1]);
+  });
+
+  it.each([
+    ['Done', () => press(r, 'Done')],
+    ['Home', () => press(r, 'Home')],
+    ['the voice page', () => press(r, /^Voice:/)],
+    ['the sign out page', () => press(r, 'Sign out')],
+  ])('%s stops a running sample', async (_name, leave) => {
+    await press(r, 'Try the haptics');
+    mockSample.stops = 0;
+    await leave();
+    expect(mockSample.stops).toBeGreaterThan(0);
   });
 });
