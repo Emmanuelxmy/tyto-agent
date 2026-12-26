@@ -2782,8 +2782,14 @@ export class Assistant {
           after: () => this.deps.account.deleteEverything(),
         };
       case 'offer_help': return this.help();
-      default:
-        return { say: '' };
+      default: {
+        // A "yes" to several at once, after Tyto had moved on to something
+        // else: nothing is done, and it's said rather than left silent.
+        const batch = this.batch;
+        this.batch = null;
+        if (!batch) return { say: '' };
+        return { say: batch.act === 'trash' || batch.act === 'archive' ? 'Nothing was moved. Ask me again if you still want to.' : 'Nothing has changed. Ask me again if you still want that.' };
+      }
     }
   }
 

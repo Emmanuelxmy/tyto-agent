@@ -216,3 +216,34 @@ describe('start over', () => {
     }
   });
 });
+
+describe('a batch question left behind', () => {
+  for (const remark of ['what can i change', 'turn on processing sound']) {
+    it(`"yes" after "${remark}" says nothing moved`, async () => {
+      const { say, mail } = setup();
+      await say('list my emails');
+      await say('delete all of them');
+      await say(remark);
+      expect(await say('yes')).toBe('Nothing was moved. Ask me again if you still want to.');
+      expect(mail.actions.filter((x) => x.startsWith('trash'))).toHaveLength(0);
+    });
+  }
+
+  it('says it after two remarks too', async () => {
+    const { say, mail } = setup();
+    await say('list my emails');
+    await say('delete all of them');
+    await say('what can i change');
+    await say('turn on processing sound');
+    expect(await say('yes')).toMatch(/^Nothing was moved/);
+    expect(mail.actions.filter((x) => x.startsWith('trash'))).toHaveLength(0);
+  });
+
+  it('a plain yes still works', async () => {
+    const { say, mail } = setup();
+    await say('list my emails');
+    await say('delete all of them');
+    await say('yes');
+    expect(mail.actions.filter((x) => x.startsWith('trash')).length).toBeGreaterThan(0);
+  });
+});
