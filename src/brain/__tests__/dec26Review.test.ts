@@ -1,4 +1,5 @@
 import { Assistant } from '../assistant';
+import { matchCommand } from '../commands';
 import { INBOX, makeContacts, makeDeps, type FakeEmail } from './fakes';
 
 const people = {
@@ -130,5 +131,26 @@ describe('remarks about the subject', () => {
     await say(words);
     expect(subject()).toBe(wanted);
     expect(mail.sent).toHaveLength(0);
+  });
+});
+
+describe('one-shot subject', () => {
+  it.each([
+    ['email alex saying the subject of my talk is bees', 'alex', 'the subject of my talk is bees'],
+    ['write to sam about the subject of the meeting', 'sam', 'the subject of the meeting'],
+    ['send a message to sam saying the subject line is wrong', 'sam', 'the subject line is wrong'],
+  ])('"%s" is a message', (words, to, body) => {
+    expect(matchCommand(words)).toEqual({ kind: 'compose', to, body });
+  });
+
+  it.each([
+    ['send an email to Emmanuel, subject Dr. Smith appointment. See you there.', 'Dr. Smith appointment', 'See you there.'],
+    ['email Emmanuel subject St. Patrick\'s party', 'St. Patrick\'s party', undefined],
+    ['email Emmanuel subject Mr. and Mrs. J. Roy visit. See you.', 'Mr. and Mrs. J. Roy visit', 'See you.'],
+    ['email Emmanuel subject flat No. 5 vs. flat 6, which one', 'flat No. 5 vs. flat 6', 'which one'],
+    ['email Emmanuel subject the 5 p.m. call, running late', 'the 5 p.m. call', 'running late'],
+    ['email Emmanuel subject testing. It works', 'testing', 'It works'],
+  ])('"%s"', (words, subject, body) => {
+    expect(matchCommand(words)).toEqual({ kind: 'compose', to: 'emmanuel', subject, ...(body ? { body } : {}) });
   });
 });

@@ -460,24 +460,32 @@ function composeFrom(rawTo: string | undefined, body: string | undefined, requir
 function composeWithSubject(rawTo: string, normalizedRest: string, original: string): Command | null {
   const to = cleanName(rawTo.replace(/\s+who(?:'s|\s+is|\s+works)?\s+(?:for\s+|(?=(?:at|from|with)\s))/, (m) => (/for\s$/.test(m) ? ' at ' : ' ')));
   if (!to) return null;
+  // "Alex saying the subject of my talk…" is talk about a subject, not the
+  // subject field: left to the older rules.
+  if (/\b(?:saying|says|say|about|that|telling|asking|letting|regarding|concerning)\b/.test(to) || /^of\b/.test(normalizedRest)) return null;
   // Locate the tail after "subject [line] [is][:]" in the original text to preserve capitals & punctuation.
   const origMatch = original.match(/\bsubject(?:\s+line)?(?:\s+is)?\s*[:,]?\s+([\s\S]+)$/i);
   const rawRest = (origMatch?.[1] ?? normalizedRest).trim();
   if (!rawRest) return null;
+  // The full stop in "Dr." or "p.m." doesn't end a subject.
+  const masked = rawRest
+    .replace(/\b(?:dr|mr|mrs|ms|st|prof|jr|sr|vs|[ap]\.m|no(?=\.\s*\d))\./gi, (m) => m.replace(/\./g, '\u0001'))
+    .replace(/\b([A-HJ-Z])\./g, '$1\u0001');
+  const unmask = (s: string) => s.replace(/\u0001/g, '.');
 
   // 1. Explicit body marker: "subject testing Tyto 6.2, body / message / saying ..."
-  const explicit = rawRest.match(/^(.+?)(?:[,;:.]?\s+)(?:body|message|saying|that says|to say|telling (?:them|him|her)|letting (?:them|him|her) know)\s*[:,]?\s+([\s\S]+)$/i);
+  const explicit = masked.match(/^(.+?)(?:[,;:.]?\s+)(?:body|message|saying|that says|to say|telling (?:them|him|her)|letting (?:them|him|her) know)\s*[:,]?\s+([\s\S]+)$/i);
   if (explicit) {
-    const subject = explicit[1].replace(/[.,;:\s]+$/, '').trim();
-    const body = explicit[2].trim();
+    const subject = unmask(explicit[1].replace(/[.,;:\s]+$/, '')).trim();
+    const body = unmask(explicit[2]).trim();
     if (subject && body) return { kind: 'compose', to, subject, body };
   }
 
   // 2. Punctuation boundary in original text (comma, semicolon, or sentence end not inside a decimal like 6.2).
-  const punct = rawRest.match(/^([^.?!,;]+(?:\.\d+[^.?!,;]*)*)[.?!,;]\s+([\s\S]+)$/);
+  const punct = masked.match(/^([^.?!,;]+(?:\.\d+[^.?!,;]*)*)[.?!,;]\s+([\s\S]+)$/);
   if (punct) {
-    const subject = punct[1].trim();
-    const body = punct[2].trim();
+    const subject = unmask(punct[1]).trim();
+    const body = unmask(punct[2]).trim();
     if (subject && body && subject.split(/\s+/).length <= 12) {
       return { kind: 'compose', to, subject, body };
     }
