@@ -204,3 +204,15 @@ describe('the "say the new subject" step', () => {
     expect(mail.sent).toHaveLength(0);
   });
 });
+
+describe('start over', () => {
+  it('start over does not bring back a replaced subject', async () => {
+    for (const change of [['change the subject to New one'], ['change the subject', 'New one']]) {
+      const { say, subject } = await oneShot();
+      for (const words of change) await say(words);
+      await say('start over');
+      await say('see you at one');
+      expect(subject()).toBe('New one');
+    }
+  });
+});

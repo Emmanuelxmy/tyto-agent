@@ -2413,6 +2413,8 @@ export class Composer {
     this.keepVersion();
     this.held = '';
     this.draft.body = '';
+    // A subject they've since replaced doesn't come back.
+    if (this.givenSubject && this.draft.subject) this.givenSubject = this.draft.subject;
     this.originalDictation = '';
     this.draftVersion += 1;
     this.invalidateReview();
