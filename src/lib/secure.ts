@@ -20,6 +20,7 @@ export const KEYS = {
   writingStyle: 'tyto_writing_style_v1',
   intro: 'tyto_intro_v1',
   processingSound: 'tyto_processing_sound_v1',
+  haptics: 'tyto_haptics_v1',
 } as const;
 
 // Keys older builds wrote that "delete my data" must also remove.
