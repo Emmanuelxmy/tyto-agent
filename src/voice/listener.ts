@@ -23,6 +23,7 @@ import {
   selectBestHypothesis,
   type SpeechAlternative,
 } from './hypotheses';
+import { readingUnderWay, stripScreenWords } from './screenWords';
 import { recognitionLocale, refreshSupportedRecognitionLocales } from './settings';
 import { speechDiagnostics } from './speechDiagnostics';
 import { findDoubt, type Doubt } from '../brain/spelling';
@@ -58,6 +59,8 @@ export type ListenResult =
       alternativesCount?: number;
       diagnosticId?: number;
       sessionId?: number;
+      // VoiceOver's reading of the screen was taken off these words.
+      screenTrimmed?: boolean;
       startedAt?: number;
       heardAt?: number;
       stale?: boolean;
@@ -77,7 +80,7 @@ export type ListenResult =
       doubt?: Doubt;
     }
   // `sound`: something as loud as a voice was heard, but no words came of it.
-  | { kind: 'silence'; sound?: boolean }
+  | { kind: 'silence'; screenOnly?: boolean; sound?: boolean }
   // `interrupted`: iOS took the microphone (a call, Siri). `text` is what was
   // heard up to then; it is never acted on, only kept.
   | { kind: 'cancelled'; interrupted?: boolean; text?: string }
@@ -178,6 +181,8 @@ const CUT_SHORT_MS = 400;
 // A turn that iOS ends early with nothing said is reopened quietly.
 const MAX_QUIET_REOPENS = 4;
 const AFTER_TONE_MS = 400;
+// VoiceOver pauses between a control's name and its hint; the rest is coming.
+const SCREEN_READING_PAUSE_MS = 2500;
 const VOICE_READINGS = 4; // a tenth of a second each
 // Allow Apple's SFSpeechRecognitionTask time to emit the final syllable after stop().
 export const STOP_FALLBACK_MS = 1800;
@@ -614,7 +619,7 @@ export class Listener {
 
   // Words heard so far in the open turn, so a pause or call keeps half-dictated text.
   partial(): string {
-    if (this.session) return this.text(this.session).trim();
+    if (this.session) return this.theirs(this.session, this.text(this.session).trim()).text;
     if (this.bargeIn) return mergeTranscript(this.bargeIn.committed, this.bargeIn.current).trim();
     return '';
   }
@@ -634,6 +639,11 @@ export class Listener {
 
   private text(s: Session): string {
     return mergeTranscript(s.committed, s.current);
+  }
+
+  // Without what VoiceOver read off the screen into the microphone.
+  private theirs(s: Session, text: string): { text: string; removed: boolean } {
+    return s.voiceOverRunning ? stripScreenWords(text) : { text, removed: false };
   }
 
   private onStart() {
@@ -992,7 +1002,7 @@ export class Listener {
     if (code === 'interrupted') {
       s.nativeActive = false;
       markAudioInterrupted();
-      return this.settle({ kind: 'cancelled', interrupted: true, text: this.text(s).trim() });
+      return this.settle({ kind: 'cancelled', interrupted: true, text: this.theirs(s, this.text(s).trim()).text });
     }
 
     // During long dictation, iOS can emit no-speech/speech-timeout on a quiet
@@ -1121,7 +1131,9 @@ export class Listener {
     const lastActivityAt = Math.max(s.lastChangeAt, s.lastSpeechEnergyAt);
 
     if (said) {
-      const { pauseMs, profile } = adaptivePauseThreshold(s.mode, said);
+      const adapted = adaptivePauseThreshold(s.mode, said);
+      const { profile } = adapted;
+      const pauseMs = s.voiceOverRunning && readingUnderWay(said) ? Math.max(adapted.pauseMs, SCREEN_READING_PAUSE_MS) : adapted.pauseMs;
       const quiet = !recentlySpoke && now - lastActivityAt > pauseMs;
       // No new words for this long: whatever the meter hears isn't them.
       if (quiet || now - s.lastChangeAt > pauseMs + ENERGY_HOLD_BY_PROFILE[profile]) {
@@ -1236,7 +1248,19 @@ export class Listener {
       s.intent = 'listening';
       if (this.reopen(s, true)) return;
     }
-    const resolved = this.resolveFinalHypothesis(s);
+    const picked = this.resolveFinalHypothesis(s);
+    const own = this.theirs(s, picked.text.trim());
+    const resolved = own.removed
+      ? {
+          ...picked,
+          text: own.text,
+          rawTop: this.theirs(s, picked.rawTop).text,
+          alternatives: picked.alternatives.flatMap((a) => {
+            const transcript = this.theirs(s, a.transcript).text;
+            return transcript ? [{ ...a, transcript }] : [];
+          }),
+        }
+      : picked;
     const said = resolved.text.trim();
     const now = Date.now();
     const durationMs = now - s.startedAt;
@@ -1284,11 +1308,14 @@ export class Listener {
             ...(s.echoFiltered ? { echoFiltered: true } : {}),
             ...(this.lostStart(s) ? { lostStart: true } : {}),
             ...(this.cutShort(s) ? { cutShort: true } : {}),
+            ...(own.removed ? { screenTrimmed: true } : {}),
             ...(s.interruptedSpeech ? { interruptedSpeech: true, bargeInMs: s.bargeInMs } : {}),
             ...(s.restartCount ? { restartCount: s.restartCount } : {}),
             ...(doubt ? { doubt } : {}),
           }
-        : { kind: 'silence', ...((s.loudReadings ?? 0) >= VOICE_READINGS ? { sound: true } : {}) },
+        : own.removed
+          ? { kind: 'silence', screenOnly: true }
+          : { kind: 'silence', ...((s.loudReadings ?? 0) >= VOICE_READINGS ? { sound: true } : {}) },
       settledBy,
     );
   }

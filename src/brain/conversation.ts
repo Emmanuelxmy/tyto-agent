@@ -125,6 +125,10 @@ function statusFor(phase: Phase, paused: boolean): ConversationStatus {
 const CHANGES_MAIL = /\b(?:send|archive|file|delete|trash|bin|chuck|discard|erase|remove|get rid|clear|mark|move|star|sign out)\b/i;
 const REFUSES = /^(?:please )?(?:no|nope|don['’]?t|do not|never|cancel|stop|wait)\b/i;
 const couldDoHarm = (text: string) => CHANGES_MAIL.test(text) && !REFUSES.test(text);
+// A yes to "archive it?" changes mail too.
+const AGREES = /^(?:please )?(?:yes|yeah|yep|yup|ok|okay|sure|confirm|go ahead|go on|do it)\b/i;
+// Turns in a row in which only VoiceOver was heard, before it counts as quiet.
+const MAX_SCREEN_ONLY = 2;
 
 // Under VoiceOver a single tap only reads the label.
 const gesture = (voiceOver: boolean) => (voiceOver ? 'Double-tap' : 'Tap');
@@ -630,6 +634,7 @@ export class Conversation {
     // The listen this turn answers, so a delay can be traced to its stage.
     let answering: number | undefined;
     let silences = 0;
+    let screenOnly = 0;
     let missedOnce = false;
     let askedAgain = false;
     let endedNaturally = false;
@@ -825,13 +830,17 @@ export class Conversation {
 
         if (result.kind === 'heard') {
           silences = 0;
+          screenOnly = 0;
           missedOnce = false;
           micRetried = false;
           routeRetried = false;
           // "Don't archive that" with its start missing is "archive that".
           // The same when the end is missing. Asked once: in a noisy place the
           // second time is taken as said.
-          if ((result.lostStart || result.cutShort) && !askedAgain && nextMode !== 'dictation' && couldDoHarm(result.text)) {
+          // Words left after VoiceOver's are taken off get the same care.
+          const partly = result.lostStart || result.cutShort || result.screenTrimmed;
+          const risky = couldDoHarm(result.text) || (result.screenTrimmed && AGREES.test(result.text));
+          if (partly && !askedAgain && nextMode !== 'dictation' && risky) {
             askedAgain = true;
             turn = this.own({ say: 'I missed part of that. Say it again?', listen: nextMode });
             continue;
@@ -882,6 +891,12 @@ export class Conversation {
           continue;
         }
         if (result.kind === 'silence') {
+          // Only the screen being read out: they haven't had their say yet.
+          if (result.screenOnly && !this.finishedByTap && screenOnly < MAX_SCREEN_ONLY) {
+            screenOnly += 1;
+            turn = { say: '', listen: nextMode };
+            continue;
+          }
           // They spoke and tapped to say they'd finished, and nothing was
           // recognised. Once only: in a noisy room a second tap still pauses.
           if (this.finishedByTap && result.sound && !missedOnce) {

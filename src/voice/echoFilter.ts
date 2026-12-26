@@ -31,7 +31,7 @@ const SENSITIVE_ECHO_GUARD_MS = 900;
 const SENSITIVE_ECHO_WORDS = new Set(['yes', 'send', 'confirm', 'ok', 'okay']);
 
 // Every phrase compose.ts accepts as permission to send.
-const AUTHORIZES_SEND = /^(?:re)?send(?: it)?(?: now| anyway| again anyway| duplicate)?$/;
+export const AUTHORIZES_SEND = /^(?:re)?send(?: it)?(?: now| anyway| again anyway| duplicate)?$/;
 
 export interface EchoEvaluation {
   isEcho: boolean;
