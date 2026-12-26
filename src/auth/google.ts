@@ -1,6 +1,7 @@
 import * as AuthSession from 'expo-auth-session';
 import * as WebBrowser from 'expo-web-browser';
 import { GOOGLE_IOS_CLIENT_ID, OAUTH_SCHEME } from '../config';
+import { errorTag } from '../lib/errorTag';
 import { createStore, useStore } from '../lib/store';
 import { fetchWithTimeout } from '../lib/timeout';
 import { KEYS, deleteKey, readKey, readKeyState, writeKey } from '../lib/secure';
@@ -137,7 +138,7 @@ export async function signIn(): Promise<SignInResult> {
       }).toString(),
     });
     if (!res.ok) {
-      console.warn('[auth] token exchange failed', res.status, await res.text().catch(() => ''));
+      console.warn('[auth] token exchange failed', res.status);
       return 'failed';
     }
     const data = await res.json();
@@ -157,7 +158,7 @@ export async function signIn(): Promise<SignInResult> {
     setSignedIn(scopes);
     return 'ok';
   } catch (e) {
-    console.warn('[auth] sign-in error', e);
+    console.warn('[auth] sign-in error', errorTag(e));
     return 'failed';
   }
 }
