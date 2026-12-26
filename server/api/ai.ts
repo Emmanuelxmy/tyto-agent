@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { errorFields } from '../lib/errorFields';
 import { verifyGoogleIdToken } from '../lib/google';
-import { allowRequest } from '../lib/limits';
+import { takeRequest } from '../lib/limits';
 import { SERVER_BUDGET_MS } from '../lib/route';
 import { RefusedError, runTask, TaskRequest } from '../lib/tasks';
 
@@ -20,7 +20,7 @@ export async function POST(request: Request): Promise<Response> {
   // Tyto has just been opened. The sign-in check above is now remembered, so
   // their first sentence doesn't wait for it. No AI, and nothing counted.
   if (raw?.task === 'warm') return json(200, { ok: true });
-  if (!allowRequest(caller.sub)) return json(429, { ok: false, error: 'daily_limit' });
+  if (!(await takeRequest(caller.sub))) return json(429, { ok: false, error: 'daily_limit' });
 
   const parsed = TaskRequest.safeParse(raw);
   if (!parsed.success) return json(400, { ok: false, error: 'bad_request' });

@@ -157,6 +157,9 @@ so OTA updates only reach compatible builds. Builds 29–30 are on `1.1.0` (with
 | Vercel env (production) | `ANTHROPIC_API_KEY` | Server-side only |
 | Vercel env (production) | `GOOGLE_CLIENT_IDS` | Same iOS client ID (comma-separate if more than one). The server only accepts tokens issued to these clients |
 | Vercel env (optional) | `DAILY_REQUEST_LIMIT` | Per-person AI requests per day, default 400 |
+| Vercel env (optional) | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL`, `KV_REST_API_TOKEN`) | A Redis REST store, so the daily counts are shared between server instances. Without one, each instance counts for itself. If the store fails, the request goes ahead on the instance's own count |
+| Vercel env (optional) | `DAILY_TOTAL_LIMIT` | AI requests per day for everyone together. No ceiling unless set |
+| Vercel env (optional) | `RATE_LIMIT_SALT` | Secret used to hash account ids before they reach the store. Defaults to the Anthropic key |
 | Vercel env (optional) | `HEALTH_CHECK_TOKEN` | A long random secret. `/api/health?deep=1` runs a real request only with `Authorization: Bearer <token>` |
 
 Set a monthly spend limit on the Anthropic console; it is the real cap on cost.
