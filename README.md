@@ -143,9 +143,11 @@ app and the privacy-policy links use it).
 Check the server any time: https://tyto-landing.vercel.app/api/health should
 return `"ok": true`.
 
-`runtimeVersion` in `app.json` is `1.2.0`. Bump it whenever native code changes,
-so OTA updates only reach compatible builds. Builds 29–30 are on `1.1.0` (with
-`expo-iap`), and builds up to 28 are on `1.0.0` (without `expo-gl`).
+`runtimeVersion` in `app.json` is `1.3.0`. Bump it whenever native code changes,
+so OTA updates only reach compatible builds. The next native build is the first on
+`1.3.0` (with `modules/tyto-haptics`), builds 31–34 are on `1.2.0`, builds 29–30
+are on `1.1.0` (with `expo-iap`), and builds up to 28 are on `1.0.0` (without
+`expo-gl`).
 
 ### Configuration
 
