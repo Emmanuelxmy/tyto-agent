@@ -1,6 +1,7 @@
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Updates from 'expo-updates';
+import { errorTag } from '../lib/errorTag';
 import { speaker } from '../voice/speaker';
 import { focusForVoiceOver, letVoiceOverFinish } from '../voice/voiceover';
 import { colors } from './theme';
@@ -23,7 +24,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   }
 
   componentDidCatch(error: Error) {
-    console.error('[tyto] render error', error);
+    console.error('[tyto] render error', errorTag(error));
     // The screen VoiceOver was on is gone.
     focusForVoiceOver(this.button);
     letVoiceOverFinish({ spokenLabel: `${MESSAGE} ${HINT}`, maxMs: 7000 }).then(() => {

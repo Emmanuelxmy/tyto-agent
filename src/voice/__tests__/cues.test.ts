@@ -198,7 +198,7 @@ test('haptics off: nothing at all, native or fallback', async () => {
   expect(fallbackFelt()).toEqual([]);
 });
 
-test.each([
+test.each<[string, Record<string, unknown>]>([
   ['says it could not play', { playPattern: () => Promise.resolve(false) }],
   ['rejects', { playPattern: () => Promise.reject(new Error('engine')) }],
   ['throws', { playPattern: () => { throw new Error('engine'); } }],

@@ -5,6 +5,7 @@ import { GmailError, TABS } from '../gmail/api';
 import { isBulk, around, clip, dateSentences, sentencesOf } from '../gmail/digest';
 import { stripAngleBrackets } from '../gmail/mime';
 import { type Address, shortSubject, splitSentences, spokenName, spokenTime, toSpeakable } from '../gmail/text';
+import { errorTag } from '../lib/errorTag';
 import { about, alsoFrom, highlights, nameThem, note, Noted, pointLine } from './briefing';
 import { Command, type FileAct, type Whose, isPauseRequest, matchCommand, normalize, parseNumber } from './commands';
 import { Memory, welcomeBack } from './memory';
@@ -722,7 +723,7 @@ export class Assistant {
         draftKept: status === 'pending' || this.composer.active,
       });
     } catch (e) {
-      console.warn('[assistant] send event', e);
+      console.warn('[assistant] send event', errorTag(e));
     }
   }
 
@@ -1116,7 +1117,7 @@ export class Assistant {
         this.gmailFailed = ['network', 'server', 'rate', 'unknown'].includes(e.code);
         return this.remember({ say: this.voiceOver ? e.spoken.replace('Tap the screen', 'Double-tap') : e.spoken, then: e.code === 'signed_out' || e.code === 'auth' ? 'end' : 'listen' });
       }
-      console.warn('[assistant]', e);
+      console.warn('[assistant]', errorTag(e));
       return this.remember({ say: 'Sorry, something went wrong on my end. Try that again.' });
     }
   }
@@ -4275,7 +4276,7 @@ export class Assistant {
     try {
       this.deps.onSendAccepted?.();
     } catch (e) {
-      console.warn('[assistant] after send', e);
+      console.warn('[assistant] after send', errorTag(e));
     }
     this.emitSend('accepted', draft, identifiers);
     return this.receipt(draft.reply ? `Sent your reply to ${sentTo(draft)}.` : `Sent to ${draft.toName}.`);

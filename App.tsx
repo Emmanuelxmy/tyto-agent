@@ -5,6 +5,7 @@ import * as Updates from 'expo-updates';
 import { initAuth, useAuth } from './src/auth/google';
 import { initBilling, loadFreePeriod, needsPaywall, PAYWALL_ENABLED, startFreePeriod, useBilling } from './src/billing/subscription';
 import { launchFreshestCode } from './src/lib/freshCode';
+import { keepTrying } from './src/lib/launchRetry';
 import { loadOnboarded, useOnboarded } from './src/lib/onboarding';
 import { ErrorBoundary } from './src/ui/ErrorScreen';
 import MainScreen from './src/ui/MainScreen';
@@ -45,12 +46,7 @@ function Root() {
 
   useEffect(() => {
     if (!ready || (auth.status !== 'loading' && onboarded !== undefined)) return;
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
-        Promise.allSettled([initAuth(), loadOnboarded(), loadVoiceSettings()]);
-      }
-    });
-    return () => sub.remove();
+    return keepTrying(() => { Promise.allSettled([initAuth(), loadOnboarded(), loadVoiceSettings()]); });
   }, [ready, auth.status, onboarded]);
 
   useEffect(() => {

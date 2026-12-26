@@ -3,6 +3,7 @@ import {
   AppState, GestureResponderEvent, LayoutChangeEvent, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { errorTag } from '../lib/errorTag';
 import { useStore } from '../lib/store';
 import { closeSettings, openSettings, settingsStore } from '../settingsScreen';
 import { conversation, sendSignal } from '../session';
@@ -302,7 +303,7 @@ export default function MainScreen({ autoStart }: { autoStart?: boolean }) {
     leftByHome.current = settingsStore.get().open;
     closeSettings();
     sendSignal.acknowledge();
-    conversation.goHome().catch((e) => console.warn('[home]', e));
+    conversation.goHome().catch((e) => console.warn('[home]', errorTag(e)));
   }, []);
 
   const onMainLayout = (e: LayoutChangeEvent) => {

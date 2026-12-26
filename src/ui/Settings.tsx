@@ -3,6 +3,7 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-na
 import { StatusBar } from 'expo-status-bar';
 import { useAuth } from '../auth/google';
 import { PRIVACY_URL } from '../billing/subscription';
+import { errorTag } from '../lib/errorTag';
 import { useStore } from '../lib/store';
 import { spokenVersion } from '../lib/version';
 import { connectedAddress, conversation, deleteMyData, hapticSample, hapticsStore, processingSoundStore, readInFullStore, sendSignal, setHaptics, setProcessingSound, setReadInFull, signOutOfGmail } from '../session';
@@ -127,7 +128,7 @@ export default function Settings({ insets, onHome }: { insets: Insets; onHome: (
       await how();
       closeSettings();
     } catch (e) {
-      console.warn('[settings]', e);
+      console.warn('[settings]', errorTag(e));
       const words = "That didn't finish. Please try again.";
       setProblem(words);
       say(words, 'leave-failed');
