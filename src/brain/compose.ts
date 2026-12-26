@@ -1109,7 +1109,7 @@ export class Composer {
       }
       const unsent = this.unsent;
       this.park();
-      return { turn: { say: `Okay${unsent}. I've kept it.` } };
+      return { turn: { say: `Okay${unsent}. I've kept it.`, keptDraft: true } };
     }
     if (HELP.has(said)) {
       this.invalidateReview();
@@ -2140,7 +2140,7 @@ export class Composer {
   private keepForLater(): Turn {
     const unsent = this.unsent;
     this.park();
-    return { say: `Okay${unsent}. I've kept it.` };
+    return { say: `Okay${unsent}. I've kept it.`, keptDraft: true };
   }
 
   // They agree with it but haven't said "send", which uses up that hearing of
